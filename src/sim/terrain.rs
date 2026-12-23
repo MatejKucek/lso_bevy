@@ -16,15 +16,36 @@ pub const FLATTEN_REACH: f32 = 60.0;
 /// Deepest water they cross, in metres.
 const FORD: f32 = 0.6;
 
+/// Steps along the side of a tile, and heights: those on the edge are in both tiles, so that everything about one
+/// step is found in one of them.
+pub const TILE: i32 = 64;
+const ROW: usize = TILE as usize + 1;
+type Tile = [f32; ROW * ROW];
+
+/// The land is kept in tiles that copies share, so whoever digs copies only the tiles he digs in, however large the
+/// map is.
 #[derive(Clone)]
 pub struct Terrain {
     /// Steps along a side; there is one height more.
     pub steps: i32,
-    heights: Vec<f32>,
+    /// Tiles along a side.
+    across: i32,
+    heights: Vec<Arc<Tile>>,
     /// Heights before anybody dug.
-    natural: Arc<[f32]>,
+    natural: Vec<Arc<Tile>>,
     flat: bool,
+    pub cover: Arc<Cover>,
 }
+
+/// What grows on the land; only the picture shows it.
+#[derive(Default)]
+pub struct Cover {
+    /// Cells of `COVER` metres along a side, and how dense the forest is in each.
+    pub across: i32,
+    pub forest: Vec<u8>,
+}
+
+pub const COVER: f32 = 32.0;
 
 fn hash(x: i32, y: i32, seed: u32) -> f32 {
     let mut h = (x as u32).wrapping_mul(0x9E37_79B1) ^ (y as u32).wrapping_mul(0x85EB_CA77) ^ seed;
@@ -48,10 +69,10 @@ fn noise(p: Vec2, seed: u32) -> f32 {
     (top + (bottom - top) * u.y) * 1.5
 }
 
-fn layers(p: Vec2, octaves: u32, seed: u32) -> f32 {
+pub(super) fn layers(p: Vec2, octaves: u32, seed: u32) -> f32 {
     let (mut sum, mut size, mut at) = (0.0, 0.5, p);
     for i in 0..octaves {
-        sum += noise(at, seed + i) * size;
+        sum += noise(at, seed.wrapping_add(i)) * size;
         size *= 0.5;
         at = Vec2::from_angle(0.6).rotate(at) * 2.03 + 17.3;
     }
@@ -59,10 +80,10 @@ fn layers(p: Vec2, octaves: u32, seed: u32) -> f32 {
 }
 
 /// Sharp crests, 0 to 1.
-fn ridges(p: Vec2, octaves: u32, seed: u32) -> f32 {
+pub(super) fn ridges(p: Vec2, octaves: u32, seed: u32) -> f32 {
     let (mut sum, mut size, mut at, mut carry) = (0.0, 0.5, p, 1.0);
     for i in 0..octaves {
-        let crest = 1.0 - noise(at, seed + i).abs();
+        let crest = 1.0 - noise(at, seed.wrapping_add(i)).abs();
         let crest = crest * crest * carry;
         sum += crest * size;
         carry = crest.clamp(0.0, 1.0);
@@ -72,7 +93,7 @@ fn ridges(p: Vec2, octaves: u32, seed: u32) -> f32 {
     sum
 }
 
-fn smooth(from: f32, to: f32, x: f32) -> f32 {
+pub(super) fn smooth(from: f32, to: f32, x: f32) -> f32 {
     let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
@@ -91,20 +112,32 @@ impl Terrain {
     pub fn flat(chunks: IVec2) -> Self {
         Self {
             steps: chunks.x * CHUNK / STEP,
+            across: 0,
             heights: Vec::new(),
-            natural: Arc::new([]),
+            natural: Vec::new(),
             flat: true,
+            cover: Arc::default(),
         }
     }
 
     /// Hills, a mountain chain between the two bases with passes through it, and lakes at height 0. Around the
     /// middle, `field` metres are open country.
     pub fn generate(chunks: IVec2, bases: &[Vec2], field: f32, seed: u32) -> Self {
-        let steps = chunks.x * CHUNK / STEP;
+        Self::from_heights(chunks, Self::hills(chunks, bases, field, seed))
+    }
+
+    /// The height of each place of that land.
+    pub(super) fn hills(
+        chunks: IVec2,
+        bases: &[Vec2],
+        field: f32,
+        seed: u32,
+    ) -> impl Fn(Vec2) -> f32 + Sync {
+        let bases = bases.to_vec();
         let size = (chunks.x * CHUNK) as f32;
         // Valleys that surely lead from one base to the other.
         let mut roads: Vec<Vec<Vec2>> = Vec::new();
-        if let [a, b, ..] = bases {
+        if let [a, b, ..] = &bases[..] {
             let side = (*b - *a).perp() * 0.5;
             for bow in [-0.62, 0.0, 0.62] {
                 roads.push(
@@ -119,14 +152,24 @@ impl Terrain {
                 );
             }
         }
-        let height = |p: Vec2| {
+        // Everybody else reaches them through the middle.
+        for base in bases.iter().skip(2) {
+            let way = Vec2::splat(size * 0.5) - *base;
+            let bow = |t: f32| (t * std::f32::consts::PI).sin() * (t * 9.0 + base.x).sin() * 60.0;
+            let place = |i: i32| {
+                let t = i as f32 / 16.0;
+                *base + way * t + way.perp().normalize() * bow(t)
+            };
+            roads.push((0..=16).map(place).collect());
+        }
+        move |p: Vec2| {
             let warp = vec2(
                 layers(p / 900.0, 3, seed + 50),
                 layers(p / 900.0 + 40.0, 3, seed + 60),
             );
             let q = p + warp * 260.0;
             let hills = layers(q / 1100.0, 6, seed) * 85.0 + 14.0;
-            let along = if let [a, b, ..] = bases {
+            let along = if let [a, b, ..] = &bases[..] {
                 // The chain runs across the way between the bases.
                 let middle = (*a + *b) * 0.5;
                 ((q - middle).dot((*b - *a).normalize()) / (size * 0.17)).abs()
@@ -156,23 +199,12 @@ impl Terrain {
                     middle + 420.0 * f32::from(field == 0.0),
                 ),
             );
-            for base in bases {
+            for base in &bases {
                 h = 9.0f32.lerp_to(h, smooth(210.0, 520.0, p.distance(*base)));
             }
             // The rim rises, so that the map has an end one can see.
             let rim = (p.min(Vec2::splat(size) - p)).min_element();
             h + (1.0 - smooth(0.0, 90.0, rim)) * 26.0
-        };
-        let side = steps + 1;
-        let heights: Vec<f32> = (0..side * side)
-            .into_par_iter()
-            .map(|i| height(vec2((i % side) as f32, (i / side) as f32) * STEP as f32))
-            .collect();
-        Self {
-            steps,
-            natural: heights.as_slice().into(),
-            heights,
-            flat: false,
         }
     }
 
@@ -215,33 +247,88 @@ impl Terrain {
         if self.flat {
             return 0.0;
         }
-        let (x, y) = (x.clamp(0, self.steps), y.clamp(0, self.steps));
-        self.heights[(y * (self.steps + 1) + x) as usize]
+        let (tile, i) = self.find(x, y);
+        self.heights[tile][i]
+    }
+
+    /// The tile with this corner and its place in there; places off the map count as on its edge.
+    fn find(&self, x: i32, y: i32) -> (usize, usize) {
+        let at = ivec2(x, y).clamp(IVec2::ZERO, IVec2::splat(self.steps));
+        let tile = (at / TILE).min(IVec2::splat(self.across - 1));
+        let d = at - tile * TILE;
+        (
+            (tile.y * self.across + tile.x) as usize,
+            d.y as usize * ROW + d.x as usize,
+        )
     }
 
     /// Land at this height everywhere, that can be dug into.
     pub fn plain(chunks: IVec2, height: f32) -> Self {
         let steps = chunks.x * CHUNK / STEP;
-        let heights = vec![height; ((steps + 1) * (steps + 1)) as usize];
+        let across = (steps + TILE - 1) / TILE;
+        let tile = Arc::new([height; ROW * ROW]);
+        let heights = vec![tile; (across * across) as usize];
         Self {
             steps,
-            natural: heights.as_slice().into(),
+            across,
+            natural: heights.clone(),
             heights,
             flat: false,
+            cover: Arc::default(),
         }
     }
 
     /// Land with the height that `shape` gives for each place.
     pub fn from_heights(chunks: IVec2, shape: impl Fn(Vec2) -> f32 + Sync) -> Self {
         let mut land = Self::plain(chunks, 0.0);
-        let side = land.steps + 1;
-        let heights = land.heights.par_iter_mut().enumerate();
-        heights.with_min_len(4096).for_each(|(i, height)| {
-            let i = i as i32;
-            *height = shape(ivec2(i % side, i / side).as_vec2() * STEP as f32);
+        let across = land.across;
+        let tiles = land.heights.par_iter_mut().enumerate();
+        tiles.for_each(|(tile, heights)| {
+            let corner = ivec2(tile as i32 % across, tile as i32 / across) * TILE;
+            let height = |i: usize| {
+                let at = corner + ivec2((i % ROW) as i32, (i / ROW) as i32);
+                shape(at.as_vec2() * STEP as f32)
+            };
+            *heights = Arc::new(std::array::from_fn(height));
         });
-        land.natural = land.heights.as_slice().into();
+        // Tiles nobody has dug in are the same as by nature.
+        land.natural = land.heights.clone();
         land
+    }
+
+    /// Gives the corners from `lo` to `hi` new heights: now, and by nature.
+    fn edit(&mut self, lo: IVec2, hi: IVec2, new: impl Fn(IVec2, f32, f32) -> (f32, f32)) {
+        let (lo, hi) = (lo.max(IVec2::ZERO), hi.min(IVec2::splat(self.steps)));
+        if self.flat || lo.cmpgt(hi).any() {
+            return;
+        }
+        // A corner on the edge of a tile is also the last one of the tile before.
+        let first = (lo - 1).max(IVec2::ZERO) / TILE;
+        let last = (hi / TILE).min(IVec2::splat(self.across - 1));
+        for ty in first.y..=last.y {
+            for tx in first.x..=last.x {
+                let corner = ivec2(tx, ty) * TILE;
+                let tile = (ty * self.across + tx) as usize;
+                let (heights, natural) = (&mut self.heights[tile], &mut self.natural[tile]);
+                let (from, to) = (
+                    (lo - corner).max(IVec2::ZERO),
+                    (hi - corner).min(IVec2::splat(TILE)),
+                );
+                for y in from.y..=to.y {
+                    for x in from.x..=to.x {
+                        let i = y as usize * ROW + x as usize;
+                        let old = (heights[i], natural[i]);
+                        let now = new(corner + ivec2(x, y), old.0, old.1);
+                        if now.0 != old.0 {
+                            Arc::make_mut(heights)[i] = now.0;
+                        }
+                        if now.1 != old.1 {
+                            Arc::make_mut(natural)[i] = now.1;
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Metres that have been dug away here.
@@ -249,8 +336,8 @@ impl Terrain {
         if self.flat {
             return 0.0;
         }
-        let i = (y.clamp(0, self.steps) * (self.steps + 1) + x.clamp(0, self.steps)) as usize;
-        self.natural[i] - self.heights[i]
+        let (tile, i) = self.find(x, y);
+        self.natural[tile][i] - self.heights[tile][i]
     }
 
     /// Water stands only where the land was low by nature; a pit stays dry, and so does what was filled up.
@@ -259,44 +346,82 @@ impl Terrain {
         height < 0.0 && height + self.dug(x, y) < 0.0
     }
 
+    /// Tiles that this land does not share with the other.
+    #[cfg(test)]
+    pub fn copied(&self, other: &Self) -> usize {
+        let both = self.heights.iter().zip(&other.heights);
+        both.filter(|(a, b)| !Arc::ptr_eq(a, b)).count()
+    }
+
+    /// How many times larger than 4 km the map is, at least 1.
+    pub fn scale(&self) -> f32 {
+        ((self.steps * STEP) as f32 / 4096.0).max(1.0)
+    }
+
+    /// How thick the wood is at this place, from 0 to 1.
+    pub fn wood(&self, p: Vec2) -> f32 {
+        let cover = &*self.cover;
+        if cover.forest.is_empty() {
+            return 0.0;
+        }
+        let q = (p / COVER - 0.5).clamp(Vec2::ZERO, Vec2::splat(cover.across as f32 - 1.0));
+        let (c, f) = (q.as_ivec2(), q.fract());
+        let at = |dx: i32, dy: i32| {
+            let c = (c + ivec2(dx, dy)).min(IVec2::splat(cover.across - 1));
+            f32::from(cover.forest[(c.y * cover.across + c.x) as usize]) / 255.0
+        };
+        let row = |dy: i32| at(0, dy) + (at(1, dy) - at(0, dy)) * f.x;
+        row(0) + (row(1) - row(0)) * f.y
+    }
+
     /// Gives the corners from `lo` to `hi` a new height. If this is how it stays, nothing tells afterwards that
     /// somebody has dug there.
     pub fn shape(&mut self, lo: IVec2, hi: IVec2, stays: bool, height: impl Fn(IVec2, f32) -> f32) {
-        if self.flat {
-            return;
-        }
-        let (lo, hi) = (lo.max(IVec2::ZERO), hi.min(IVec2::splat(self.steps)));
-        let mut natural = stays.then(|| self.natural.to_vec());
-        for y in lo.y..=hi.y {
-            for x in lo.x..=hi.x {
-                let i = (y * (self.steps + 1) + x) as usize;
-                let new = height(ivec2(x, y), self.heights[i]);
-                self.heights[i] = new;
-                if let Some(natural) = &mut natural {
-                    // No lake comes from digging.
-                    natural[i] = if natural[i] < 0.0 { new } else { new.max(0.0) };
-                }
+        self.edit(lo, hi, |at, old, natural| {
+            let new = height(at, old);
+            match (stays, natural < 0.0) {
+                (false, _) => (new, natural),
+                (true, true) => (new, new),
+                // No lake comes from digging.
+                (true, false) => (new, new.max(0.0)),
             }
-        }
-        if let Some(natural) = natural {
-            self.natural = natural.into();
-        }
+        });
     }
 
     /// Takes the ground down to what the pit is by now.
     pub fn lower(&mut self, pit: &Pit) {
-        if self.flat {
-            return;
-        }
         let lo = ((pit.at - pit.radius) / STEP as f32).floor().as_ivec2();
         let hi = ((pit.at + pit.radius) / STEP as f32).ceil().as_ivec2();
-        for y in lo.y.max(0)..=hi.y.min(self.steps) {
-            for x in lo.x.max(0)..=hi.x.min(self.steps) {
-                let cut = pit.cut(ivec2(x, y).as_vec2() * STEP as f32);
-                let i = (y * (self.steps + 1) + x) as usize;
-                self.heights[i] = self.heights[i].min(self.natural[i] - cut);
-            }
+        self.edit(lo, hi, |at, old, natural| {
+            let cut = pit.cut(at.as_vec2() * STEP as f32);
+            (old.min(natural - cut), natural)
+        });
+    }
+
+    /// Blows a hole into dry ground, except where `stands` something. Says whether there is one now.
+    pub fn crater(
+        &mut self,
+        middle: Vec2,
+        radius: f32,
+        depth: f32,
+        stands: impl Fn(Vec2) -> bool,
+    ) -> bool {
+        let c = (middle / STEP as f32).round().as_ivec2();
+        if self.flat || self.is_wet(c.x, c.y) {
+            return false;
         }
+        let lo = ((middle - radius) / STEP as f32).floor().as_ivec2();
+        let hi = ((middle + radius) / STEP as f32).ceil().as_ivec2();
+        self.edit(lo, hi, |at, old, natural| {
+            let p = at.as_vec2() * STEP as f32;
+            let far = p.distance(middle) / radius;
+            let wet = old < 0.0 && natural < 0.0;
+            if far >= 1.0 || wet || stands(p) {
+                return (old, natural);
+            }
+            (old - depth * (1.0 - far * far).powi(2), natural)
+        });
+        true
     }
 
     /// Makes the ground under `pad` level at this height, with gentle slopes around it. What `keep` covers and
@@ -304,32 +429,24 @@ impl Terrain {
     pub fn flatten(&mut self, pad: &Frame, height: f32, keep: &[Frame]) {
         /// Of the slopes around it, 25°.
         const BATTER: f32 = 0.466;
-        if self.flat {
-            return;
-        }
         let step = STEP as f32;
         // The triangles that reach under the pad are level, too.
         let pad = pad.grown(step);
         let (min, max) = pad.grown(FLATTEN_REACH).bounds();
-        let lo = (min / step).ceil().as_ivec2().max(IVec2::ZERO);
+        let lo = (min / step).ceil().as_ivec2();
         let hi = (max / step).floor().as_ivec2();
-        let hi = hi.min(IVec2::splat(self.steps));
-        let natural = Arc::make_mut(&mut self.natural);
-        for y in lo.y..=hi.y {
-            for x in lo.x..=hi.x {
-                let p = ivec2(x, y).as_vec2() * step;
-                let away = pad.near(p).distance(p);
-                let i = (y * (self.steps + 1) + x) as usize;
-                let dug = natural[i] - self.heights[i];
-                let kept = |k: &Frame| k.near(p).distance(p) < step;
-                if away > FLATTEN_REACH || dug > 0.1 || (away > 0.01 && keep.iter().any(kept)) {
-                    continue;
-                }
-                let give = away * BATTER;
-                let to = self.heights[i].clamp(height - give, height + give);
-                (self.heights[i], natural[i]) = (to, to + dug);
+        self.edit(lo, hi, |at, old, natural| {
+            let p = at.as_vec2() * step;
+            let away = pad.near(p).distance(p);
+            let dug = natural - old;
+            let kept = |k: &Frame| k.near(p).distance(p) < step;
+            if away > FLATTEN_REACH || dug > 0.1 || (away > 0.01 && keep.iter().any(kept)) {
+                return (old, natural);
             }
-        }
+            let give = away * BATTER;
+            let to = old.clamp(height - give, height + give);
+            (to, to + dug)
+        });
     }
 
     /// Lowest, mean and highest ground under it.
@@ -364,12 +481,13 @@ impl Terrain {
             return 0.0;
         }
         let q = (p / STEP as f32).clamp(Vec2::ZERO, Vec2::splat(self.steps as f32 - 0.001));
-        let (x, y) = (q.x as i32, q.y as i32);
+        const SIDE: usize = TILE as usize;
+        let (x, y) = (q.x as usize, q.y as usize);
         let f = q - vec2(x as f32, y as f32);
-        let row = (y * (self.steps + 1) + x) as usize;
-        let below = row + self.steps as usize + 1;
-        let (a, b) = (self.heights[row], self.heights[row + 1]);
-        let (c, d) = (self.heights[below], self.heights[below + 1]);
+        let tile = &*self.heights[y / SIDE * self.across as usize + x / SIDE];
+        let row = y % SIDE * ROW + x % SIDE;
+        let (a, b) = (tile[row], tile[row + 1]);
+        let (c, d) = (tile[row + ROW], tile[row + ROW + 1]);
         if f.x + f.y < 1.0 {
             a + (b - a) * f.x + (c - a) * f.y
         } else {

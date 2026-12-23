@@ -112,18 +112,34 @@ fn paint(terrain: &Terrain, out: &mut Vec<[u8; 4]>) {
     out.extend((0..SIDE * SIDE).map(|i| {
         let p = (vec2((i % SIDE) as f32, (i / SIDE) as f32) + 0.5) * scale;
         let height = terrain.height(p);
-        let color = if terrain.top(p) > height + 0.3 {
-            let deep = ((terrain.top(p) - height) / 12.0).min(1.0);
-            vec3(0.10, 0.20, 0.27).lerp(vec3(0.04, 0.10, 0.16), deep)
-        } else {
-            // Slopes towards the upper left are light.
-            let n = terrain.normal(p);
-            let light = 0.75 + (n.x * -0.5 + n.z * -0.5) * 1.1;
-            let high = (height / 180.0).clamp(0.0, 1.0);
-            vec3(0.25, 0.29, 0.19).lerp(vec3(0.42, 0.40, 0.37), high) * light.clamp(0.35, 1.3)
-        };
-        rgb(color)
+        color(height, terrain.top(p) - height, terrain.normal(p))
     }));
+}
+
+/// The colour of land at this height, of which so much is under water.
+fn color(height: f32, wet: f32, normal: Vec3) -> [u8; 4] {
+    if wet > 0.3 {
+        let deep = (wet / 12.0).min(1.0);
+        return rgb(vec3(0.10, 0.20, 0.27).lerp(vec3(0.04, 0.10, 0.16), deep));
+    }
+    // Slopes towards the upper left are light.
+    let light = 0.75 + (normal.x * -0.5 + normal.z * -0.5) * 1.1;
+    let high = (height / 180.0).clamp(0.0, 1.0);
+    rgb(vec3(0.25, 0.29, 0.19).lerp(vec3(0.42, 0.40, 0.37), high) * light.clamp(0.35, 1.3))
+}
+
+/// The same picture of heights `step` metres apart, `side` in a row.
+pub fn shade(heights: &[f32], side: usize, step: f32) -> Vec<[u8; 4]> {
+    let at = |x: usize, y: usize| heights[y.min(side - 1) * side + x.min(side - 1)];
+    (0..heights.len())
+        .map(|i| {
+            let (x, y) = (i % side, i / side);
+            let across = at(x.saturating_sub(1), y) - at(x + 1, y);
+            let down = at(x, y.saturating_sub(1)) - at(x, y + 1);
+            let normal = vec3(across, 2.0 * step, down).normalize();
+            color(heights[i], -heights[i], normal)
+        })
+        .collect()
 }
 
 fn rgb(color: Vec3) -> [u8; 4] {

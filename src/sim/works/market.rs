@@ -5,6 +5,7 @@
 use super::super::base::{self, NewUnit};
 use super::super::buildings::BuildingKind;
 use super::super::economy::{Economy, Side};
+use super::super::nation::powers::Powers;
 use super::super::travel::{Mode, Order, Route};
 use super::super::units::{Good, UnitKind};
 use super::super::work::{Work, at_door, door, go};
@@ -93,6 +94,7 @@ impl Market {
         commands: &mut Commands,
         buildings: &mut Standing,
         side: &mut Side,
+        powers: &Powers,
         (owner, store, good, buy): (u8, Option<Entity>, Good, bool),
     ) -> bool {
         let g = good as usize;
@@ -147,6 +149,7 @@ impl Market {
                 },
                 route: Route::NEW,
                 work: Work::trading(good, if buy { LOAD } else { 0 }),
+                health: powers.full(UnitKind::TRUCK, owner),
                 ..base::unit(UnitKind::TRUCK, owner, gate, yaw)
             })
             .id();
@@ -233,6 +236,7 @@ pub fn trade_by_itself(
     mut commands: Commands,
     mut market: ResMut<Market>,
     mut economy: ResMut<Economy>,
+    powers: Res<Powers>,
     mut buildings: Standing,
 ) {
     if !nav.tick.is_multiple_of(EVERY) {
@@ -266,7 +270,14 @@ pub fn trade_by_itself(
     }
     for order in wanted {
         let side = &mut economy.side[order.0 as usize];
-        market.order(&nav.map, &mut commands, &mut buildings, side, order);
+        market.order(
+            &nav.map,
+            &mut commands,
+            &mut buildings,
+            side,
+            &powers,
+            order,
+        );
     }
 }
 

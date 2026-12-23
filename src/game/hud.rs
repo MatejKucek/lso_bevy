@@ -1,5 +1,6 @@
 //! Numbers over the picture.
 
+use super::arms;
 use super::flight;
 use super::keys::Order;
 use super::minimap::{MARGIN, SIDE};
@@ -7,6 +8,8 @@ use super::select::{Pointer, Selection};
 use super::works::Draft;
 use super::{Battle, PLAYER};
 use crate::render::mass::Mass;
+use crate::sim::OWNERS;
+use crate::sim::nation::{perks::Stat, relations::Stance};
 use crate::sim::runner::Runner;
 use crate::sim::units::Good;
 use bevy::prelude::*;
@@ -53,6 +56,8 @@ pub fn setup(mut commands: Commands) {
         position_type: PositionType::Absolute,
         width: percent(100),
         top: px(8),
+        // The buttons at the right take more room than the numbers at the left.
+        padding: UiRect::right(px(150)),
         justify_content: JustifyContent::Center,
         ..default()
     };
@@ -91,8 +96,12 @@ pub fn write(
     }
     *since = 0.0;
     let s = &battle.snapshot;
-    let enemies: u32 = s.stats.units.iter().sum::<u32>() - s.stats.units[PLAYER as usize];
-    let lost: u32 = s.stats.lost.iter().sum::<u32>() - s.stats.lost[PLAYER as usize];
+    let foes = s.relations.enemies(PLAYER);
+    let all = |count: &[u32; OWNERS]| -> u32 {
+        let list = count.iter().enumerate();
+        list.filter(|(o, _)| foes >> o & 1 != 0).map(|n| n.1).sum()
+    };
+    let (enemies, lost) = (all(&s.stats.units), all(&s.stats.lost));
     status.0 = format!(
         "{:.0} FPS   tick {:.1} ms{}\nown {}  lost {}\nenemy {}  lost {}\nmoving {}  awake {}  routes waiting {}  drawn {}",
         1.0 / average.max(1e-4),
@@ -137,13 +146,17 @@ pub fn write(
         (_, Some(Order::Patrol)) => "Patrol: click a place".into(),
         (_, Some(Order::Unload)) => "Unload: click a place".into(),
         (_, Some(Order::Follow)) => "Guard: click an own unit".into(),
-        (_, Some(_)) => "Move: click a place".into(),
+        (_, Some(order)) => arms::hint(order).unwrap_or("Move: click a place").into(),
         _ => String::new(),
     };
     chosen.0 = if next.is_empty() {
         match selection.building {
             Some(id) => about(&battle, id),
-            None => aboard(&battle, &selection) + &flight::about(&battle, &selection),
+            None => {
+                aboard(&battle, &selection)
+                    + &flight::about(&battle, &selection)
+                    + &arms::ranks(&battle, &selection)
+            }
         }
     } else {
         next
@@ -172,7 +185,12 @@ fn about(battle: &Battle, id: Entity) -> String {
     let def = b.kind.def();
     let mut line = format!("{}   {:.0} % intact", def.name, health.min(1.0) * 100.0);
     if b.owner != PLAYER {
-        return line + "   enemy";
+        return line
+            + match battle.snapshot.relations.stance(PLAYER, b.owner) {
+                Stance::War => "   enemy",
+                Stance::Peace => "   at peace",
+                Stance::Allied => "   ally",
+            };
     }
     for good in Good::ALL {
         let g = good as usize;
@@ -192,7 +210,8 @@ fn about(battle: &Battle, id: Entity) -> String {
         line += &format!("   ore {:.0} m³", b.ore);
     }
     if let Some(kind) = b.making {
-        let share = b.progress / kind.def().build * 100.0;
+        let time = battle.snapshot.nation.powers.of(PLAYER, Stat::Time);
+        let share = b.progress / (kind.def().build * time) * 100.0;
         line += &format!("   makes {} {:.0} %", kind.def().name, share.min(100.0));
     }
     if b.kind.is_factory() {

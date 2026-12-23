@@ -1,6 +1,8 @@
 //! Repair (`Repair.cs`, `BuildingSelfRepairSystem.cs`), and tearing buildings down.
 
+use super::super::arms::Arms;
 use super::super::economy::{Economy, Side};
+use super::super::nation::powers::Powers;
 use super::super::sight::Sight;
 use super::super::units::{Good, UnitKind};
 use super::super::weapons::layer;
@@ -19,20 +21,16 @@ const EVERY: u32 = 4;
 /// Share of the price one gets back for a finished building. The C# version gives nothing back.
 const BACK: f64 = 0.5;
 
-fn full(b: &Building) -> i32 {
-    b.kind.def().health * STEP
-}
-
 /// One tick of one worker at a building; false, if there is nothing to do or no money.
-pub fn strike(b: &mut Building, health: &mut Health, side: &mut Side) -> bool {
-    if health.0 >= full(b) {
+pub fn strike(b: &mut Building, health: &mut Health, full: i32, side: &mut Side) -> bool {
+    if health.0 >= full {
         b.care.mend = false;
         return false;
     }
     if !side.pay(1, 0) {
         return false;
     }
-    health.0 = (health.0 + STEP).min(full(b));
+    health.0 = (health.0 + STEP).min(full);
     true
 }
 
@@ -40,11 +38,13 @@ pub fn recover(
     nav: Res<Nav>,
     sight: Res<Sight>,
     relations: Res<Relations>,
+    powers: Res<Powers>,
     mut economy: ResMut<Economy>,
     mut buildings: Query<(&Building, &mut Health), Without<Unit>>,
-    mut units: Query<(&Unit, &Pos, &mut Health), Without<Building>>,
+    mut units: Query<(&Unit, &Pos, &Arms, &mut Health), Without<Building>>,
     mut engineers: Local<Option<[bool; 256]>>,
 ) {
+    let full = |b: &Building| powers.walls(b.kind, b.owner);
     let mut damaged = false;
     for (b, mut health) in &mut buildings {
         if b.done && health.0 > 0 && health.0 < full(b) {
@@ -62,7 +62,7 @@ pub fn recover(
         UnitKind::all().for_each(|k| list[k.index()] = k.def().repairs);
         list
     });
-    let Some((unit, at, mut health)) = units.contiguous_iter_mut().unwrap().next() else {
+    let Some((unit, at, arms, mut health)) = units.contiguous_iter_mut().unwrap().next() else {
         return;
     };
     let health = health.bypass_change_detection();
@@ -84,7 +84,8 @@ pub fn recover(
             let kind = unit[other].kind;
             // The dead are removed at the end of the tick, nobody brings them back.
             if !kind.is_person() && health[other].0 > 0 {
-                heal(&mut health[other].0, kind.def().health * STEP);
+                let full = arms[other].full_health(powers.health(unit[other]));
+                heal(&mut health[other].0, full);
             }
         });
         if damaged {
@@ -152,6 +153,7 @@ pub fn tear_down(
     economy: &mut Economy,
     events: &mut Events,
     buildings: &mut Standing,
+    powers: &Powers,
 ) {
     // Whoever orders it twice in a tick gets the money once.
     let stands = land.built.iter().any(|b| b.0 == id) || land.gates.iter().any(|b| b.0 == id);
@@ -159,10 +161,12 @@ pub fn tear_down(
         return;
     };
     let cost = &b.kind.def().cost;
+    // What it would cost today.
+    let (money, people) = powers.price(b.owner, cost.money, cost.people);
     let side = &mut economy.side[b.owner as usize];
     let share = if b.done { BACK } else { 1.0 };
-    side.money += f64::from(cost.money) * share;
-    side.people += f64::from(cost.people);
+    side.money += f64::from(money) * share;
+    side.people += f64::from(people);
     let mut goods = b.stock;
     if b.done {
         for (have, good) in goods.iter_mut().zip(cost.goods) {
@@ -170,8 +174,9 @@ pub fn tear_down(
         }
         if let Some(kind) = b.making {
             let cost = &kind.def().cost;
-            side.money += f64::from(cost.money);
-            side.people += f64::from(cost.people);
+            let (money, people) = powers.price(b.owner, cost.money, cost.people);
+            side.money += f64::from(money);
+            side.people += f64::from(people);
             (0..3).for_each(|g| goods[g] += cost.goods[g]);
         }
     }

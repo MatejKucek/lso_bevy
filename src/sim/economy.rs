@@ -5,6 +5,7 @@ use super::air::Flight;
 use super::airfield::Airfields;
 use super::base::{self, NewUnit, Rules};
 use super::buildings::BuildingKind;
+use super::nation::{perks::Stat, powers::Powers};
 use super::travel::{Mode, Order, Route};
 use super::units::{Category, DT, Goods, UnitKind};
 use super::{Building, OWNERS, Sea, Stats};
@@ -81,10 +82,20 @@ pub struct Economy {
     pub side: [Side; OWNERS],
 }
 
+/// Something that happens every so many ticks is due, or more often by a factor.
+fn due(tick: u32, every: u32, factor: f32) -> bool {
+    if factor == 1.0 {
+        return tick.is_multiple_of(every);
+    }
+    let count = |t: u32| (f64::from(t) * f64::from(factor) / f64::from(every)) as u64;
+    count(tick) > count(tick.saturating_sub(1))
+}
+
 /// Income, smelting, oil and chips.
 pub fn bring_forth(
     nav: Res<Nav>,
     rules: Res<Rules>,
+    powers: Res<Powers>,
     mut economy: ResMut<Economy>,
     mut buildings: Query<&mut Building>,
 ) {
@@ -100,8 +111,9 @@ pub fn bring_forth(
             BuildingKind::Fundraising => count[owner][0] += 1,
             BuildingKind::Enlistment => count[owner][1] += 1,
             BuildingKind::SteelMill => {
-                if b.ore >= ORE && b.stock[0] < room[0] {
-                    b.ore -= ORE;
+                let ore = ORE / powers.of(b.owner, Stat::Steel);
+                if b.ore >= ore && b.stock[0] < room[0] {
+                    b.ore -= ore;
                     b.stock[0] += 1;
                     economy.side[owner].made[0] += 1;
                 }
@@ -112,13 +124,14 @@ pub fn bring_forth(
                 } else {
                     OIL_EVERY
                 };
-                if nav.tick.is_multiple_of(every) && b.stock[1] < room[1] {
+                let oil = powers.of(b.owner, Stat::Oil);
+                if due(nav.tick, every, oil) && b.stock[1] < room[1] {
                     b.stock[1] += 1;
                     economy.side[owner].made[1] += 1;
                 }
             }
             BuildingKind::ChipFactory
-                if nav.tick.is_multiple_of(CHIPS_EVERY)
+                if due(nav.tick, CHIPS_EVERY, powers.of(b.owner, Stat::Chips))
                     && b.stock[0] > 0
                     && b.stock[2] < room[2] =>
             {
@@ -132,11 +145,12 @@ pub fn bring_forth(
             *sum += part;
         }
     }
-    for ((side, count), stock) in economy.side.iter_mut().zip(count).zip(stock) {
+    let sides = economy.side.iter_mut().zip(0..);
+    for (((side, owner), count), stock) in sides.zip(count).zip(stock) {
         let series = |n: i32| (1.0 - DECAY.powi(n)) / (1.0 - DECAY);
         side.income = [
-            MONEY * series(count[0]) * f64::from(rules.pace),
-            PEOPLE * series(count[1]),
+            MONEY * series(count[0]) * f64::from(rules.pace * powers.of(owner, Stat::Money)),
+            PEOPLE * series(count[1]) * f64::from(powers.of(owner, Stat::People)),
         ];
         side.money += side.income[0] * f64::from(DT);
         side.people += side.income[1] * f64::from(DT);
@@ -150,6 +164,7 @@ pub fn produce(
     nav: Res<Nav>,
     sea: Res<Sea>,
     rules: Res<Rules>,
+    powers: Res<Powers>,
     mut stats: ResMut<Stats>,
     mut economy: ResMut<Economy>,
     mut fields: ResMut<Airfields>,
@@ -172,15 +187,20 @@ pub fn produce(
                         !kind.needs_runway() || fields.home_at(id, kind.def().class).is_some()
                     }
                 };
-                b.making = take(&mut economy.side[owner], b.kind, &mut b.stock, room);
+                let price = |kind: UnitKind| {
+                    let cost = &kind.def().cost;
+                    powers.price(owner as u8, cost.money, cost.people)
+                };
+                b.making = take(&mut economy.side[owner], b.kind, &mut b.stock, room, price);
                 b.progress = 0.0;
             }
             continue;
         };
         b.progress += DT;
-        if b.progress < kind.def().build {
+        if b.progress < kind.def().build * powers.of(b.owner, Stat::Time) {
             continue;
         }
+        let health = powers.full(kind, b.owner);
         if kind.sails() {
             if let Some((door, goal, yaw)) = slip(&sea.0.map, &b, kind) {
                 b.making = None;
@@ -192,6 +212,7 @@ pub fn produce(
                         reach: 60.0,
                     },
                     route: Route::NEW,
+                    health,
                     ..base::unit(kind, b.owner, door, yaw)
                 });
                 stats.units[owner] += 1;
@@ -215,6 +236,7 @@ pub fn produce(
                 },
                 route: if errand { Route::NEW } else { Route::REST },
                 flight: Flight::made(kind, id, home, errand),
+                health,
                 ..base::unit(kind, b.owner, b.at, yaw)
             });
             fields.claim(plane.id(), home);
@@ -233,7 +255,7 @@ pub fn produce(
         // the door, where they get something to do.
         let i = (b.made % 220) as f32;
         let ring = (i * 0.32).sqrt() * (2.0 * kind.def().radius + 1.2);
-        let middle = if kind.fights() {
+        let middle = if kind.is_soldier() {
             b.rally
         } else {
             b.at + down * 1.6
@@ -248,6 +270,7 @@ pub fn produce(
                 reach: 12.0,
             },
             route: Route::NEW,
+            health,
             ..base::unit(kind, b.owner, door, std::f32::consts::FRAC_PI_2)
         });
         stats.units[owner] += 1;
@@ -308,6 +331,7 @@ fn take(
     factory: BuildingKind,
     stock: &mut Goods,
     room: impl Fn(UnitKind) -> bool,
+    price: impl Fn(UnitKind) -> (i32, i32),
 ) -> Option<UnitKind> {
     for i in 0..side.queue.len() {
         let kind = side.queue[i];
@@ -315,7 +339,8 @@ fn take(
         if !factory.can_make(kind) || (0..3).any(|g| stock[g] < cost.goods[g]) || !room(kind) {
             continue;
         }
-        if !side.pay(cost.money, cost.people) {
+        let (money, people) = price(kind);
+        if !side.pay(money, people) {
             return None;
         }
         for (have, need) in stock.iter_mut().zip(cost.goods) {

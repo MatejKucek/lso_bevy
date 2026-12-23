@@ -2,20 +2,26 @@
 //! `DamageSystem`. Bullets and shells of guns hit at once; everything else becomes a round of `rounds`.
 
 use super::air;
+use super::ammo::Ammo;
+use super::arms::{self, Arms, SHARPER, Stance, Strike, Tasks};
 use super::buildings::Site;
+use super::defence::{self, Threats};
+use super::nation::perks::Stat;
+use super::nation::powers::{Skill, Skills, USUAL};
 use super::rounds::{Rounds, Target};
 use super::sight::{Search, Sight, Spot, Stand};
+use super::smoke::Smoke;
 use super::travel::{Mode, Order, Route, between, turn};
 use super::units::{DT, Domain, UnitKind};
-use super::weapons::{Armor, Flight, Launch, Weapon, layer};
+use super::weapons::{Armor, Flight, Launch, Weapon, WeaponDef, layer};
 use super::works::garrison::Shelter;
 use super::{
     Building, Death, Events, Facing, HEALTH_UNIT, Health, Height, Land, OWNERS, Pos, Prev,
-    Relations, Sea, Seen, Shot, Stats, Unit,
+    Relations, Sea, Seen, Shot, Stats, Unit, row_of,
 };
 use crate::nav::{Nav, NavMap};
 use bevy::ecs::entity::Entities;
-use bevy::math::{Vec2, vec3};
+use bevy::math::{Vec2, Vec3Swizzles, vec3};
 use bevy::prelude::*;
 use rayon::prelude::*;
 use std::sync::atomic::Ordering::Relaxed;
@@ -28,8 +34,11 @@ pub struct Gun {
     built: u8,
     /// Shots left of the salvo that is being fired.
     salvo: u8,
-    /// Ticks until each weapon's next shot.
+    /// It fires at a place and has to keep its barrel on it.
+    pub shells: bool,
+    /// Ticks until each weapon's next shot, and what it is loaded with.
     pub reload: [u16; 4],
+    pub ammo: [Ammo; 4],
     /// What an aircraft has left.
     pub rounds: [u8; 4],
     /// What it has been told to attack.
@@ -48,6 +57,22 @@ impl Gun {
             *rounds = weapon.rounds(def.class.stores());
         }
         gun
+    }
+
+    /// Forgets what it was to attack.
+    pub fn stop(&mut self) {
+        self.prey = None;
+        self.targets = [None; 4];
+    }
+
+    /// Loads all weapons that take this with it, which takes as long as after a shot.
+    pub fn load(&mut self, kind: UnitKind, ammo: Ammo) {
+        for (slot, weapon) in kind.def().armed().enumerate() {
+            if weapon.takes(ammo) && self.ammo[slot] != ammo {
+                self.ammo[slot] = ammo;
+                self.reload[slot] = self.reload[slot].max(weapon.with(ammo).reload);
+            }
+        }
     }
 
     /// What the most important of its weapons that is at work aims at.
@@ -82,10 +107,18 @@ const BUILT: u8 = layer::GROUND;
 pub struct Fired {
     pub shot: Shot,
     pub by: Entity,
-    pub target: Target,
+    /// Nobody, if it goes to a place.
+    pub target: Option<Target>,
+    /// The number of the round it is to shoot down.
+    pub missile: Option<u32>,
+    pub ammo: Ammo,
+    pub rank: u8,
     /// Velocity of whoever fired and of the target.
     pub carried: Vec2,
     pub leads: Vec2,
+    /// Factor for the damage, and by how much better a missile turns.
+    pub power: f32,
+    pub guided: f32,
 }
 
 struct Shooter<'a> {
@@ -103,6 +136,77 @@ struct Shooter<'a> {
     aim: f32,
     /// It runs out of rounds, and its weapons only fire ahead.
     flies: bool,
+    /// Its anti-air missiles also go for missiles.
+    launches: bool,
+    stance: Stance,
+    /// Who has harmed it, if that is a reason to shoot.
+    revenge: Option<Target>,
+    /// The place it shells.
+    strike: Option<Strike>,
+    rank: u8,
+    /// How good it is, and by how much better its missiles turn.
+    skill: &'a Skill,
+    guided: f32,
+}
+
+impl Shooter<'_> {
+    /// How far a weapon reaches from where it is.
+    fn range(&self, def: &WeaponDef) -> f32 {
+        let range = if self.flies {
+            air::reach(def, self.height)
+        } else {
+            def.range
+        };
+        range * self.skill.range
+    }
+
+    /// Uses a shot up and starts to load the next one.
+    fn go_off(&self, gun: &mut Gun, slot: usize, def: &WeaponDef) {
+        if def.salvo > 1 {
+            gun.salvo = if gun.salvo == 0 {
+                def.salvo - 1
+            } else {
+                gun.salvo - 1
+            };
+        }
+        gun.reload[slot] = if def.salvo > 1 && gun.salvo > 0 {
+            u16::from(def.gap)
+        } else {
+            // Not everybody of a crowd fires in the same tick.
+            (f32::from(def.reload) / self.skill.rate) as u16
+                + (self.id.index_u32().wrapping_mul(2654435761) >> 30) as u16
+        };
+        if self.flies {
+            gun.rounds[slot] -= 1;
+        }
+    }
+
+    /// A shot at a place.
+    fn shot(&self, gun: &Gun, slot: usize, to: Vec3) -> Fired {
+        Fired {
+            shot: Shot {
+                from: self.muzzle(),
+                to,
+                weapon: self.weapons[slot],
+                kind: self.kind,
+                slot: slot as u8,
+                owner: self.owner,
+            },
+            by: self.id,
+            target: None,
+            missile: None,
+            ammo: gun.ammo[slot],
+            rank: self.rank,
+            carried: self.velocity,
+            leads: Vec2::ZERO,
+            power: self.skill.damage,
+            guided: self.guided,
+        }
+    }
+
+    fn muzzle(&self) -> Vec3 {
+        vec3(self.at.x, self.y, self.at.y)
+    }
 }
 
 /// A target as it is now.
@@ -112,8 +216,15 @@ struct Aim {
     index: usize,
     armor: Armor,
     layer: u8,
+    owner: u8,
     seen: u8,
     velocity: Vec2,
+}
+
+impl Aim {
+    fn middle(&self) -> Vec3 {
+        vec3(self.at.x, self.y, self.at.y)
+    }
 }
 
 /// All that the shooters look at.
@@ -130,6 +241,10 @@ struct Field<'a> {
     units: &'a [Unit],
     seen: &'a [Seen],
     shelter: &'a [Shelter],
+    arms: &'a [Arms],
+    smoke: &'a Smoke,
+    threats: &'a Threats,
+    tasks: &'a Tasks,
 }
 
 /// Height of the middle of a body above what it stands on.
@@ -159,6 +274,7 @@ impl Field<'_> {
             index: row,
             armor: def.armor,
             layer,
+            owner: unit.owner,
             seen: self.seen[row].eyes | self.seen[row].found,
             velocity: (at - self.before[row].0) / DT,
         }
@@ -172,6 +288,7 @@ impl Field<'_> {
             index,
             armor: Armor::Structure,
             layer: BUILT,
+            owner: b.owner,
             seen: b.seen,
             velocity: Vec2::ZERO,
         }
@@ -180,9 +297,8 @@ impl Field<'_> {
     fn place(&self, target: Target, from: Vec2) -> Option<Aim> {
         match target {
             Target::Unit(id) => {
-                let row = self.entities.get_spawned(id).ok()?.table_row.index();
-                // Whoever is aboard a ship or a car is not among the units.
-                (self.all.get(row) == Some(&id)).then(|| self.unit(row))
+                let row = row_of(self.entities, self.all, id)?;
+                Some(self.unit(row))
             }
             Target::Building(id) => {
                 let index = self.sight.standing.iter().position(|b| b.id == id)?;
@@ -191,36 +307,31 @@ impl Field<'_> {
         }
     }
 
-    fn free(&self, me: &Shooter, weapon: Weapon, aim: &Aim) -> bool {
-        weapon.def().indirect
-            || self.land.clear(
-                vec3(me.at.x, me.y, me.at.y),
-                vec3(aim.at.x, aim.y, aim.at.y),
-            )
+    fn free(&self, me: &Shooter, def: &WeaponDef, to: Vec3) -> bool {
+        let smoky = !self.smoke.clouds.is_empty()
+            && matches!(def.flight, Flight::Instant | Flight::Missile);
+        (def.indirect || self.land.clear(me.muzzle(), to))
+            && !(smoky && self.smoke.blocks(me.at, to.xz()))
     }
 
     /// Whether the weapon could hit it from here.
-    fn suits(&self, me: &Shooter, weapon: Weapon, aim: &Aim, slack: f32) -> bool {
-        let def = weapon.def();
+    fn suits(&self, me: &Shooter, def: &WeaponDef, aim: &Aim, slack: f32) -> bool {
         let distance = aim.at.distance(me.at);
-        let range = if me.flies {
-            air::reach(weapon, me.height)
-        } else {
-            def.range
-        };
         aim.seen & self.relations.friends[me.owner as usize] != 0
             && aim.layer & def.hits != 0
-            && distance <= range * slack
+            && distance <= me.range(def) * slack
             && distance >= def.least
-            && def.warhead.against(aim.armor) > 0.0
+            && def.warhead.worth()[aim.armor as usize] > 0.0
     }
 
     /// The target that is best for this weapon.
-    fn choose(&self, me: &Shooter, gun: &Gun, weapon: Weapon) -> Option<Target> {
-        for wanted in [gun.prey, gun.mark].into_iter().flatten() {
+    fn choose(&self, me: &Shooter, gun: &Gun, def: &WeaponDef) -> Option<Target> {
+        let enemies = self.relations.enemies(me.owner);
+        for wanted in [gun.prey, me.revenge, gun.mark].into_iter().flatten() {
             if let Some(aim) = self.place(wanted, me.at)
-                && self.suits(me, weapon, &aim, 1.0)
-                && self.free(me, weapon, &aim)
+                && enemies >> aim.owner & 1 != 0
+                && self.suits(me, def, &aim, 1.0)
+                && self.free(me, def, aim.middle())
             {
                 return Some(wanted);
             }
@@ -228,21 +339,19 @@ impl Field<'_> {
         if gun.hold {
             return None;
         }
-        let def = weapon.def();
-        let range = if me.flies {
-            air::reach(weapon, me.height)
+        let range = if me.stance == Stance::Ambush {
+            me.range(def).min(arms::AMBUSH)
         } else {
-            def.range
+            me.range(def)
         };
-        let enemies = self.relations.enemies(me.owner);
         let friends = self.relations.friends[me.owner as usize];
         let spot = self.sight.best(&Search {
             from: me.at,
-            weapon,
+            def,
             range,
             enemies,
             friends,
-            free: &|spot: &Spot| self.free(me, weapon, &self.unit(spot.row as usize)),
+            free: &|spot: &Spot| self.free(me, def, self.unit(spot.row as usize).middle()),
         });
         if let Some(spot) = spot {
             return Some(Target::Unit(self.all[spot.row as usize]));
@@ -256,7 +365,9 @@ impl Field<'_> {
             .filter(|(_, b)| suits(b))
             .map(|(i, b)| (b.near(me.at).distance(me.at), i, b.id))
             .filter(|(d, i, _)| {
-                *d <= range && *d >= def.least && self.free(me, weapon, &self.building(*i, me.at))
+                *d <= range
+                    && *d >= def.least
+                    && self.free(me, def, self.building(*i, me.at).middle())
             })
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .map(|(.., id)| Target::Building(id))
@@ -265,21 +376,30 @@ impl Field<'_> {
     /// One tick of the weapons of a unit or building. Only one of them goes off per tick.
     fn serve(&self, me: &Shooter, gun: &mut Gun, turret: &mut f32) -> Option<Fired> {
         let look = (self.tick + me.id.index_u32()).is_multiple_of(LOOK_EVERY);
-        let mut fired = None;
+        for left in &mut gun.reload {
+            *left = left.saturating_sub(1);
+        }
+        gun.shells = false;
+        let mut fired = self.guard(me, gun, turret);
+        if let Some(strike) = &me.strike {
+            return fired.or_else(|| self.shell(me, gun, turret, strike));
+        }
         let mut turns = false;
         for (slot, weapon) in me.weapons.iter().enumerate() {
             if *weapon == Weapon::None {
                 break;
             }
-            gun.reload[slot] = gun.reload[slot].saturating_sub(1);
             if weapon.is_manual() {
+                if *weapon == Weapon::Icbm && !(me.flies && gun.rounds[slot] == 0) {
+                    arms::count_icbm(self.tasks, me.owner, gun.reload[slot]);
+                }
                 continue;
             }
             if me.flies && gun.rounds[slot] == 0 {
                 gun.aim(slot, None);
                 continue;
             }
-            let def = weapon.def();
+            let def = weapon.with(gun.ammo[slot]);
             let target = |gun: &Gun| {
                 let id = gun.targets[slot]?;
                 Some(if gun.aims_at_building(slot) {
@@ -289,12 +409,13 @@ impl Field<'_> {
                 })
             };
             if look {
-                gun.aim(slot, self.choose(me, gun, *weapon));
+                gun.aim(slot, self.choose(me, gun, def));
             }
             let Some(chosen) = target(gun) else { continue };
             let aim = self
                 .place(chosen, me.at)
-                .filter(|aim| self.suits(me, *weapon, aim, KEEP));
+                .filter(|aim| self.suits(me, def, aim, KEEP))
+                .filter(|aim| self.relations.enemies(me.owner) >> aim.owner & 1 != 0);
             let Some(aim) = aim else {
                 gun.aim(slot, None);
                 continue;
@@ -314,42 +435,99 @@ impl Field<'_> {
             if gun.reload[slot] > 0 || !aligned || fired.is_some() {
                 continue;
             }
-            if def.salvo > 1 {
-                gun.salvo = if gun.salvo == 0 {
-                    def.salvo - 1
-                } else {
-                    gun.salvo - 1
-                };
-            }
-            gun.reload[slot] = if def.salvo > 1 && gun.salvo > 0 {
-                u16::from(def.gap)
-            } else {
-                // Not everybody of a crowd fires in the same tick.
-                def.reload + (me.id.index_u32().wrapping_mul(2654435761) >> 30) as u16
-            };
-            if me.flies {
-                gun.rounds[slot] -= 1;
-            }
+            me.go_off(gun, slot, def);
+            let mut to = aim.middle();
             if def.flight == Flight::Instant {
-                let hit = (def.damage * def.warhead.against(aim.armor) * HEALTH_UNIT) as i32;
-                self.sight.hit(chosen, aim.index, hit, me.id);
+                if self.misses(me, chosen, &aim) {
+                    to.y += 3.0;
+                } else {
+                    let damage = def.damage * me.skill.damage;
+                    let hit = (damage * def.warhead.against(aim.armor) * HEALTH_UNIT) as i32;
+                    self.sight.hit(chosen, aim.index, hit, me.id);
+                }
             }
             fired = Some(Fired {
-                shot: Shot {
-                    from: vec3(me.at.x, me.y, me.at.y),
-                    to: vec3(aim.at.x, aim.y, aim.at.y),
-                    weapon: *weapon,
-                    kind: me.kind,
-                    slot: slot as u8,
-                    owner: me.owner,
-                },
-                by: me.id,
-                target: chosen,
-                carried: me.velocity,
+                target: Some(chosen),
                 leads: aim.velocity,
+                ..me.shot(gun, slot, to)
             });
         }
         fired
+    }
+
+    /// Whether a target with experience gets away from a bullet.
+    fn misses(&self, me: &Shooter, target: Target, aim: &Aim) -> bool {
+        let Target::Unit(id) = target else {
+            return false;
+        };
+        let evades = self.arms[aim.index].evades(aim.layer == layer::AIR);
+        let chance = evades - SHARPER * f32::from(me.rank);
+        chance > 0.0 && arms::chance(self.tick, me.id, id.to_bits()) < chance
+    }
+
+    /// Shoots at missiles, which are more urgent than anything else.
+    fn guard(&self, me: &Shooter, gun: &mut Gun, turret: &mut f32) -> Option<Fired> {
+        if self.threats.all.is_empty() {
+            return None;
+        }
+        let enemies = self.relations.enemies(me.owner);
+        let friends = self.relations.friends[me.owner as usize];
+        for (slot, weapon) in me.weapons.iter().enumerate() {
+            let def = weapon.def();
+            if gun.reload[slot] > 0 || (me.flies && gun.rounds[slot] == 0) {
+                continue;
+            }
+            let threat = defence::screens(def, *weapon, me.launches)
+                .and_then(|reach| self.threats.worst(me.muzzle(), reach, enemies, friends));
+            let Some(threat) = threat else { continue };
+            me.go_off(gun, slot, def);
+            *turret = turn(*turret, (threat.at.xz() - me.at).to_angle(), me.aim * DT);
+            let roll = || arms::chance(self.tick, me.id, u64::from(threat.number));
+            let hits = !threat.icbm || roll() < defence::catches(threat.velocity.length());
+            return Some(Fired {
+                missile: hits.then_some(threat.number),
+                ..me.shot(gun, slot, threat.at)
+            });
+        }
+        None
+    }
+
+    /// Fires at a place, whether anybody is to be seen there or not.
+    fn shell(
+        &self,
+        me: &Shooter,
+        gun: &mut Gun,
+        turret: &mut f32,
+        strike: &Strike,
+    ) -> Option<Fired> {
+        for (slot, weapon) in me.weapons.iter().enumerate() {
+            let def = weapon.with(gun.ammo[slot]);
+            if !arms::shells(def, strike.mines) {
+                continue;
+            }
+            // Every shot has the next number, and everybody begins with another one.
+            let pause = if def.salvo > 1 {
+                u16::from(def.gap)
+            } else {
+                def.reload
+            };
+            let at = strike.spot(self.tick / u32::from(pause.max(1)) + me.id.index_u32() * 7);
+            let to = vec3(at.x, self.land.terrain.top(at), at.y);
+            let distance = at.distance(me.at);
+            if distance > def.range || distance < def.least {
+                continue;
+            }
+            gun.shells = true;
+            let bearing = (at - me.at).to_angle();
+            *turret = turn(*turret, bearing, me.aim * DT);
+            let off = between(*turret, bearing);
+            if gun.reload[slot] > 0 || off.abs() > 0.12 || !self.free(me, def, to + Vec3::Y) {
+                return None;
+            }
+            me.go_off(gun, slot, def);
+            return Some(me.shot(gun, slot, to));
+        }
+        None
     }
 }
 
@@ -360,7 +538,9 @@ pub fn aim_and_fire(
     relations: Res<Relations>,
     mut events: ResMut<Events>,
     mut rounds: ResMut<Rounds>,
+    skills: Skills,
     entities: &Entities,
+    (smoke, threats, tasks): (Res<Smoke>, Res<Threats>, Res<Tasks>),
     mut units: Query<(
         Entity,
         &Pos,
@@ -369,6 +549,7 @@ pub fn aim_and_fire(
         &Unit,
         &Seen,
         &Shelter,
+        &Arms,
         &mut Gun,
         &mut Facing,
     )>,
@@ -378,7 +559,7 @@ pub fn aim_and_fire(
     fired.clear();
     let columns = units.contiguous_iter_mut().unwrap().next();
     let (mut no_gun, mut no_facing) = (None, None);
-    let (all, places, before, height, kinds, seen, shelter): (
+    let (all, places, before, height, kinds, seen, shelter, drill): (
         &[_],
         &[_],
         &[_],
@@ -386,13 +567,18 @@ pub fn aim_and_fire(
         &[_],
         &[_],
         &[_],
+        &[Arms],
     ) = match columns {
-        Some((a, b, c, d, e, f, g, gun, facing)) => {
+        Some((a, b, c, d, e, f, g, h, gun, facing)) => {
             (no_gun, no_facing) = (Some(gun), Some(facing));
-            (a, b, c, d, e, f, g)
+            (a, b, c, d, e, f, g, h)
         }
-        None => (&[], &[], &[], &[], &[], &[], &[]),
+        None => (&[], &[], &[], &[], &[], &[], &[], &[]),
     };
+    for (ready, loading) in tasks.ready.iter().zip(&tasks.loading) {
+        ready.store(0, Relaxed);
+        loading.store(u32::MAX, Relaxed);
+    }
     let field = Field {
         tick: nav.tick,
         sight: &sight,
@@ -406,6 +592,10 @@ pub fn aim_and_fire(
         units: kinds,
         seen,
         shelter,
+        arms: drill,
+        smoke: &smoke,
+        threats: &threats,
+        tasks: &tasks,
     };
     if let (Some(gun), Some(facing)) = (&mut no_gun, &mut no_facing) {
         let shots = (
@@ -414,49 +604,61 @@ pub fn aim_and_fire(
             before,
             height,
             kinds,
+            shelter,
+            drill,
             gun.bypass_change_detection(),
             facing.bypass_change_detection(),
         )
             .into_par_iter()
             .with_min_len(256)
-            .filter_map(|(id, at, before, height, unit, gun, facing)| {
-                let def = unit.kind.def();
-                if def.weapons[0] == Weapon::None {
-                    return None;
-                }
-                // Neither aircraft on the ground nor men on their parachutes fight.
-                let idle = match def.domain {
-                    Domain::Air => height.now < 2.0,
-                    Domain::Land => height.now > 0.0,
-                    _ => false,
-                };
-                if idle {
-                    gun.targets = [None; 4];
-                    return None;
-                }
-                let person = unit.kind.is_person();
-                let plane = def.domain == Domain::Air && !def.hovers();
-                let me = Shooter {
-                    id: *id,
-                    kind: Some(unit.kind),
-                    owner: unit.owner,
-                    at: at.0,
-                    y: land.terrain.top(at.0) + height.now + 1.4 * half_height(unit.kind),
-                    height: height.now,
-                    weapons: &def.weapons,
-                    velocity: (at.0 - before.0) / DT,
-                    aim: if plane { 0.0 } else { def.aim },
-                    flies: def.domain == Domain::Air,
-                };
-                if plane {
-                    facing.turret = facing.body;
-                }
-                let fired = field.serve(&me, gun, &mut facing.turret);
-                if person && gun.target().is_some() {
-                    facing.body = facing.turret;
-                }
-                fired
-            });
+            .filter_map(
+                |(id, at, before, height, unit, shelter, arms, gun, facing)| {
+                    let def = unit.kind.def();
+                    if def.weapons[0] == Weapon::None {
+                        return None;
+                    }
+                    // Neither aircraft on the ground nor men on their parachutes fight.
+                    let idle = match def.domain {
+                        Domain::Air => height.now < arms::AIRBORNE,
+                        Domain::Land => height.now > 0.0 && !shelter.inside,
+                        _ => false,
+                    };
+                    if idle {
+                        gun.targets = [None; 4];
+                        gun.shells = false;
+                        return None;
+                    }
+                    let person = unit.kind.is_person();
+                    let plane = def.domain == Domain::Air && !def.hovers();
+                    let me = Shooter {
+                        id: *id,
+                        kind: Some(unit.kind),
+                        owner: unit.owner,
+                        at: at.0,
+                        y: land.terrain.top(at.0) + height.now + 1.4 * half_height(unit.kind),
+                        height: height.now,
+                        weapons: &def.weapons,
+                        velocity: (at.0 - before.0) / DT,
+                        aim: if plane { 0.0 } else { def.aim },
+                        flies: def.domain == Domain::Air,
+                        launches: def.domain == Domain::Water,
+                        stance: arms.stance,
+                        revenge: arms.revenge(nav.tick),
+                        strike: arms.strike,
+                        rank: arms.rank(),
+                        skill: skills.at(*unit, at.0),
+                        guided: skills.powers.of(unit.owner, Stat::Guidance),
+                    };
+                    if plane {
+                        facing.turret = facing.body;
+                    }
+                    let fired = field.serve(&me, gun, &mut facing.turret);
+                    if person && (gun.target().is_some() || gun.shells) {
+                        facing.body = facing.turret;
+                    }
+                    fired
+                },
+            );
         fired.par_extend(shots);
     }
     for (id, b, mut gun) in &mut buildings {
@@ -465,6 +667,10 @@ pub fn aim_and_fire(
             continue;
         }
         let gun = gun.bypass_change_detection();
+        let skill = Skill {
+            range: skills.powers.of(b.owner, Stat::FortRange),
+            ..USUAL
+        };
         let me = Shooter {
             id,
             kind: None,
@@ -476,6 +682,13 @@ pub fn aim_and_fire(
             velocity: Vec2::ZERO,
             aim: 100.0,
             flies: false,
+            launches: true,
+            stance: Stance::Free,
+            revenge: None,
+            strike: None,
+            rank: 0,
+            skill: &skill,
+            guided: skills.powers.of(b.owner, Stat::Guidance),
         };
         let mut turret = 0.0;
         fired.extend(field.serve(&me, gun, &mut turret));
@@ -485,7 +698,7 @@ pub fn aim_and_fire(
 }
 
 /// The water nearest to `to` that a ship at `from` can get to, on the straight line between them.
-fn offshore(sea: &NavMap, from: Vec2, to: Vec2) -> Vec2 {
+pub(super) fn offshore(sea: &NavMap, from: Vec2, to: Vec2) -> Vec2 {
     const STRIDE: f32 = 12.0;
     let own = sea.region(from);
     let steps = (from.distance(to) / STRIDE).ceil().max(1.0);
@@ -495,12 +708,14 @@ fn offshore(sea: &NavMap, from: Vec2, to: Vec2) -> Vec2 {
         .unwrap_or(from)
 }
 
-/// Whoever is after somebody goes on until his weapons reach, and gives up when the prey is gone.
+/// Whoever is after somebody goes on until his weapons reach, and gives up when the prey is gone, or no enemy
+/// any more.
 pub fn chase(
     nav: Res<Nav>,
     sea: Res<Sea>,
     entities: &Entities,
-    places: Query<&Pos, With<Unit>>,
+    relations: Res<Relations>,
+    places: Query<(&Pos, &Unit)>,
     buildings: Query<&Building>,
     mut hunters: Query<(Entity, &Pos, &Unit, &mut Gun, &mut Order, &mut Route)>,
 ) {
@@ -511,12 +726,14 @@ pub fn chase(
             continue;
         }
         let place = match prey {
-            Target::Unit(id) => places.get(id).ok().map(|p| p.0),
+            Target::Unit(id) => places.get(id).ok().map(|(p, u)| (p.0, u.owner)),
             Target::Building(id) => {
                 let b = buildings.get(id).ok();
-                b.map(|b| b.frame().grown(2.0).near(at.0))
+                b.map(|b| (b.frame().grown(2.0).near(at.0), b.owner))
             }
         };
+        let enemies = relations.enemies(unit.owner);
+        let place = place.filter(|p| enemies >> p.1 & 1 != 0).map(|p| p.0);
         let gone = place.is_none() || !entities.contains(prey.id());
         let Some(place) = place.filter(|_| !gone) else {
             gun.prey = None;
@@ -545,6 +762,17 @@ pub fn chase(
     }
 }
 
+type Mortal = (
+    Entity,
+    &'static Pos,
+    &'static Unit,
+    &'static mut Health,
+    &'static Facing,
+    &'static Height,
+    &'static Shelter,
+    &'static mut Arms,
+);
+
 /// Takes the damage of this tick off, and removes the dead, and buildings from the map.
 pub fn bury(
     mut commands: Commands,
@@ -554,23 +782,38 @@ pub fn bury(
     mut land: ResMut<Land>,
     mut nav: ResMut<Nav>,
     mut sea: ResMut<Sea>,
-    mut units: Query<(Entity, &Pos, &Unit, &mut Health, &Facing, &Height, &Shelter)>,
+    mut units: Query<Mortal>,
     mut buildings: Query<(&mut Building, &mut Health), Without<Unit>>,
+    mut lessons: Local<Vec<(u64, u16)>>,
 ) {
     let sight = &mut *sight;
     let mut count = [0; OWNERS];
-    if let Some((all, at, unit, mut health, facing, height, shelter)) =
+    if let Some((all, at, unit, mut health, facing, height, shelter, mut arms)) =
         units.contiguous_iter_mut().unwrap().next()
     {
         let health = health.bypass_change_detection();
+        let arms = arms.bypass_change_detection();
         for row in 0..all.len() {
             let left = &mut health[row].0;
-            *left -= shelter[row].soften(sight.damage[row].swap(0, Relaxed), nav.tick);
+            let damage = shelter[row].soften(sight.damage[row].swap(0, Relaxed), nav.tick);
+            *left -= damage;
             let owner = unit[row].owner as usize;
             if *left > 0 {
                 count[owner] += 1;
+                if damage > 0 && arms[row].stance != Stance::Free {
+                    let by = sight.killer[row].load(Relaxed);
+                    let built = sight.standing.iter().find(|b| b.id.to_bits() == by);
+                    arms[row].foe = built
+                        .map(|b| Target::Building(b.id))
+                        .or(Entity::try_from_bits(by).map(Target::Unit));
+                    arms[row].harmed = nav.tick;
+                }
                 continue;
             }
+            lessons.push((
+                sight.killer[row].load(Relaxed),
+                arms::lesson(unit[row].kind),
+            ));
             stats.lost[owner] += 1;
             events.deaths.push(Death {
                 at: at[row].0,
@@ -583,7 +826,9 @@ pub fn bury(
         }
     }
     stats.units = count;
-    for (stand, damage) in sight.standing.iter().zip(&sight.building_damage) {
+    let killers = sight.building_killer.iter();
+    let damages = sight.building_damage.iter().zip(killers);
+    for (stand, (damage, killer)) in sight.standing.iter().zip(damages) {
         let damage = damage.swap(0, Relaxed);
         let Ok((mut building, mut health)) = buildings.get_mut(stand.id) else {
             continue;
@@ -595,6 +840,7 @@ pub fn bury(
         if health.0 > 0 {
             continue;
         }
+        lessons.push((killer.load(Relaxed), arms::SKILL_OF_BUILDING));
         events.collapses.push(*building);
         commands.entity(stand.id).despawn();
         if building.kind.is_flat() {
@@ -609,6 +855,16 @@ pub fn bury(
         land.changed(&mut nav, min, max);
         if building.kind.def().site != Site::Land {
             land.sea_changed(&mut sea, min, max);
+        }
+    }
+    for (killer, points) in lessons.drain(..) {
+        if let Some(id) = Entity::try_from_bits(killer)
+            && let Ok((.., mut health, _, _, _, mut arms)) = units.get_mut(id)
+        {
+            // Whoever rises in rank endures more, and is as well as before.
+            let before = arms.toughness();
+            arms.skill = arms.skill.saturating_add(points);
+            health.0 = (health.0 as f32 * arms.toughness() / before) as i32;
         }
     }
 }

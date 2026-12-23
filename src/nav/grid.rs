@@ -50,7 +50,14 @@ pub struct Chunk {
 
 struct Detail {
     blocked: Bits,
-    label: [u16; CELLS],
+    label: Labels,
+}
+
+/// The area each cell belongs to. In most chunks there is only one, and hardly ever more than fit in a byte.
+enum Labels {
+    One,
+    Few(Box<[u8; CELLS]>),
+    Many(Box<[u16; CELLS]>),
 }
 
 pub fn index(x: i32, y: i32) -> usize {
@@ -78,18 +85,15 @@ impl Chunk {
                 solid: true,
             };
         }
-        let mut detail = Box::new(Detail {
-            blocked: *blocked,
-            label: [NO_LABEL; CELLS],
-        });
+        let mut label = Box::new([NO_LABEL; CELLS]);
         let mut labels = 0u16;
         let mut stack: Vec<u16> = Vec::new();
         for first in 0..CELLS {
-            if get(&detail.blocked, first) || detail.label[first] != NO_LABEL {
+            if get(&blocked, first) || label[first] != NO_LABEL {
                 continue;
             }
             // Corners are never cut, so four neighbours decide what hangs together.
-            detail.label[first] = labels;
+            label[first] = labels;
             stack.push(first as u16);
             while let Some(cell) = stack.pop() {
                 let (x, y) = (i32::from(cell) % CHUNK, i32::from(cell) / CHUNK);
@@ -98,16 +102,24 @@ impl Chunk {
                         continue;
                     }
                     let next = index(nx, ny);
-                    if !get(&detail.blocked, next) && detail.label[next] == NO_LABEL {
-                        detail.label[next] = labels;
+                    if !get(&blocked, next) && label[next] == NO_LABEL {
+                        label[next] = labels;
                         stack.push(next as u16);
                     }
                 }
             }
             labels += 1;
         }
+        let label = match labels {
+            1 => Labels::One,
+            2..=256 => Labels::Few(Box::new(std::array::from_fn(|i| label[i] as u8))),
+            _ => Labels::Many(label),
+        };
         Self {
-            detail: Some(detail),
+            detail: Some(Box::new(Detail {
+                blocked: *blocked,
+                label,
+            })),
             labels,
             road,
             gate,
@@ -149,7 +161,12 @@ impl Chunk {
 
     pub fn label(&self, cell: usize) -> u16 {
         match &self.detail {
-            Some(d) => d.label[cell],
+            Some(d) if get(&d.blocked, cell) => NO_LABEL,
+            Some(d) => match &d.label {
+                Labels::One => 0,
+                Labels::Few(label) => u16::from(label[cell]),
+                Labels::Many(label) => label[cell],
+            },
             None if self.solid => NO_LABEL,
             None => 0,
         }
@@ -186,6 +203,8 @@ pub struct NavMap {
     pub chunks: IVec2,
     chunk: Vec<Arc<Chunk>>,
     pub portals: Vec<Portal>,
+    /// Where those of each chunk to its right and lower neighbour begin.
+    own_start: Vec<u32>,
     /// Portals of chunk `c`: `ids[start[c]..start[c + 1]]`.
     portal_start: Vec<u32>,
     portal_ids: Vec<u32>,
@@ -204,7 +223,7 @@ impl NavMap {
             .into_par_iter()
             .map(|c| Arc::new(Chunk::new(ground(ivec2(c % chunks.x, c / chunks.x)).into())))
             .collect();
-        Self::link(chunks, chunk)
+        Self::link(chunks, chunk, None)
     }
 
     /// The map after the ground of the chunks touching `min..max` (metres) has changed, or nothing if it is as
@@ -230,10 +249,11 @@ impl NavMap {
             return None;
         }
         let mut chunk = self.chunk.clone();
+        let changed: Vec<usize> = new.iter().map(|n| n.0).collect();
         for (c, changed) in new {
             chunk[c] = changed;
         }
-        Some(Self::link(self.chunks, chunk))
+        Some(Self::link(self.chunks, chunk, Some((self, &changed))))
     }
 
     pub fn chunks_touching(&self, min: Vec2, max: Vec2) -> (IVec2, IVec2) {
@@ -244,22 +264,56 @@ impl NavMap {
         )
     }
 
-    fn link(chunks: IVec2, chunk: Vec<Arc<Chunk>>) -> Self {
+    /// Finds the openings between the chunks and what hangs together. Only the numbers of the chunks that have
+    /// `changed` since the map `before` can be different.
+    fn link(chunks: IVec2, chunk: Vec<Arc<Chunk>>, before: Option<(&NavMap, &[usize])>) -> Self {
         let count = chunk.len();
-        let portals: Vec<Portal> = (0..count as i32)
-            .into_par_iter()
-            .flat_map_iter(|c| {
-                let at = ivec2(c % chunks.x, c / chunks.x);
-                let mut found = Vec::new();
-                if at.x + 1 < chunks.x {
-                    openings(&chunk, c, c + 1, at, true, &mut found);
+        let width = chunks.x as usize;
+        let find = |c: usize| {
+            let at = ivec2(c as i32 % chunks.x, c as i32 / chunks.x);
+            let mut found = Vec::new();
+            if at.x + 1 < chunks.x {
+                openings(&chunk, c, c + 1, at, true, &mut found);
+            }
+            if at.y + 1 < chunks.y {
+                openings(&chunk, c, c + width, at, false, &mut found);
+            }
+            found
+        };
+        let mut own_start = Vec::with_capacity(count + 1);
+        let mut portals: Vec<Portal> = Vec::new();
+        if let Some((before, changed)) = before {
+            // An opening belongs to the chunk on its left or above it.
+            let mut anew: Vec<usize> = changed
+                .iter()
+                .flat_map(|c| [Some(*c), c.checked_sub(1), c.checked_sub(width)])
+                .flatten()
+                .collect();
+            anew.sort_unstable();
+            anew.dedup();
+            portals.reserve(before.portals.len() + 64);
+            let mut from = 0;
+            for c in anew.into_iter().chain([count]) {
+                // Everything up to the next changed one stays as it is.
+                let old = before.own_start[from]..before.own_start[c];
+                let shift = portals.len() as u32;
+                let starts = &before.own_start[from..c];
+                own_start.extend(starts.iter().map(|s| s - old.start + shift));
+                portals.extend_from_slice(&before.portals[old.start as usize..old.end as usize]);
+                own_start.push(portals.len() as u32);
+                if c < count {
+                    portals.extend(find(c));
                 }
-                if at.y + 1 < chunks.y {
-                    openings(&chunk, c, c + chunks.x, at, false, &mut found);
-                }
-                found
-            })
-            .collect();
+                from = c + 1;
+            }
+        } else {
+            let found: Vec<Vec<Portal>> = (0..count).into_par_iter().map(find).collect();
+            for own in found {
+                own_start.push(portals.len() as u32);
+                portals.extend(own);
+            }
+            own_start.push(portals.len() as u32);
+        }
 
         let mut portal_start = vec![0u32; count + 1];
         for p in &portals {
@@ -312,6 +366,7 @@ impl NavMap {
             gated: chunk.iter().any(|c| c.gate.is_some()),
             chunk,
             portals,
+            own_start,
             portal_start,
             portal_ids,
             region_start,
@@ -502,13 +557,13 @@ impl NavMap {
 
 fn openings(
     chunk: &[Arc<Chunk>],
-    a: i32,
-    b: i32,
+    a: usize,
+    b: usize,
     at: IVec2,
     crossed_in_x: bool,
     found: &mut Vec<Portal>,
 ) {
-    let (first, second) = (&chunk[a as usize], &chunk[b as usize]);
+    let (first, second) = (&chunk[a], &chunk[b]);
     let cells = |k: i32| {
         if crossed_in_x {
             (index(CHUNK - 1, k), index(0, k))

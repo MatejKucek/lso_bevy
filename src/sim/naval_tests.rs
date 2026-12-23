@@ -25,11 +25,15 @@ fn coast() -> Terrain {
 }
 
 fn start(terrain: Terrain) -> Sim {
+    start_with(terrain, true)
+}
+
+fn start_with(terrain: Terrain, repeatable: bool) -> Sim {
     let land = Land::new(Arc::new(terrain), Vec::new());
     let settings = Settings {
         threads: 4,
         nav_threads: 2,
-        repeatable: true,
+        repeatable,
         unit_limit: 100,
     };
     Sim::new(land, CHUNKS, settings)
@@ -96,6 +100,21 @@ fn a_ship_goes_bow_first_and_stops_where_it_was_told() {
     run(&mut sim, 60.0);
     assert!(at(&sim, ship).distance(goal) < 0.1, "{}", at(&sim, ship));
     assert!(sim.world.get::<Route>(ship).unwrap().arrived);
+}
+
+#[test]
+fn ways_at_sea_are_found_in_a_real_game_too() {
+    // There nobody waits for the threads that look for a way.
+    let mut sim = start_with(coast(), false);
+    let ship = put(&mut sim, Chassis::Corvette, "ASW", 0, vec2(700.0, 700.0));
+    // The island is between.
+    let goal = vec2(900.0, 900.0);
+    go(&mut sim, vec![ship], goal);
+    for _ in 0..(60.0 * TICKS) as u32 {
+        sim.step();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(at(&sim, ship).distance(goal) < 1.0, "{}", at(&sim, ship));
 }
 
 #[test]
@@ -406,6 +425,31 @@ fn an_order_to_go_elsewhere_ends_boarding() {
     go(&mut sim, vec![man], goal);
     run(&mut sim, 60.0);
     assert!(at(&sim, man).distance(goal) < 0.2);
+    assert_eq!(aboard(&sim), 0);
+}
+
+#[test]
+fn who_is_late_does_not_get_in_when_everybody_gets_out() {
+    let mut sim = start(coast());
+    let truck = put(&mut sim, Chassis::Truck, "Cargo", 0, vec2(200.0, 200.0));
+    let men: Vec<Entity> = (0..10)
+        .map(|i| {
+            let p = vec2(205.0 + i as f32 * 12.0, 215.0);
+            put(&mut sim, Chassis::LightInfantry, "Rifle", 0, p)
+        })
+        .collect();
+    sim.send(Command::Board {
+        units: men,
+        carrier: truck,
+    });
+    while aboard(&sim) < 3 {
+        run(&mut sim, 0.1);
+    }
+    sim.send(Command::Unload {
+        units: vec![truck],
+        at: vec2(200.0, 240.0),
+    });
+    run(&mut sim, 60.0);
     assert_eq!(aboard(&sim), 0);
 }
 

@@ -2,6 +2,7 @@
 //! the middle button turns and tilts it.
 
 use super::Battle;
+use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{Exposure, Hdr};
 use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit};
@@ -15,6 +16,12 @@ use bevy::window::PrimaryWindow;
 pub const FIELD_OF_VIEW: f32 = 45.0;
 const NEAREST: f32 = 14.0;
 const FARTHEST: f32 = 5200.0;
+/// The same on large maps, in lengths of a side: all of the map is in the picture.
+const WHOLE: f32 = 1.27;
+/// How fast haze swallows what is far away, on a map of 4 km. Larger ones are looked at from farther away.
+const HAZE: f32 = 0.00006;
+/// What only the camera of the land draws: lines on the ground. The other one would take their metres for pixels.
+pub const ON_LAND: RenderLayers = RenderLayers::layer(1);
 
 /// Where the camera looks and from where.
 #[derive(Component, Clone, Copy)]
@@ -65,17 +72,24 @@ pub struct Start(pub Rig);
 pub fn place(
     start: Res<Start>,
     battle: Res<Battle>,
-    rig: Single<(&mut Rig, &mut Transform)>,
+    rig: Single<(&mut Rig, &mut Transform, &mut DistanceFog)>,
     mut views: ResMut<Views>,
 ) {
-    let (mut rig, mut place) = rig.into_inner();
+    let (mut rig, mut place, mut fog) = rig.into_inner();
+    fog.falloff = FogFalloff::Exponential {
+        density: HAZE / battle.terrain.scale(),
+    };
     *rig = start.0;
     *place = rig.place(|p| battle.terrain.top(p));
     *views = Views::default();
 }
 
-pub fn setup(mut commands: Commands) {
+pub fn setup(mut commands: Commands, mut lines: ResMut<GizmoConfigStore>) {
     commands.init_resource::<Views>();
+    lines
+        .config_mut::<DefaultGizmoConfigGroup>()
+        .0
+        .render_layers = ON_LAND;
     commands.spawn((
         Camera3d::default(),
         Hdr,
@@ -97,9 +111,10 @@ pub fn setup(mut commands: Commands) {
         Msaa::Sample4,
         DistanceFog {
             color: Color::linear_rgb(0.30, 0.40, 0.50),
-            falloff: FogFalloff::Exponential { density: 0.00006 },
+            falloff: FogFalloff::Exponential { density: HAZE },
             ..default()
         },
+        RenderLayers::layer(0).union(&ON_LAND),
     ));
     // Signs and panels are drawn over the finished picture.
     commands.spawn((
@@ -169,7 +184,9 @@ pub fn steer(
     let turns = pointer.building.is_some()
         && keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
     let notches = if turns { 0.0 } else { notches };
-    rig.wanted = (rig.wanted * 0.75f32.powf(notches)).clamp(NEAREST, FARTHEST);
+    let size = Vec2::splat((battle.terrain.steps * crate::sim::terrain::STEP) as f32);
+    let farthest = FARTHEST.max(size.x * WHOLE);
+    rig.wanted = (rig.wanted * 0.75f32.powf(notches)).clamp(NEAREST, farthest);
     let gap = (rig.wanted / rig.distance).ln();
     if gap.abs() > 1e-3 {
         let before = rig.distance;
@@ -185,7 +202,6 @@ pub fn steer(
             rig.focus += to * share;
         }
     }
-    let size = Vec2::splat((battle.terrain.steps * crate::sim::terrain::STEP) as f32);
     rig.focus = rig.focus.clamp(Vec2::ZERO, size);
     *transform = rig.place(|p| battle.terrain.top(p));
 }

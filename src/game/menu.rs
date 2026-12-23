@@ -7,10 +7,11 @@ use super::select::Pointer;
 use super::ui::{self, Button, FAINT, LIVELY, Press, TEXT, Taps, WARM, Wall, button, card, text};
 use super::{Battle, PLAYER, Stage};
 use crate::render::units::COLORS;
+use crate::sim::maps;
 use crate::sim::orders::Command;
 use crate::sim::outcome::{Level, Seat, Setup};
+use crate::sim::relief;
 use crate::sim::runner::{self, Runner};
-use crate::sim::scenario::SEATS;
 use crate::sim::units::TICKS;
 use crate::sim::{OWNERS, Scenario, Settings, Sim};
 use bevy::app::AppExit;
@@ -26,7 +27,12 @@ use std::sync::mpsc::{Receiver, channel};
 pub enum Choice {
     Seat(usize),
     Team(usize),
+    Map(usize),
+    Size,
     Land,
+    Water,
+    Mountains,
+    Forest,
     Money,
     Pace,
     Begin,
@@ -150,6 +156,7 @@ pub fn setup_screen(
     mut commands: Commands,
     plan: Res<Plan>,
     coming: Res<Coming>,
+    mut images: ResMut<Assets<Image>>,
     old: Query<Entity, With<Screen>>,
 ) {
     if !plan.is_changed() && !coming.is_changed() && !old.is_empty() {
@@ -164,8 +171,31 @@ pub fn setup_screen(
             all.spawn(text("The land is being made ...", 18.0, FAINT));
             return;
         }
-        all.spawn(ui::sheet()).with_children(|sheet| {
-            for (i, color) in COLORS.iter().enumerate().take(OWNERS) {
+        let picture = images.add(sketch(setup));
+        all.spawn(Node::default()).with_children(|row| {
+        row.spawn(ui::sheet()).with_children(|sheet| {
+            for (i, map) in maps::LIST.iter().enumerate() {
+                choice(sheet, Choice::Map(i), map.name, setup.map.map == i);
+            }
+        });
+        row.spawn(ui::sheet()).with_children(|sheet| {
+            sheet.spawn((
+                ImageNode::new(picture),
+                Node {
+                    width: px(SKETCH as f32),
+                    height: px(SKETCH as f32),
+                    margin: UiRect::all(px(4)),
+                    ..default()
+                },
+            ));
+            sheet.spawn((text(setup.map.map().about, 14.0, FAINT), Node {
+                width: px(SKETCH as f32),
+                margin: UiRect::all(px(4)),
+                ..default()
+            }));
+        });
+        row.spawn(ui::sheet()).with_children(|sheet| {
+            for (i, color) in COLORS.iter().enumerate().take(setup.map.most_players()) {
                 sheet.spawn(Node::default()).with_children(|line| {
                     let color = Color::linear_rgb(color.x, color.y, color.z);
                     line.spawn((card(20.0, 34.0), BackgroundColor(color)));
@@ -184,7 +214,18 @@ pub fn setup_screen(
                 });
             }
         });
+        });
         all.spawn(ui::sheet()).with_children(|sheet| {
+            let map = &setup.map;
+            sheet.spawn(Node::default()).with_children(|line| {
+                choice(line, Choice::Size, format!("Size: {0} x {0} km", map.size), false);
+                let much = |n: u8| ["none", "a little", "some", "a lot"][usize::from(n.min(3))];
+                if map.map().style == maps::Style::Natural {
+                    choice(line, Choice::Water, format!("Water: {}", much(map.water)), false);
+                    choice(line, Choice::Mountains, format!("Mountains: {}", much(map.mountains)), false);
+                }
+                choice(line, Choice::Forest, format!("Forests: {}", much(map.forest)), false);
+            });
             sheet.spawn(Node::default()).with_children(|line| {
                 choice(line, Choice::Land, format!("Land no. {}", setup.seed), false);
                 choice(line, Choice::Money, format!("Money at the start: ${:.0}", setup.money), false);
@@ -205,6 +246,42 @@ pub fn setup_screen(
             FAINT,
         ));
     });
+}
+
+/// Pixels along the side of the picture of a map.
+const SKETCH: usize = 288;
+
+/// The map from above with a mark where each player begins.
+fn sketch(setup: &Setup) -> Image {
+    let homes = setup.map.seats(setup.seed);
+    let owners: Vec<usize> = setup.owners().collect();
+    let bases: Vec<Vec2> = owners.iter().map(|o| homes[*o]).collect();
+    let heights = relief::sketch(&setup.map, setup.seed, &bases, SKETCH);
+    let step = setup.map.side() / SKETCH as f32;
+    let mut texels = super::minimap::shade(&heights, SKETCH, step);
+    for (owner, home) in owners.iter().zip(&bases) {
+        let c = COLORS[*owner];
+        let color = Color::linear_rgb(c.x, c.y, c.z).to_srgba().to_u8_array();
+        for (i, texel) in texels.iter_mut().enumerate() {
+            let p = Vec2::new((i % SKETCH) as f32, (i / SKETCH) as f32) + 0.5;
+            let away = p.distance(*home / step);
+            if away < 7.5 {
+                *texel = if away < 5.5 { color } else { [10, 12, 14, 255] };
+            }
+        }
+    }
+    let size = Extent3d {
+        width: SKETCH as u32,
+        height: SKETCH as u32,
+        depth_or_array_layers: 1,
+    };
+    Image::new(
+        size,
+        TextureDimension::D2,
+        texels.as_flattened().to_vec(),
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    )
 }
 
 /// Carries out what is pressed on the screen before a match.
@@ -241,6 +318,16 @@ pub fn set_up(
                     seed + 1
                 };
             }
+            Choice::Map(i) => plan.0.map.map = i,
+            Choice::Size => {
+                plan.0.map.size = next(&maps::SIZES, plan.0.map.size, back);
+                plan.0.fit();
+            }
+            Choice::Water => plan.0.map.water = next(&[0, 1, 2, 3], plan.0.map.water, back),
+            Choice::Mountains => {
+                plan.0.map.mountains = next(&[0, 1, 2, 3], plan.0.map.mountains, back);
+            }
+            Choice::Forest => plan.0.map.forest = next(&[0, 1, 2, 3], plan.0.map.forest, back),
             Choice::Money => plan.0.money = next(&MONEY, plan.0.money, back),
             Choice::Pace => plan.0.pace = next(&PACES, plan.0.pace, back),
             Choice::Begin => begin(&mut coming, Scenario::Match(plan.0)),
@@ -266,6 +353,7 @@ fn begin(coming: &mut Coming, scenario: Scenario) {
 /// Goes into the match as soon as it is there.
 pub fn arrive(
     mut commands: Commands,
+    plan: Res<Plan>,
     mut coming: ResMut<Coming>,
     mut stage: ResMut<NextState<Stage>>,
 ) {
@@ -274,7 +362,7 @@ pub fn arrive(
         return;
     };
     coming.0 = None;
-    let home = SEATS[PLAYER as usize];
+    let home = plan.0.home(PLAYER as usize);
     let start = Rig::new(home + Vec2::new(60.0, -40.0), 420.0, -20.0, 48.0);
     commands.insert_resource(Battle::new(runner::terrain(&sim)));
     commands.insert_resource(Runner::start(sim));
@@ -356,6 +444,7 @@ pub fn open(
     pointer: Res<Pointer>,
     help: Query<(), With<Help>>,
     market: Res<super::works::Open>,
+    nation: Res<super::nation::Open>,
     mut over: ResMut<Over>,
     mut told: Local<u32>,
 ) {
@@ -372,7 +461,8 @@ pub fn open(
     }
     let button = taps.has(Press::Menu(Choice::Escape));
     if keys.just_pressed(KeyCode::Escape) || button {
-        let busy = pointer.is_busy() || !help.is_empty() || market.0;
+        let sheet = market.0 || nation.0 != super::nation::Page::None;
+        let busy = pointer.is_busy() || !help.is_empty() || sheet;
         *over = match *over {
             Over::Nothing if busy && !button => return,
             Over::Nothing => Over::Menu,

@@ -6,6 +6,7 @@
 
 use super::air::{Duty, Flight, Phase};
 use super::airfield::Airfields;
+use super::arms::Arms;
 use super::base::{self, NewUnit};
 use super::fight::Gun;
 use super::orders::{self, Ordered};
@@ -23,9 +24,10 @@ use bevy::prelude::*;
 #[derive(Component, Clone, Copy)]
 pub struct Passenger {
     pub carrier: Entity,
-    unit: Unit,
-    health: Health,
+    pub(super) unit: Unit,
+    pub(super) health: Health,
     gun: Gun,
+    arms: Arms,
 }
 
 /// What a carrier has aboard.
@@ -120,6 +122,7 @@ pub fn fill(world: &mut World, carrier: Entity, kind: UnitKind, count: usize) {
             unit: new.unit,
             health: new.health,
             gun: new.gun,
+            arms: new.arms,
         });
         world.resource_mut::<Lift>().take_in(carrier, owner, kind);
     }
@@ -220,13 +223,15 @@ pub fn board(
     orders::send(land, units, &rows, meet, Mode::Move);
 }
 
-/// Carriers that have somebody aboard go to `at`, or as close as they can, and let everybody out there.
+/// Carriers that have somebody aboard go to `at`, or as close as they can, and let everybody out there. Who was
+/// still on the way to them does not get in any more.
 pub fn unload(lift: &mut Lift, who: &[Entity], at: Vec2) -> Vec<Entity> {
     let loaded: Vec<Entity> = who
         .iter()
         .copied()
         .filter(|id| lift.load(*id).is_some())
         .collect();
+    lift.boarding.retain(|b| !loaded.contains(&b.1));
     lift.landing.extend(loaded.iter().map(|id| (*id, at)));
     loaded
 }
@@ -253,6 +258,7 @@ pub fn set_down(
     commands.entity(id).remove::<Passenger>().insert(NewUnit {
         health: guest.health,
         gun: guest.gun,
+        arms: guest.arms,
         height,
         work,
         order: Order {
@@ -275,6 +281,7 @@ type Riding = (
     &'static mut Order,
     &'static mut Route,
     &'static mut Gun,
+    &'static Arms,
 );
 
 /// Lets people in and out, and takes those with it whose carrier is gone.
@@ -310,7 +317,8 @@ pub fn lift(
             return false;
         };
         let (at, boat, high) = (at.0, *boat, height.now > GROUNDED);
-        let Ok((_, p, unit, health, _, _, mut order, mut route, gun)) = units.get_mut(id) else {
+        let Ok((_, p, unit, health, _, _, mut order, mut route, gun, arms)) = units.get_mut(id)
+        else {
             return false;
         };
         let far = p.0.distance(at) - boat.kind.def().radius - unit.kind.def().radius;
@@ -330,6 +338,7 @@ pub fn lift(
             unit: *unit,
             health: *health,
             gun: *gun,
+            arms: *arms,
         };
         (guest.gun.prey, guest.gun.targets) = (None, [None; 4]);
         commands.entity(id).remove::<NewUnit>().insert(guest);
@@ -342,7 +351,7 @@ pub fn lift(
 
     let mut landed: HashMap<Entity, (Vec2, Vec2)> = HashMap::default();
     lift.landing.retain(|&(carrier, at)| {
-        let Ok((_, p, boat, _, height, _, _, route, _)) = units.get(carrier) else {
+        let Ok((_, p, boat, _, height, _, _, route, ..)) = units.get(carrier) else {
             return false;
         };
         if !(route.arrived || route.no_way) || height.now > GROUNDED {

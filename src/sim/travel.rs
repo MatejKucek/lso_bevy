@@ -1,5 +1,6 @@
 //! Units on their way: which direction leads to the goal, the step there, and standing in place afterwards.
 
+use super::nation::powers::Skills;
 use super::push::{self, TOUCHED_RESTING};
 use super::units::DT;
 use super::{Asleep, Contact, Facing, Height, Pos, Stats, Unit, Vel};
@@ -85,6 +86,7 @@ pub fn navigate(
     mut nav: ResMut<Nav>,
     mut stats: ResMut<Stats>,
     mut wishes: Local<Vec<(u32, Wish)>>,
+    skills: Skills,
     mut units: Query<(
         &Pos,
         &Contact,
@@ -146,7 +148,8 @@ pub fn navigate(
                     let distance = left.length();
                     // Twice as fast on a road.
                     let road = nav.map.on_road(at.0);
-                    let step = def.speed * DT * if road { 2.0 } else { 1.0 };
+                    let speed = def.speed * skills.at(*unit, at.0).speed;
+                    let step = speed * DT * if road { 2.0 } else { 1.0 };
                     let touches = contact.0 & TOUCHED_RESTING != 0;
                     if distance < 0.05
                         || (route.stalled > STALL_NEAR && touches && distance < order.reach)
@@ -376,7 +379,7 @@ pub fn advance(
                         }
                     }
                 }
-                if gun.target().is_none() {
+                if gun.target().is_none() && !gun.shells {
                     facing.turret = turn(facing.turret, facing.body, def.aim * DT);
                 }
             },

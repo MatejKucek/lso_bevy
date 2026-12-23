@@ -2,6 +2,7 @@
 
 use super::keys::Order;
 use super::menu::Choice;
+use super::nation;
 use crate::sim::units::UnitKind;
 use bevy::prelude::*;
 use bevy::ui::{ComputedStackIndex, UiGlobalTransform};
@@ -26,6 +27,7 @@ pub enum Press {
     Kind(UnitKind),
     Alert(usize),
     Menu(Choice),
+    Nation(nation::Act),
 }
 
 #[derive(Component, Clone, Copy)]

@@ -9,6 +9,8 @@ picture at 60 frames? It can, so the rest of the game follows part by part.
 ```powershell
 cargo run --release                      # the menu, then a match against the machine
 cargo run --release -- strait            # a match with the sea between the bases
+cargo run --release -- map islands 8     # a match on another map, here 8 km wide
+cargo run --release -- arms              # a small battle with all special weapons
 cargo run --release -- air 80            # two airfields fight each other
 cargo run --release -- clash 100000      # two armies march into each other
 cargo run --release -- bench             # how long a tick takes, no window
@@ -22,7 +24,7 @@ Rust 1.97 or newer, and a graphics card with Vulkan or Metal. The first start ta
 compiled.
 
 **F1 shows all keys in the game.** The most important ones: Tab makes units, Space builds, right click sends, Q attacks,
-Z patrols, M is the market, Ctrl + number makes a group, Esc opens the menu.
+Z patrols, M is the market, N research, U the other players, Ctrl + number makes a group, Esc opens the menu.
 
 ### Models and textures
 
@@ -38,6 +40,9 @@ are from Poly Haven (CC0).
 | Bodies that push each other, formations, orders, patrols, guards, lines | `src/sim/push.rs`, `travel.rs`, `orders.rs`, `plans.rs` | [interface](docs/parts/interface.md) |
 | Sight, fog of war, radar, sonar, jamming; signs for far units, map in the corner | `src/sim/sight.rs`, `vision.rs` | [eyes](docs/parts/eyes.md) |
 | Targets, turrets, guns, missiles, artillery, armour table, all units and weapons with the numbers of C# | `src/sim/fight.rs`, `rounds.rs`, `weapons.rs`, `units.rs` | |
+| Kinds of ammunition, smoke, mines, missile defence, ICBMs, stances, experience | `src/sim/arms.rs`, `ammo.rs`, `mines.rs`, `defence.rs`, `smoke.rs` | [arms](docs/parts/arms.md) |
+| 66 steps of research, four regimes, war, peace, alliances, gifts, up to eight players | `src/sim/nation` | [nation](docs/parts/nation.md) |
+| Eight maps from 2 to 32 km: rivers, mountains, islands, forests, towns | `src/sim/maps.rs`, `relief.rs`, `city.rs`, `src/render/land.rs` | [maps](docs/parts/maps.md) |
 | Goods, money, people, production, pits, workers and trucks | `src/sim/economy.rs`, `work.rs`, `pit.rs` | below |
 | Roads, walls, gates, trenches, bunkers, territory, market, repair, demolition, level ground | `src/sim/works` | [works](docs/parts/works.md) |
 | Ships, submarines, oil rigs, transports | `src/sim/ships.rs`, `transport.rs` | [naval](docs/parts/naval.md) |
@@ -72,7 +77,7 @@ A run with `repeatable` gives the same battle bit for bit, whatever the number o
 ## Numbers
 
 23 December 2026, i7-13700, RTX 3060, 1920 × 1080, 4× MSAA, one run each with above-normal priority while other
-programs were using most of the processor. Milliseconds. They are from the version before ships, aircraft and base works; measured
+programs were using most of the processor. Milliseconds. They are from the version before ships, aircraft, base works, special weapons, research and maps; measured
 in turns with and without each part, ships add 0.5 ms and base works 1 ms to the tick of the battle below. The tables
 will be measured again when all parts are in.
 
@@ -105,13 +110,11 @@ an earlier run of `front`, with other programs busy, had a p99 of 20.1.
 
 Next, each step playable:
 
-1. **Special weapons**: kinds of ammunition, smoke, mines, missile defence, intercontinental missiles, experience.
-2. **Research, regimes, diplomacy** and teams.
-3. **Maps**: a generator, sizes up to 16 km and more, islands, cities, forests.
-4. **Orbital warfare**: satellites, lasers, rockets.
-5. **Larger formations**: battle groups, fronts, operations, ferries, templates for bases, own unit designs.
-6. **Picture**: sky, weather, waves, overlays, wrecks, statistics.
-7. **Opponent**: `Sim/Ai`. The one here builds from a fixed list, attacks in waves and uses none of the newer parts.
+1. **Orbital warfare**: satellites, lasers, rockets.
+2. **Larger formations**: battle groups, fronts, operations, ferries, templates for bases, own unit designs.
+3. **Picture**: sky, weather, waves, overlays, statistics.
+4. **Opponent**: `Sim/Ai`. The one here builds from a fixed list, attacks in waves, does some research and answers offers;
+   it uses none of the other newer parts.
 
 What each part leaves out compared with C# is written in `docs/parts`. The C# version has neither sound nor saved games, so
 they are not here either.

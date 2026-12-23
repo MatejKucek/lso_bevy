@@ -5,6 +5,7 @@ use bevy::app::{AppExit, ScheduleRunnerPlugin};
 use bevy::camera::RenderTarget;
 use bevy::diagnostic::DiagnosticsStore;
 use bevy::prelude::*;
+use bevy::render::RenderPlugin;
 use bevy::render::diagnostic::RenderDiagnosticsPlugin;
 use bevy::render::render_resource::TextureFormat;
 use bevy::render::view::window::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
@@ -12,30 +13,39 @@ use bevy::window::{ExitCondition, PresentMode, WindowResolution};
 use bevy::winit::WinitPlugin;
 use lso_bevy::game::camera::{Above, Rig, Start};
 use lso_bevy::game::menu::Over;
+use lso_bevy::game::nation;
 use lso_bevy::game::panel::Grid;
 use lso_bevy::game::select::{Pointer, Selection};
 use lso_bevy::game::{Battle, GamePlugin, PLAYER, Stage};
 use lso_bevy::render::{PicturePlugin, mass::Mass, models::FOLDER, plugin};
 use lso_bevy::sim::base::Rules;
 use lso_bevy::sim::buildings::BuildingKind;
+use lso_bevy::sim::maps;
+use lso_bevy::sim::nation::{Job, advance, perks::Perk, relations::Pact};
+use lso_bevy::sim::outcome::{Level, Seat, Setup};
 use lso_bevy::sim::runner::{self, Runner};
 use lso_bevy::sim::scenario::{BASES, SHORES};
 use lso_bevy::sim::units::TICKS;
-use lso_bevy::sim::{Scenario, Settings};
+use lso_bevy::sim::{Command, Scenario, Settings, Sim, range};
 use std::time::Duration;
 
 mod controls;
 
 const USAGE: &str = "lso_bevy                                        play a match
 lso_bevy strait                                 play a match with the sea between the bases
+lso_bevy map <name> [km] [number] [players]     play on another land
+    names: plains, random, quad, strait, islands, highland, valley, metropolis; km: 2, 4, 8, 16, 32
 lso_bevy clash [units]                          watch two armies
 lso_bevy air [aircraft]                         two airfields fight each other
+lso_bevy arms                                   a small battle with all special weapons
 lso_bevy bench [spiral|goals|clash|war|sea|air] [units ...] [repeatable]
 lso_bevy bench match [minutes]                  two machines against each other
+lso_bevy bench map <name> [km] [units]          armies that cross a map, and how much memory it takes
 lso_bevy controls [sea]                         tries keys and mouse, without a window
 lso_bevy shot <view> <file.png> [seconds] [units] [minutes before]
     views: base, pit, build, units, army, front, clash, map, works, gate, bridge, borders, sheets,
-    strait, harbour, sea, air, raid, drop, menu, escape, settings, end";
+    strait, harbour, sea, air, raid, drop, arms, research, players, menu, escape, settings, end
+lso_bevy shot <far|near|low>:<name>[:km[:number]] <file.png> [seconds] [units]   a map from above";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -47,6 +57,10 @@ fn main() {
         ["controls", "sea"] => shot("controls sea", "", &[]),
         [] => play(None),
         ["strait"] => play(Some(Scenario::Strait)),
+        ["map", name, rest @ ..] => match named(name, rest) {
+            Some(setup) => play(Some(Scenario::Match(setup))),
+            None => println!("{USAGE}"),
+        },
         ["clash", rest @ ..] => {
             let units = rest.first().and_then(|n| n.parse().ok()).unwrap_or(20_000);
             play(Some(Scenario::Clash(units / 2)));
@@ -55,8 +69,29 @@ fn main() {
             let units = rest.first().and_then(|n| n.parse().ok()).unwrap_or(80);
             play(Some(Scenario::Air(units)));
         }
+        ["arms"] => play(Some(Scenario::Arms)),
         _ => println!("{USAGE}"),
     }
+}
+
+/// A match on the map with this name; `rest` is its size, its number and how many play.
+fn named(name: &str, rest: &[&str]) -> Option<Setup> {
+    let number = |i: usize| rest.get(i).and_then(|n| n.parse::<u32>().ok());
+    let mut setup = Setup::default();
+    setup.map.map = maps::find(name)?;
+    if let Some(size) = number(0) {
+        setup.map.size = *maps::SIZES.iter().find(|s| **s >= size as i32)?;
+    }
+    setup.seed = number(1).unwrap_or(setup.seed);
+    let players = number(2).unwrap_or(2) as usize;
+    setup.seats[2..]
+        .iter_mut()
+        .take(players.saturating_sub(2))
+        .for_each(|seat| {
+            *seat = Seat::Machine(Level::Medium);
+        });
+    setup.fit();
+    Some(setup)
 }
 
 fn assets() -> AssetPlugin {
@@ -66,9 +101,16 @@ fn assets() -> AssetPlugin {
     }
 }
 
-/// Goes straight into this battle.
-fn stage(app: &mut App, scenario: Scenario, start: Rig, minutes: f32) {
+/// Goes straight into this battle, after `prepare` has changed what it wants to.
+fn stage(
+    app: &mut App,
+    scenario: Scenario,
+    start: Rig,
+    minutes: f32,
+    prepare: impl FnOnce(&mut Sim),
+) {
     let mut sim = scenario.start(Settings::default());
+    prepare(&mut sim);
     if minutes > 0.0 {
         let world = &mut sim.world;
         // Who watches the airfields wants to see only those.
@@ -106,11 +148,18 @@ fn play(scenario: Option<Scenario>) {
         .add_systems(Last, quit);
     if let Some(scenario) = scenario {
         let start = match scenario {
+            Scenario::Match(setup) => Rig::new(
+                setup.home(PLAYER as usize) + Vec2::new(60.0, -40.0),
+                420.0,
+                -20.0,
+                48.0,
+            ),
             Scenario::Strait => Rig::new(SHORES[0] + Vec2::new(200.0, 0.0), 520.0, 0.0, 48.0),
             Scenario::Air(_) => Rig::new(BASES[0] + Vec2::new(40.0, 280.0), 420.0, -20.0, 48.0),
+            Scenario::Arms => Rig::new((BASES[0] + BASES[1]) * 0.5, 560.0, -45.0, 45.0),
             _ => Rig::new((BASES[0] + BASES[1]) * 0.5, 1500.0, 45.0, 50.0),
         };
-        stage(&mut app, scenario, start, 0.0);
+        stage(&mut app, scenario, start, 0.0, |_| ());
     }
     app.run();
 }
@@ -139,7 +188,23 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
     let units = number(1, some) as usize;
     let middle = (BASES[0] + BASES[1]) * 0.5;
     let front = (BASES[1] - BASES[0]).normalize();
+    let land = view.split_once(':').and_then(|(from, land)| {
+        let parts: Vec<&str> = land.split(':').collect();
+        let mut setup = named(parts[0], &parts[1..])?;
+        setup.fit();
+        let (home, side) = (setup.home(PLAYER as usize), setup.map.side());
+        let middle = Vec2::splat(side * 0.5);
+        let start = match from {
+            "far" => Rig::new(middle, side * 1.22, 0.0, 70.0),
+            "near" => Rig::new(home + Vec2::new(60.0, -40.0), 1100.0, -20.0, 42.0),
+            "low" => Rig::new(middle + (home - middle) * 0.3, 700.0, 35.0, 22.0),
+            _ => return None,
+        };
+        let units = rest.get(1).map_or(0, |_| units / 2);
+        Some((Scenario::March(setup, units), start))
+    });
     let (scenario, start) = match view {
+        _ if land.is_some() => land.expect("a map"),
         "base" | "menu" | "escape" | "settings" | "end" => (
             Scenario::Skirmish,
             Rig::new(BASES[0] + Vec2::new(20.0, -30.0), 330.0, -25.0, 42.0),
@@ -151,6 +216,14 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
         "controls sea" => (
             Scenario::Strait,
             Rig::new(SHORES[0] + Vec2::new(460.0, 0.0), 760.0, 0.0, 62.0),
+        ),
+        "research" => (
+            Scenario::Skirmish,
+            Rig::new(BASES[0] + Vec2::new(20.0, -30.0), 330.0, -25.0, 42.0),
+        ),
+        "players" => (
+            Scenario::Match(four()),
+            Rig::new(BASES[0] + Vec2::new(20.0, -30.0), 330.0, -25.0, 42.0),
         ),
         "build" | "units" => (
             Scenario::Skirmish,
@@ -216,6 +289,16 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
             Scenario::Air(units),
             Rig::new(BASES[1] + Vec2::new(-20.0, 60.0), 520.0, 15.0, 40.0),
         ),
+        // Three more numbers: how far away the camera is, and where it looks from the middle.
+        "arms" => (
+            Scenario::Arms,
+            Rig::new(
+                range::place(number(4, 20.0), number(5, -10.0)),
+                number(3, 330.0),
+                -45.0,
+                number(6, 38.0),
+            ),
+        ),
         _ => {
             println!("{USAGE}");
             return;
@@ -237,7 +320,11 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
         DefaultPlugins
             .set(window)
             .set(assets())
-            .set(plugin())
+            // On a busy computer the picture would be taken before there is anything to draw with.
+            .set(RenderPlugin {
+                synchronous_pipeline_compilation: true,
+                ..plugin()
+            })
             .disable::<WinitPlugin>(),
     )
     .add_plugins((
@@ -260,7 +347,21 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
     app.add_plugins((GamePlugin, PicturePlugin))
         .add_systems(Last, quit);
     if view != "menu" {
-        stage(&mut app, scenario, start, number(2, 0.0));
+        let known: &[Perk] = match view {
+            "research" => &[
+                Perk::FREE_MARKET,
+                Perk::CHIP_FOUNDRIES,
+                Perk::HEAVY_AIRFRAMES,
+                Perk::MARTIAL_LAW,
+            ],
+            _ => &[],
+        };
+        stage(&mut app, scenario, start, number(2, 0.0), |sim| {
+            advance(sim, PLAYER, known);
+            if view == "controls" {
+                controls::prepare(sim);
+            }
+        });
     }
     let grid = match view {
         "build" => Some(Grid::Buildings),
@@ -276,11 +377,14 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
     }
     app.insert_resource(View(view.into()))
         .add_systems(Update, open_screen);
-    if matches!(view, "army" | "air") {
+    if matches!(view, "army" | "air" | "arms") {
         app.add_systems(Update, select_some);
     }
     if view == "sheets" {
         app.add_systems(Update, open_sheets);
+    }
+    if matches!(view, "research" | "players") {
+        app.add_systems(Update, open_nation);
     }
     app.run();
 }
@@ -336,6 +440,45 @@ fn open_sheets(
     selection.building = all
         .find(|(_, b, _)| b.owner == PLAYER && b.kind == BuildingKind::Storage)
         .map(|b| b.0);
+}
+
+/// A match of four, for the sheet with all players.
+fn four() -> Setup {
+    let mut setup = Setup::default();
+    setup.seats[1..4].fill(Seat::Machine(Level::Medium));
+    (setup.teams[0], setup.teams[2]) = (1, 1);
+    setup
+}
+
+/// Research with something in the plan, or the players with an offer.
+fn open_nation(
+    view: Res<View>,
+    battle: Res<Battle>,
+    runner: Res<Runner>,
+    mut open: ResMut<nation::Open>,
+    mut sent: Local<bool>,
+) {
+    let owner = PLAYER;
+    let jobs = if view.0 == "research" {
+        open.0 = nation::Page::Research;
+        [Perk::AIR_SUPREMACY, Perk::QUALITY].map(|perk| Job::Research { owner, perk })
+    } else {
+        open.0 = nation::Page::Players;
+        let pact = Pact::Peace;
+        [
+            Job::Offer { owner, to: 3, pact },
+            Job::Offer {
+                owner: 1,
+                to: owner,
+                pact,
+            },
+        ]
+    };
+    if battle.snapshot.tick > 40 && !std::mem::replace(&mut *sent, true) {
+        for job in jobs {
+            runner.send(Command::Nation(job));
+        }
+    }
 }
 
 fn take(

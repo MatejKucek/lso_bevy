@@ -1,7 +1,9 @@
 //! Who is still in the match (`Surrender.cs`): a side without buildings is out, and who gives up loses all he has.
 
+use super::maps::Choice;
 use super::{Building, Health, OWNERS, Relations, Unit};
 use crate::nav::Nav;
+use bevy::math::Vec2;
 use bevy::prelude::*;
 
 #[derive(Resource, Clone, Copy, Default, Debug)]
@@ -27,6 +29,12 @@ impl Outcome {
 
     pub fn is_out(&self, owner: u8) -> bool {
         self.out >> owner & 1 != 0
+    }
+
+    /// It takes part and has not lost yet.
+    pub fn is_in(&self, owner: u8) -> bool {
+        let there = !self.counts || self.played >> owner & 1 != 0;
+        there && !self.is_out(owner)
     }
 }
 
@@ -83,8 +91,9 @@ pub fn judge(
     }
     outcome.based |= housed;
     let left = outcome.played & !outcome.out;
-    let enemies = |owner: u8| relations.enemies(owner) & left != 0;
-    let fight = (0..OWNERS as u8).any(|o| left >> o & 1 != 0 && enemies(o));
+    // Only allies win together; as long as others are left who only keep peace, it goes on.
+    let others = |owner: u8| left & !relations.friends[owner as usize] != 0;
+    let fight = (0..OWNERS as u8).any(|o| left >> o & 1 != 0 && others(o));
     if !fight && outcome.winners == 0 && outcome.played.count_ones() > 1 {
         outcome.winners = left;
     }
@@ -118,6 +127,7 @@ pub struct Setup {
     pub seats: [Seat; OWNERS],
     /// Owners with the same number above 0 are allies.
     pub teams: [u8; OWNERS],
+    pub map: Choice,
     pub seed: u32,
     pub money: f32,
     /// How many times the income of the C# version.
@@ -132,6 +142,7 @@ impl Default for Setup {
         Self {
             seats,
             teams: [0; OWNERS],
+            map: Choice::default(),
             seed: 7,
             money: 300.0,
             pace: 4.0,
@@ -154,6 +165,16 @@ impl Setup {
 
     pub fn owners(&self) -> impl Iterator<Item = usize> {
         (0..OWNERS).filter(|o| self.seats[*o] != Seat::Empty)
+    }
+
+    /// The base of this owner.
+    pub fn home(&self, owner: usize) -> Vec2 {
+        self.map.seats(self.seed)[owner]
+    }
+
+    /// Takes away the players for whom the map has no room.
+    pub fn fit(&mut self) {
+        self.seats[self.map.most_players()..].fill(Seat::Empty);
     }
 
     /// Somebody plays, and not everybody is on the same side.

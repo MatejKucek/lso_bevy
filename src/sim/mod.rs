@@ -6,23 +6,33 @@
 
 pub mod air;
 pub mod airfield;
+pub mod ammo;
+pub mod arms;
 pub mod base;
 pub mod buildings;
+pub mod city;
 pub mod course;
+pub mod defence;
 pub mod economy;
 pub mod fight;
 pub mod frame;
+pub mod maps;
+pub mod mines;
+pub mod nation;
 pub mod orders;
 pub mod outcome;
 pub mod para;
 pub mod pit;
 pub mod plans;
 pub mod push;
+pub mod range;
+pub mod relief;
 pub mod rounds;
 pub mod runner;
 pub mod scenario;
 pub mod ships;
 pub mod sight;
+pub mod smoke;
 pub mod terrain;
 pub mod transport;
 pub mod travel;
@@ -35,6 +45,8 @@ pub mod works;
 #[cfg(test)]
 mod air_tests;
 #[cfg(test)]
+mod arms_tests;
+#[cfg(test)]
 mod combat_tests;
 #[cfg(test)]
 mod economy_tests;
@@ -46,6 +58,7 @@ mod plan_tests;
 mod tests;
 
 use crate::nav::{Nav, NavMap, Shape};
+use bevy::ecs::entity::Entities;
 use bevy::ecs::schedule::{Schedule, SingleThreadedExecutor};
 use bevy::math::{IVec2, Vec2, Vec3, Vec3Swizzles, ivec2};
 use bevy::prelude::*;
@@ -53,7 +66,7 @@ use buildings::BuildingKind;
 use frame::Frame;
 use std::sync::Arc;
 use std::time::Instant;
-use terrain::{STEP, Terrain};
+use terrain::{STEP, TILE, Terrain};
 use units::{Goods, UnitKind};
 use weapons::Weapon;
 
@@ -72,6 +85,12 @@ pub struct Unit {
 #[derive(Component, Clone, Copy)]
 pub struct Pos(pub Vec2);
 
+/// Row of a unit in the table of all units, if it still lives and is not aboard another one.
+pub fn row_of(entities: &Entities, all: &[Entity], id: Entity) -> Option<usize> {
+    let row = entities.get_spawned(id).ok()?.table_row.index();
+    (all.get(row) == Some(&id)).then_some(row)
+}
+
 /// Position at the start of the tick.
 #[derive(Component, Clone, Copy)]
 pub struct Prev(pub Vec2);
@@ -88,6 +107,9 @@ pub struct Height {
 pub struct Seen {
     pub eyes: u8,
     pub found: u8,
+    /// It lies in ambush, and only these find it.
+    pub hidden: bool,
+    pub finders: u8,
 }
 
 /// Velocity the unit wants, without the pushing of others.
@@ -180,6 +202,8 @@ impl Relations {
     }
 }
 
+type Roofs = [f32; (TILE * TILE) as usize];
+
 /// The ground and everything that stands on it.
 #[derive(Resource)]
 pub struct Land {
@@ -193,14 +217,15 @@ pub struct Land {
     pub roads: Arc<Vec<works::roads::Road>>,
     /// The same of those that nobody has to walk around.
     pub flat: Vec<(Entity, Frame)>,
-    /// Heights of the roofs above the sea on the corners of the terrain, and how many buildings have one.
-    roofs: Vec<f32>,
+    /// Heights of the roofs above the sea on the corners of the terrain, for the tiles of it that have any, and how
+    /// many buildings have one.
+    roofs: Vec<Option<Box<Roofs>>>,
     houses: u32,
 }
 
 impl Land {
     pub fn new(terrain: Arc<Terrain>, fixed: Vec<Shape>) -> Self {
-        let side = terrain.steps + 1;
+        let tiles = terrain.steps / TILE + 1;
         Self {
             terrain,
             fixed,
@@ -208,18 +233,22 @@ impl Land {
             gates: Vec::new(),
             roads: Arc::default(),
             flat: Vec::new(),
-            roofs: vec![f32::MIN; (side * side) as usize],
+            roofs: vec![None; (tiles * tiles) as usize],
             houses: 0,
         }
     }
 
     /// Puts a roof on a finished building, or takes it off.
     pub fn roof(&mut self, b: &Building, on: bool) {
-        let (frame, def) = (b.frame(), b.kind.def());
-        if def.roof <= 0.0 {
+        self.cover(b.frame(), b.kind.def().roof, on);
+    }
+
+    /// The same for anything of this height.
+    pub fn cover(&mut self, frame: Frame, height: f32, on: bool) {
+        if height <= 0.0 {
             return;
         }
-        let top = self.terrain.top(frame.at) + def.roof;
+        let top = self.terrain.top(frame.at) + height;
         let step = STEP as f32;
         let (min, max) = frame.bounds();
         let lo = (min / step).round().as_ivec2().max(IVec2::ZERO);
@@ -232,8 +261,10 @@ impl Land {
                 if frame.angle != 0.0 && p.abs().cmpgt(reach).any() {
                     continue;
                 }
-                let roof = &mut self.roofs[(y * (self.terrain.steps + 1) + x) as usize];
-                *roof = if on { top } else { f32::MIN };
+                let (tile, i) = self.roof_place(ivec2(x, y));
+                let roofs = &mut self.roofs[tile];
+                let roofs = roofs.get_or_insert_with(|| Box::new([f32::MIN; _]));
+                roofs[i] = if on { top } else { f32::MIN };
             }
         }
         self.houses = if on {
@@ -241,6 +272,15 @@ impl Land {
         } else {
             self.houses.saturating_sub(1)
         };
+    }
+
+    fn roof_place(&self, at: IVec2) -> (usize, usize) {
+        let (tile, d) = (at / TILE, at % TILE);
+        let tiles = self.terrain.steps / TILE + 1;
+        (
+            (tile.y * tiles + tile.x) as usize,
+            (d.y * TILE + d.x) as usize,
+        )
     }
 
     /// Nothing stands between the two places: neither ground nor a roof. What is close to either end, such as
@@ -264,8 +304,8 @@ impl Land {
             if self.houses > 0 {
                 let c = (q / STEP as f32).round().as_ivec2();
                 let side = self.terrain.steps;
-                let c = c.clamp(IVec2::ZERO, ivec2(side, side));
-                if self.roofs[(c.y * (side + 1) + c.x) as usize] > p.y {
+                let (tile, i) = self.roof_place(c.clamp(IVec2::ZERO, ivec2(side, side)));
+                if self.roofs[tile].as_ref().is_some_and(|r| r[i] > p.y) {
                     return false;
                 }
             }
@@ -339,6 +379,9 @@ pub struct Shot {
 pub struct Burst {
     pub at: Vec3,
     pub weapon: Weapon,
+    pub ammo: ammo::Ammo,
+    /// It went off without harm, because somebody has shot it.
+    pub shot_down: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -359,6 +402,8 @@ pub struct Events {
     pub collapses: Vec<Building>,
     /// Where the ground has changed.
     pub dug: Vec<(Vec2, Vec2)>,
+    /// Flares that have been dropped.
+    pub flares: Vec<Vec3>,
 }
 
 #[derive(Resource, Default, Clone)]
@@ -367,6 +412,13 @@ pub struct Stats {
     pub lost: [u32; OWNERS],
     pub moving: u32,
     pub awake: u32,
+}
+
+/// Whether there is anybody for the systems of the air and of the sea. If not, they do not look at all units.
+#[derive(Resource, Default)]
+pub struct Present {
+    pub sky: bool,
+    pub sea: bool,
 }
 
 /// Milliseconds of each part of the last tick.
@@ -456,6 +508,7 @@ impl Sim {
         world.init_resource::<Solver>();
         world.init_resource::<Events>();
         world.init_resource::<Stats>();
+        world.init_resource::<Present>();
         world.init_resource::<Timing>();
         world.init_resource::<orders::Inbox>();
         world.init_resource::<economy::Economy>();
@@ -463,11 +516,16 @@ impl Sim {
         world.init_resource::<outcome::Outcome>();
         world.init_resource::<plans::Plans>();
         works::prepare(&mut world);
+        nation::prepare(&mut world);
         world.init_resource::<ships::Fleet>();
         world.init_resource::<transport::Lift>();
         world.init_resource::<airfield::Airfields>();
         world.init_resource::<air::Sky>();
         world.init_resource::<para::Jumps>();
+        world.init_resource::<arms::Tasks>();
+        world.init_resource::<mines::Mines>();
+        world.init_resource::<smoke::Smoke>();
+        world.init_resource::<defence::Threats>();
 
         let mut schedule = Schedule::default();
         // The systems depend on each other in turn; each spreads its own work over all threads.
@@ -478,17 +536,21 @@ impl Sim {
                     begin,
                     orders::obey,
                     works::carry_out,
+                    nation::carry_out,
                     plans::follow,
                     fight::chase,
+                    arms::close_in,
+                    mines::work,
                     timed("orders"),
                 )
                     .chain(),
-                (travel::navigate, timed("navigate")).chain(),
+                (travel::navigate, arms::halt, timed("navigate")).chain(),
                 (travel::advance, timed("move")).chain(),
                 (ships::sail, timed("ships")).chain(),
                 (airfield::survey, air::fly, para::drop, timed("air")).chain(),
                 (separate, works::gates::hold_back, timed("push")).chain(),
                 (
+                    arms::hide,
                     sight::gather,
                     air::pick,
                     timed("sight"),
@@ -496,8 +558,22 @@ impl Sim {
                     timed("works"),
                 )
                     .chain(),
-                (fight::aim_and_fire, rounds::fly, timed("fight")).chain(),
                 (
+                    arms::launch,
+                    defence::watch,
+                    fight::aim_and_fire,
+                    arms::give_away,
+                    defence::dodge,
+                    rounds::fly,
+                    mines::trigger,
+                    city::crumble,
+                    arms::aftermath,
+                    smoke::disperse,
+                    timed("fight"),
+                )
+                    .chain(),
+                (
+                    nation::science::recover,
                     outcome::judge,
                     fight::bury,
                     transport::lift,
@@ -511,6 +587,7 @@ impl Sim {
                 )
                     .chain(),
                 (works::systems(), timed("trade")).chain(),
+                (nation::systems(), timed("nation")).chain(),
                 (vision::look, vision::scan, timed("vision")).chain(),
                 (base::think, base::attack, timed("machine")).chain(),
             )
@@ -549,34 +626,47 @@ impl Sim {
 /// Start of a tick: remembers where everything was.
 fn begin(
     mut timing: ResMut<Timing>,
-    mut nav: ResMut<Nav>,
+    (mut nav, mut sea_nav): (ResMut<Nav>, ResMut<Sea>),
     mut events: ResMut<Events>,
-    mut units: Query<(&Pos, &mut Prev, &mut Facing, &mut Height), With<Unit>>,
+    mut present: ResMut<Present>,
+    mut units: Query<(&Pos, &mut Prev, &mut Facing, &mut Height, &Unit)>,
 ) {
     use rayon::prelude::*;
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    let (sky, sea) = (AtomicBool::new(false), AtomicBool::new(false));
     timing.begin();
     nav.begin_tick();
+    sea_nav.0.begin_tick();
     events.shots.clear();
     events.bursts.clear();
     events.deaths.clear();
     events.collapses.clear();
     events.dug.clear();
-    for (at, mut prev, mut facing, mut height) in units.contiguous_iter_mut().unwrap() {
+    events.flares.clear();
+    for (at, mut prev, mut facing, mut height, unit) in units.contiguous_iter_mut().unwrap() {
         (
             at,
             prev.bypass_change_detection(),
             facing.bypass_change_detection(),
             height.bypass_change_detection(),
+            unit,
         )
             .into_par_iter()
             .with_min_len(4096)
-            .for_each(|(at, prev, facing, height)| {
+            .for_each(|(at, prev, facing, height, unit)| {
                 prev.0 = at.0;
                 facing.last_body = facing.body;
                 facing.last_turret = facing.turret;
                 height.last = height.now;
+                if unit.kind.sails() {
+                    sea.store(true, Relaxed);
+                }
+                if air::concerns(unit.kind, height.now) {
+                    sky.store(true, Relaxed);
+                }
             });
     }
+    (present.sky, present.sea) = (sky.into_inner(), sea.into_inner());
 }
 
 /// Buildings that have been finished get their roofs.

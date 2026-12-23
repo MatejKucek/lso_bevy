@@ -22,6 +22,7 @@ mod tests;
 use super::base;
 use super::buildings::BuildingKind;
 use super::economy::Economy;
+use super::nation::powers::Powers;
 use super::orders::{self, Ordered};
 use super::pit::Pits;
 use super::terrain::Terrain;
@@ -242,7 +243,12 @@ pub fn carry_out(
     mut economy: ResMut<Economy>,
     mut events: ResMut<Events>,
     pits: Res<Pits>,
-    (territory, relations, entities): (Res<Territory>, Res<Relations>, &Entities),
+    (territory, relations, powers, entities): (
+        Res<Territory>,
+        Res<Relations>,
+        Res<Powers>,
+        &Entities,
+    ),
     mut lists: (
         ResMut<Trenches>,
         ResMut<Levels>,
@@ -287,6 +293,7 @@ pub fn carry_out(
                 let Ok(plan) = plan else { continue };
                 let foreign = |at| territory::is_hostile(territory.at(at), &relations, owner);
                 let (money, people) = walls::price(&plan);
+                let (money, people) = powers.price(owner, money, people);
                 if plan.iter().any(|t| foreign(t.at))
                     || !economy.side[owner as usize].pay(money, people)
                 {
@@ -352,6 +359,7 @@ pub fn carry_out(
                         &mut economy,
                         &mut events,
                         &mut buildings,
+                        &powers,
                     );
                 }
             }
@@ -405,6 +413,7 @@ pub fn carry_out(
                     &mut commands,
                     &mut buildings,
                     side,
+                    &powers,
                     (owner, building, good, buy),
                 );
             }

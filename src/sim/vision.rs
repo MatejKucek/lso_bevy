@@ -1,7 +1,10 @@
 //! What each side sees: fog of war with hills in the way, radar, sonar and their jamming. Ports the rules of
 //! `FogOfWarSystem` and `RadarSystem`.
 
+use super::arms::Tasks;
 use super::buildings::VISION;
+use super::nation::powers::{Skills, luck};
+use super::smoke::{Cloud, Smoke};
 use super::units::Domain;
 use super::weapons::layer;
 use super::{Building, Height, Land, OWNERS, Pos, Seen, Unit};
@@ -38,6 +41,8 @@ pub struct Vision {
     eyes: Vec<AtomicU32>,
     mark: Vec<AtomicU8>,
     viewers: Vec<(u32, f32, f32)>,
+    /// Bits of the owners who see anything at all.
+    awake: u8,
     disc: Vec<Ray>,
 }
 
@@ -66,6 +71,7 @@ impl Vision {
             eyes: (0..count).map(|_| AtomicU32::new(0)).collect(),
             mark: (0..count).map(|_| AtomicU8::new(0)).collect(),
             viewers: Vec::new(),
+            awake: 0,
             disc: disc((FARTHEST / CELL) as i32),
         };
         vision.survey(land, Vec2::ZERO, map);
@@ -122,10 +128,15 @@ impl Vision {
 
     /// Marks what is seen from the middle of a cell: a cell is hidden if one in front of it stands higher
     /// in the view.
-    fn sweep(&self, from: u32, reach: f32, eyes: f32, slope: &mut Vec<f32>) {
+    fn sweep(&self, from: u32, reach: f32, eyes: f32, smoke: &Smoke, scratch: &mut Scratch) {
         let middle = ivec2(from as i32 % self.size.x, from as i32 / self.size.x);
         let eyes = self.ground[from as usize] + eyes;
+        let Scratch { slope, clouds } = scratch;
         slope.clear();
+        clouds.clear();
+        let centre = |c: IVec2| (c.as_vec2() + 0.5) * CELL;
+        let near = |c: &&Cloud| c.at.distance(centre(middle)) < reach + c.radius;
+        clouds.extend(smoke.clouds.iter().filter(near));
         for ray in &self.disc {
             if ray.distance > reach {
                 break;
@@ -139,12 +150,28 @@ impl Vision {
             let i = (c.y * self.size.x + c.x) as usize;
             let ground = self.ground[i] - eyes;
             let away = ray.distance.max(CELL * 0.5);
+            let smoky = |s: &Cloud| s.at.distance_squared(centre(c)) < s.radius * s.radius;
+            if clouds.iter().any(smoky) {
+                // Nothing within or behind smoke is seen, except at arm's length.
+                if ray.distance < CELL * 1.5 {
+                    self.mark[i].store(1, Relaxed);
+                }
+                slope.push(f32::MAX);
+                continue;
+            }
             if (ground + BODY) / away >= before || ray.distance < CELL * 1.5 {
                 self.mark[i].store(1, Relaxed);
             }
             slope.push(before.max(ground / away));
         }
     }
+}
+
+/// What a thread needs while it looks around.
+#[derive(Default)]
+struct Scratch {
+    slope: Vec<f32>,
+    clouds: Vec<Cloud>,
 }
 
 fn disc(radius: i32) -> Vec<Ray> {
@@ -182,6 +209,7 @@ pub fn look(
     units: Query<(&Pos, &Unit, &Height)>,
     buildings: Query<&Building>,
     events: Res<super::Events>,
+    (smoke, skills): (Res<Smoke>, Skills),
 ) {
     let vision = &mut *vision;
     for (min, max) in &events.dug {
@@ -216,7 +244,7 @@ pub fn look(
                         // A diver sees nothing above him, and an aircraft on the ground no more than a car.
                         let reach = match def.domain {
                             Domain::Air if height.now < 2.0 => 300.0,
-                            _ => def.vision,
+                            _ => def.vision * skills.at(*unit, at.0).vision,
                         };
                         vision.note(at.0, reach, EYES + height.now.max(0.0));
                         true
@@ -234,9 +262,14 @@ pub fn look(
             }
         }
         let bit = 1 << owner;
-        if nobody && !vision.visible.iter().any(|v| v & bit != 0) {
+        if nobody && vision.awake & bit == 0 {
             continue;
         }
+        vision.awake = if nobody {
+            vision.awake & !bit
+        } else {
+            vision.awake | bit
+        };
         let mut viewers = std::mem::take(&mut vision.viewers);
         viewers.clear();
         viewers.extend(vision.eyes.iter_mut().zip(0..).filter_map(|(e, i)| {
@@ -247,8 +280,8 @@ pub fn look(
         viewers
             .par_iter()
             .with_min_len(16)
-            .for_each_init(Vec::new, |slope, (cell, reach, eyes)| {
-                view.sweep(*cell, *reach, *eyes, slope)
+            .for_each_init(Scratch::default, |scratch, (cell, reach, eyes)| {
+                view.sweep(*cell, *reach, *eyes, &smoke, scratch)
             });
         viewers.clear();
         vision.viewers = viewers;
@@ -286,11 +319,14 @@ pub struct Masts {
 pub fn scan(
     nav: Res<Nav>,
     relations: Res<super::Relations>,
+    tasks: Res<Tasks>,
+    smoke: Res<Smoke>,
     mut masts: Local<Masts>,
-    mut units: Query<(&Pos, &Unit, &Height, &mut Seen)>,
-    buildings: Query<&Building>,
+    skills: Skills,
+    mut units: Query<(Entity, &Pos, &Unit, &Height, &mut Seen)>,
+    buildings: Query<(Entity, &Building)>,
 ) {
-    let Some((at, unit, height, mut seen)) = units.contiguous_iter_mut().unwrap().next() else {
+    let Some((id, at, unit, height, mut seen)) = units.contiguous_iter_mut().unwrap().next() else {
         return;
     };
     let seen = seen.bypass_change_detection();
@@ -310,13 +346,15 @@ pub fn scan(
             }
         }
     };
-    for b in buildings.iter().filter(|b| b.done) {
+    // An EMP switches them off for a while.
+    let works = |id: Entity| !tasks.is_stunned(id);
+    for (_, b) in buildings.iter().filter(|(id, b)| b.done && works(*id)) {
         let def = b.kind.def();
         add(b.at, b.owner, def.radar, def.sonar, def.jams);
     }
     for (row, unit) in unit.iter().enumerate() {
         let def = unit.kind.def();
-        if def.radar + def.sonar + def.jams == 0.0 {
+        if def.radar + def.sonar + def.jams == 0.0 || !works(id[row]) {
             continue;
         }
         let flies = def.domain == Domain::Air;
@@ -332,17 +370,29 @@ pub fn scan(
     }
     let masts = &*masts;
     let tick = nav.tick % SWEEP;
-    (at, unit, height, seen)
+    (id, at, unit, height, seen)
         .into_par_iter()
         .with_min_len(1024)
         .enumerate()
         .filter(|(row, _)| *row as u32 % SWEEP == tick)
-        .for_each(|(_, (at, unit, height, seen))| {
+        .for_each(|(_, (id, at, unit, height, seen))| {
             seen.found = 0;
             let def = unit.kind.def();
             if unit.kind.is_person() || (masts.radars.is_empty() && masts.sonars.is_empty()) {
                 return;
             }
+            // Share of the reach of this owner's radar or sonar that is left, and none if he overlooks it.
+            let notices = |owner: u8| {
+                if !skills.powers.stealth {
+                    return 1.0;
+                }
+                let hidden = skills.hidden(*unit, at.0, owner);
+                if luck(*id, nav.tick) < hidden {
+                    0.0
+                } else {
+                    1.0 - hidden
+                }
+            };
             let layer = unit.kind.layer_at(height.now);
             if layer != layer::SUBMERGED {
                 for radar in &masts.radars {
@@ -352,6 +402,7 @@ pub fn scan(
                     // Low flyers are found late.
                     let low = def.domain == Domain::Air && height.now < 60.0;
                     let reach = radar.reach * def.echo * if low { 0.5 } else { 1.0 };
+                    let reach = reach * notices(radar.owner);
                     if at.0.distance_squared(radar.at) > reach * reach {
                         continue;
                     }
@@ -359,14 +410,15 @@ pub fn scan(
                     let jammed = masts.jammers.iter().any(|j| {
                         friends >> j.owner & 1 == 0 && from_line(j.at, radar.at, at.0) < j.reach
                     });
-                    if !jammed {
+                    if !jammed && !smoke.blocks(radar.at, at.0) {
                         seen.found |= 1 << radar.owner;
                     }
                 }
             }
             if layer & (layer::SUBMERGED | layer::SURFACE) != 0 {
                 for sonar in &masts.sonars {
-                    if at.0.distance_squared(sonar.at) < (sonar.reach * def.echo).powi(2) {
+                    let reach = sonar.reach * def.echo * notices(sonar.owner);
+                    if at.0.distance_squared(sonar.at) < reach.powi(2) {
                         seen.found |= 1 << sonar.owner;
                     }
                 }

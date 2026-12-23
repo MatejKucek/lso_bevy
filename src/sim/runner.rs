@@ -3,9 +3,12 @@
 
 use super::air::{Duty, Flight, Phase};
 use super::airfield::Airfields;
+use super::ammo::Ammo;
+use super::arms::{self, Arms, Stance};
 use super::economy::Economy;
 use super::fight::Gun;
 use super::frame::Frame;
+use super::nation::{self, powers::Powers};
 use super::outcome::Outcome;
 use super::pit::{Pit, Pits};
 use super::plans::Plans;
@@ -17,8 +20,8 @@ use super::vision::{self, Vision};
 use super::work::{Task, Work};
 use super::works;
 use super::{
-    Building, Burst, Command, Death, Events, Facing, HEALTH_UNIT, Health, Height, Land, Pos, Prev,
-    Relations, Sea, Seen, Shot, Sim, Stats, Timing, Unit,
+    Building, Burst, Command, Death, Events, Facing, Health, Height, Land, Pos, Prev, Relations,
+    Sea, Seen, Shot, Sim, Stats, Timing, Unit,
 };
 use crate::nav::{Nav, NavMap};
 use bevy::math::{IVec2, Vec2, Vec3, Vec3Swizzles};
@@ -47,6 +50,9 @@ pub struct UnitView {
     /// Heads aboard.
     pub aboard: u16,
     pub seen: Seen,
+    pub stance: Stance,
+    pub rank: u8,
+    pub ammo: [Ammo; 4],
     pub air: AirView,
 }
 
@@ -106,7 +112,12 @@ pub struct Snapshot {
     pub outcome: Outcome,
     pub plans: Plans,
     pub pits: Vec<Pit>,
+    pub arms: arms::View,
     pub works: works::View,
+    pub nation: nation::View,
+    pub houses: Arc<Vec<super::city::House>>,
+    /// Houses that have fallen.
+    pub fallen: u32,
     /// Taxiways.
     pub ways: Arc<Vec<Frame>>,
 }
@@ -139,6 +150,7 @@ pub struct Happened {
     pub deaths: Vec<Death>,
     pub collapses: Vec<Building>,
     pub dug: Vec<(Vec2, Vec2)>,
+    pub flares: Vec<Vec3>,
 }
 
 #[derive(Default)]
@@ -267,6 +279,7 @@ fn publish(sim: &mut Sim, shared: &Mutex<Shared>) {
     shared.happened.deaths.append(&mut events.deaths);
     shared.happened.collapses.append(&mut events.collapses);
     shared.happened.dug.append(&mut events.dug);
+    shared.happened.flares.append(&mut events.flares);
     if let Some(unseen) = shared.newest.replace(next) {
         shared.spare.push(unseen);
     }
@@ -284,16 +297,18 @@ fn fill(next: &mut Snapshot, world: &mut World) {
         &Gun,
         &Work,
         &Seen,
+        &Arms,
         &Flight,
     )>();
     next.units.clear();
+    let powers = world.resource::<Powers>();
     if let Some(columns) = units.query(world).contiguous_iter().unwrap().next() {
         columns
             .into_par_iter()
             .with_min_len(4096)
             .map(
-                |(id, last, at, height, facing, unit, health, gun, work, seen, flight)| {
-                    let full = unit.kind.def().health as f32 * HEALTH_UNIT;
+                |(id, last, at, height, facing, unit, health, gun, work, seen, arms, flight)| {
+                    let full = arms.full_health(powers.health(*unit)) as f32;
                     UnitView {
                         id: *id,
                         last: last.0,
@@ -305,7 +320,11 @@ fn fill(next: &mut Snapshot, world: &mut World) {
                         health: (health.0 as f32 / full * 255.0).clamp(1.0, 255.0) as u8,
                         moving: last.0.distance_squared(at.0) > 1e-4,
                         aims: gun.target().is_some()
+                            || arms.strike.is_some()
                             || matches!(work.task, Task::Dig | Task::Grade),
+                        stance: arms.stance,
+                        rank: arms.rank(),
+                        ammo: gun.ammo,
                         cargo: match (work.load, work.ore) {
                             (0, 0.0) => 0,
                             (0, _) => ORE,
@@ -343,9 +362,10 @@ fn fill(next: &mut Snapshot, world: &mut World) {
     next.relations = *world.resource::<Relations>();
     let mut buildings = world.query::<(Entity, &Building, &Health)>();
     next.buildings.clear();
+    let powers = world.resource::<Powers>();
     next.buildings
         .extend(buildings.iter(world).map(|(id, building, health)| {
-            let full = building.kind.def().health as f32 * HEALTH_UNIT;
+            let full = powers.walls(building.kind, building.owner) as f32;
             (id, *building, health.0 as f32 / full)
         }));
     next.stats = world.resource::<Stats>().clone();
@@ -359,7 +379,13 @@ fn fill(next: &mut Snapshot, world: &mut World) {
     next.outcome = *world.resource::<Outcome>();
     next.plans.clone_from(world.resource::<Plans>());
     next.pits.clone_from(&world.resource::<Pits>().0);
+    next.arms.fill(world);
     works::show(world, &mut next.works);
+    nation::show(world, &mut next.nation);
+    if let Some(city) = world.get_resource::<super::city::City>() {
+        next.houses = city.houses.clone();
+        next.fallen = city.fallen;
+    }
     next.ways = world.resource::<Airfields>().ways.clone();
 }
 

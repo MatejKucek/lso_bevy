@@ -647,3 +647,29 @@ fn men_get_into_a_plane_where_it_lives() {
     until(&mut sim, 150.0, |sim| aboard(sim, plane) == 20);
     assert!(at(&sim, plane).distance(home) < 40.0);
 }
+
+#[test]
+fn a_helicopter_makes_room_for_a_building() {
+    let mut sim = start(Terrain::plain(CHUNKS, 9.0));
+    let heli = put(&mut sim, kind(Chassis::Vtol, "Multi"), 0, FIELD, 0.0);
+    let side = &mut sim.world.resource_mut::<Economy>().side[0];
+    (side.money, side.people) = (5000.0, 100.0);
+    run(&mut sim, 1.0);
+    sim.send(Command::Build {
+        kind: BuildingKind::Barracks,
+        owner: 0,
+        at: FIELD,
+        angle: 0.0,
+    });
+    run(&mut sim, 40.0);
+    let site = {
+        let mut all = sim.world.query::<&Building>();
+        all.single(&sim.world).expect("the site").frame()
+    };
+    let p = at(&sim, heli);
+    assert!(
+        site.near(p).distance(p) > 0.0 && p.distance(FIELD) < 60.0,
+        "{p}"
+    );
+    assert_eq!(high(&sim, heli), 0.0);
+}

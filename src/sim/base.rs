@@ -2,10 +2,12 @@
 
 use super::air::Flight;
 use super::airfield;
+use super::arms::Arms;
 use super::buildings::{BuildingKind, Site};
 use super::economy::Economy;
 use super::fight::Gun;
 use super::frame::Frame;
+use super::nation::{powers::Powers, science::Rest};
 use super::orders::{self, Command, Inbox, Ordered};
 use super::outcome::Level;
 use super::pit::{self, Pit, Pits};
@@ -68,11 +70,13 @@ pub struct NewUnit {
     pub order: Order,
     pub route: Route,
     pub gun: Gun,
+    pub arms: Arms,
     pub seen: Seen,
     pub work: Work,
     pub shelter: Shelter,
     pub helm: Helm,
     pub flight: Flight,
+    pub rest: Rest,
 }
 
 pub fn unit(kind: UnitKind, owner: u8, at: Vec2, yaw: f32) -> NewUnit {
@@ -106,11 +110,13 @@ pub fn unit(kind: UnitKind, owner: u8, at: Vec2, yaw: f32) -> NewUnit {
         },
         route: Route::REST,
         gun: Gun::new(kind),
+        arms: Arms::default(),
         seen: Seen::default(),
         work: Work::default(),
         shelter: Shelter::default(),
         helm: Helm::new(dives),
         flight: Flight::new(kind),
+        rest: Rest::default(),
     }
 }
 
@@ -258,7 +264,7 @@ pub fn put_up_turned(
 }
 
 /// What the opponent wants to have, the most important first.
-const WISHES: [BuildingKind; 24] = {
+const WISHES: [BuildingKind; 25] = {
     use BuildingKind::*;
     [
         SteelMill,
@@ -275,6 +281,7 @@ const WISHES: [BuildingKind; 24] = {
         Enlistment,
         VehicleFactory,
         Bunker,
+        ResearchLab,
         Fundraising,
         SteelMill,
         ChipFactory,
@@ -301,7 +308,7 @@ pub fn think(
     pits: Res<Pits>,
     economy: Res<Economy>,
     territory: Res<Territory>,
-    relations: Res<Relations>,
+    (relations, powers): (Res<Relations>, Res<Powers>),
     mut inbox: ResMut<Inbox>,
     buildings: Query<&Building>,
     units: Query<&Unit>,
@@ -387,7 +394,9 @@ pub fn think(
             !there
         });
         if let Some(kind) = missing
-            && side.can_pay(kind.def().cost.money, kind.def().cost.people)
+            && let cost = &kind.def().cost
+            && let (money, people) = powers.price(owner, cost.money, cost.people)
+            && side.can_pay(money, people)
         {
             let place = around(home).skip(12).find(|at| {
                 fits_with(&nav.map, &pits.0, kind, *at, 9.0)

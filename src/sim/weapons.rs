@@ -72,6 +72,14 @@ impl Warhead {
     pub fn against(self, armor: Armor) -> f32 {
         self.effect()[armor as usize]
     }
+
+    /// How much it is worth to fire it at an armour. Smoke and EMP do no harm, but are fired all the same.
+    pub fn worth(self) -> &'static [f32; Armor::COUNT] {
+        match self {
+            Warhead::Smoke | Warhead::Emp => &[1.0; Armor::COUNT],
+            _ => self.effect(),
+        }
+    }
 }
 
 /// Where a target is, as bits: what a weapon can reach is a sum of them.
@@ -289,7 +297,7 @@ const AIR_SHORT: f32 = 700.0;
 const AIR_LONG: f32 = 1400.0;
 const SEA_GUN: f32 = 900.0;
 
-const DEFS: [WeaponDef; 29] = {
+pub(super) const DEFS: [WeaponDef; 29] = {
     use Launch::*;
     use Warhead::*;
     use layer::{AIR as A, GROUND as G, SUBMERGED as U, SURFACE as S};
@@ -668,7 +676,7 @@ impl Weapon {
             Flight::Shell => 14,
             Flight::Missile | Flight::Bomb | Flight::Torpedo => 2,
             Flight::DepthCharge => 4,
-            Flight::Ballistic => 1,
+            Flight::Ballistic => return 1,
         };
         station * scale
     }

@@ -21,17 +21,30 @@ pub enum Order {
     Dive,
     Home,
     Altitude,
+    Stance,
+    Ammo,
+    Shell,
+    LayMines,
+    ClearMines,
+    Launch,
 }
 
 impl Order {
     pub fn is_special(self) -> bool {
         self as u8 > Order::Rally as u8
     }
+
+    /// The next click or drag on the land says where weapons are to be used.
+    pub fn is_drawn(self) -> bool {
+        self as u8 >= Order::Shell as u8
+    }
 }
 
 pub struct Key {
     pub order: Order,
     pub code: KeyCode,
+    /// Together with Ctrl.
+    pub control: bool,
     pub key: &'static str,
     /// On the button, and more about it.
     pub name: &'static str,
@@ -48,9 +61,17 @@ const fn key(
     Key {
         order,
         code,
+        control: false,
         key,
         name,
         tip,
+    }
+}
+
+const fn control(key: Key) -> Key {
+    Key {
+        control: true,
+        ..key
     }
 }
 
@@ -147,6 +168,48 @@ pub const ORDERS: &[Key] = &[
         "Altitude",
         "Aircraft fly higher, and after the highest as low as they can",
     ),
+    key(
+        Order::Stance,
+        KeyCode::KeyF,
+        "F",
+        "Stance",
+        "Next stance: fire at will, only return fire, no fire, ambush",
+    ),
+    key(
+        Order::Ammo,
+        KeyCode::KeyY,
+        "Y",
+        "Rounds",
+        "Next kind of ammunition: smoke, cluster shells, high explosive ...",
+    ),
+    control(key(
+        Order::Shell,
+        KeyCode::KeyF,
+        "Ctrl F",
+        "Shell",
+        "Fire at a place, seen or not; a drag shells a whole circle",
+    )),
+    control(key(
+        Order::LayMines,
+        KeyCode::KeyR,
+        "Ctrl R",
+        "Mines",
+        "Sappers lay a row of mines: drag a line",
+    )),
+    control(key(
+        Order::ClearMines,
+        KeyCode::KeyK,
+        "Ctrl K",
+        "Clear",
+        "Sappers take mines out, guns shoot at the known mine that is clicked",
+    )),
+    key(
+        Order::Launch,
+        KeyCode::KeyI,
+        "I",
+        "ICBM",
+        "Launch at the place that is clicked, from the nearest silo or vehicle that is ready",
+    ),
 ];
 
 /// Everything else there is to know.
@@ -189,6 +252,9 @@ const OTHERS: [(&str, &[(&str, &str)]); 4] = [
         &[
             ("Tab", "makes units"),
             ("Space", "builds"),
+            ("M", "market"),
+            ("N", "research and regime"),
+            ("U", "players: war, peace, alliances, gifts"),
             ("P, Pause", "stops and goes on"),
             ("+  -", "speed"),
             ("F1", "this help"),
@@ -200,10 +266,11 @@ const OTHERS: [(&str, &[(&str, &str)]); 4] = [
 /// Keys that stand for a button.
 pub fn read(keys: Res<ButtonInput<KeyCode>>, pointer: Res<Pointer>, mut taps: ResMut<Taps>) {
     let control = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
-    if pointer.grid.is_some() || control {
+    if pointer.grid.is_some() {
         return;
     }
-    for key in ORDERS.iter().filter(|k| keys.just_pressed(k.code)) {
+    let pressed = |k: &&Key| k.control == control && keys.just_pressed(k.code);
+    for key in ORDERS.iter().filter(pressed) {
         taps.list.push(Tap {
             press: Press::Order(key.order),
             right: false,

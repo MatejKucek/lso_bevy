@@ -5,10 +5,11 @@
 //! results are written back at the end.
 
 use super::fight::Gun;
+use super::nation::powers::Skills;
 use super::push::slide;
 use super::travel::{self, Mode, Order, Route, Wish, turn};
 use super::units::{DT, Domain, SUBMERGED};
-use super::{Facing, Height, Pos, Sea, Unit, Vel};
+use super::{Facing, Height, Pos, Present, Sea, Unit, Vel};
 use crate::nav::NavMap;
 use crate::nav::service::NONE;
 use bevy::math::Vec2;
@@ -112,8 +113,10 @@ fn nearest(a: Vec2, half_a: Vec2, b: Vec2, half_b: Vec2) -> (Vec2, Vec2) {
 
 /// One tick of all ships.
 pub fn sail(
+    present: Res<Present>,
     mut sea: ResMut<Sea>,
     mut fleet: ResMut<Fleet>,
+    skills: Skills,
     mut units: Query<(
         &Unit,
         &mut Pos,
@@ -148,6 +151,9 @@ pub fn sail(
         pairs,
     } = &mut *fleet;
     rows.clear();
+    if !present.sea {
+        return;
+    }
     rows.par_extend(
         unit.par_iter()
             .with_min_len(8192)
@@ -176,7 +182,7 @@ pub fn sail(
                 keel: (def.radius - def.beam).max(0.1),
                 beam: def.beam,
                 radius: def.radius,
-                top: def.speed,
+                top: def.speed * skills.at(unit[row], at[row].0).speed,
                 turn: def.turn,
                 gain: gain(def.radius),
                 deep: height[row].now < SUBMERGED,

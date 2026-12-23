@@ -209,3 +209,38 @@ fn every_free_cell_of_a_field_leads_to_its_exit() {
         assert!((70.0..110.0).contains(&at.y), "left at {at} from {start}");
     }
 }
+
+/// Openings that are only looked for around the changed chunks are the same, in the same order, as if all had been
+/// looked for.
+#[test]
+fn a_changed_map_is_linked_like_a_new_one() {
+    let shape = |x: f32, y: f32, w: f32, h: f32| Shape::Box {
+        middle: vec2(x, y),
+        half: vec2(w, h),
+        angle: 0.3,
+    };
+    // Walls in a corner chunk, across a border, and along the right edge of the map.
+    let steps = [
+        shape(128.0, 60.0, 3.0, 50.0),
+        shape(200.0, 256.0, 90.0, 4.0),
+        shape(380.0, 200.0, 3.0, 90.0),
+        shape(20.0, 20.0, 9.0, 9.0),
+    ];
+    let mut shapes: Vec<Shape> = Vec::new();
+    let mut map = map(&shapes);
+    for step in steps {
+        let (min, max) = step.bounds();
+        shapes.push(step);
+        map = map
+            .edited(min, max, |at| ground(at, &shapes))
+            .expect("a change");
+        let fresh = NavMap::build(IVec2::splat(3), |at| ground(at, &shapes));
+        assert_eq!(format!("{:?}", map.portals), format!("{:?}", fresh.portals));
+        for y in (0..384).step_by(3) {
+            for x in (0..384).step_by(3) {
+                let p = vec2(x as f32 + 0.5, y as f32 + 0.5);
+                assert_eq!(map.region(p), fresh.region(p), "at {p}");
+            }
+        }
+    }
+}

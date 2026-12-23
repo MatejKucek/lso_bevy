@@ -1,11 +1,16 @@
 //! Everything that turns the simulation into pictures.
 
 pub mod airfield;
+pub mod city;
+pub mod effects;
+pub mod forest;
 pub mod ground;
 pub mod icons;
+pub mod land;
 pub mod looks;
 pub mod mass;
 pub mod models;
+pub mod puffs;
 pub mod units;
 pub mod upload;
 pub mod veil;
@@ -25,23 +30,26 @@ impl Plugin for PicturePlugin {
             upload::UploadPlugin,
             MaterialPlugin::<mass::MassMaterial>::default(),
             MaterialPlugin::<ground::GroundMaterial>::default(),
+            MaterialPlugin::<puffs::PuffMaterial>::default(),
             MaterialPlugin::<veil::VeiledMaterial>::default(),
             Material2dPlugin::<icons::IconMaterial>::default(),
         ))
         .init_resource::<units::Traces>()
         .init_resource::<ground::Shown>()
+        .init_resource::<forest::Forest>()
+        .init_resource::<city::Town>()
         .init_resource::<veil::Veil>()
         .init_resource::<works::Shown>()
         .init_resource::<airfield::Paved>()
         .insert_resource(GlobalAmbientLight::NONE)
-        .add_systems(Startup, (units::setup, icons::setup))
+        .add_systems(Startup, (units::setup, icons::setup, puffs::setup))
         .add_systems(OnEnter(Stage::Match), ground::setup)
         .add_systems(OnExit(Stage::Match), forget)
         .add_systems(
             Update,
             (
                 veil::spread,
-                ground::dig,
+                (forest::grow, land::shape, city::build).chain(),
                 ground::buildings,
                 ground::rise,
                 airfield::pave,
@@ -60,12 +68,16 @@ fn forget(
     mut commands: Commands,
     mut traces: ResMut<units::Traces>,
     mut shown: ResMut<ground::Shown>,
+    mut forest: ResMut<forest::Forest>,
+    mut town: ResMut<city::Town>,
     mut works: ResMut<works::Shown>,
     mut paved: ResMut<airfield::Paved>,
     mut veil: ResMut<veil::Veil>,
 ) {
     *traces = default();
     shown.clear(&mut commands);
+    forest.clear(&mut commands);
+    town.clear(&mut commands);
     works.clear(&mut commands);
     paved.clear(&mut commands);
     veil.first = true;

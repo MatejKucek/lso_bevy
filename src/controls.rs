@@ -14,17 +14,23 @@ use lso_bevy::game::camera::Rig;
 use lso_bevy::game::keys::Order;
 use lso_bevy::game::menu::{Choice, Over};
 use lso_bevy::game::minimap::{MARGIN, SIDE};
+use lso_bevy::game::nation::{self, Act as Affair, Page};
 use lso_bevy::game::panel::{Act, Cell, Grid};
 use lso_bevy::game::select::{Pointer, Selection};
 use lso_bevy::game::ui::{Button, Press as Named};
 use lso_bevy::game::works::{self, Open, Tool};
 use lso_bevy::game::{Battle, PLAYER};
+use lso_bevy::sim::ammo::Ammo;
+use lso_bevy::sim::arms::Stance;
 use lso_bevy::sim::buildings::BuildingKind;
+use lso_bevy::sim::nation::{News, perks::Perk, relations::Pact, relations::Stance as Stand};
 use lso_bevy::sim::plans::Aim;
 use lso_bevy::sim::runner::UnitView;
 use lso_bevy::sim::scenario::{BASES, SHORES};
 use lso_bevy::sim::terrain::STEP;
 use lso_bevy::sim::units::{Chassis, Domain, UnitKind};
+use lso_bevy::sim::weapons::Weapon;
+use lso_bevy::sim::{Sim, base};
 
 enum Do {
     Down(KeyCode),
@@ -97,6 +103,23 @@ const LINE: [Vec2; 2] = [vec2(110.0, 60.0), vec2(210.0, 60.0)];
 const ROAD: [Vec2; 2] = [vec2(150.0, -230.0), vec2(270.0, -230.0)];
 const WALL: [Vec2; 2] = [vec2(150.0, -270.0), vec2(230.0, -270.0)];
 const RUNWAY: Vec2 = vec2(-180.0, -170.0);
+/// Where those with special weapons stand, and what they shell.
+const SPECIAL: Vec2 = vec2(-20.0, 150.0);
+const SHELLED: Vec2 = vec2(120.0, 160.0);
+
+/// Adds a howitzer, a sapper and a carrier of an ICBM, which a match does not begin with.
+pub fn prepare(sim: &mut Sim) {
+    let kinds = [
+        (Chassis::Tank, "Howitzer"),
+        (Chassis::HeavyInfantry, "Mines"),
+        (Chassis::Tank, "ICBM"),
+    ];
+    for (i, (chassis, role)) in kinds.into_iter().enumerate() {
+        let kind = UnitKind::find(chassis, role).unwrap();
+        let at = BASES[0] + SPECIAL + vec2(i as f32 * 12.0, 0.0);
+        sim.world.spawn(base::unit(kind, PLAYER, at, 0.0));
+    }
+}
 
 fn script() -> Vec<Do> {
     use Do::*;
@@ -314,7 +337,7 @@ fn script() -> Vec<Do> {
     s.push(Tap(KeyCode::F2));
     s.push(See("F2 selects the whole army", |w, _| {
         let units = battle(w).snapshot.units.iter();
-        let army = units.filter(|u| u.unit.owner == PLAYER && u.unit.kind.fights());
+        let army = units.filter(|u| u.unit.owner == PLAYER && u.unit.kind.is_soldier());
         chosen(w).len() == army.count()
     }));
     s.push(Tap(KeyCode::Escape));
@@ -325,6 +348,58 @@ fn script() -> Vec<Do> {
     s.extend(click(Left));
     s.push(See("and a click goes on", |w, _| {
         *w.resource::<Over>() == Over::Nothing
+    }));
+    // Special weapons.
+    s.push(Tap(KeyCode::KeyF));
+    s.push(See("F changes the stance", |w, _| {
+        ours(w).all(|u| u.stance == Stance::Return)
+    }));
+    s.push(Tap(KeyCode::KeyY));
+    s.push(See("Y loads another kind of ammunition", |w, _| {
+        ours(w).any(|u| u.ammo[0] != Ammo::Usual)
+    }));
+    s.push(Point(home + SPECIAL - vec2(12.0, 14.0)));
+    s.push(Press(Left));
+    s.push(Point(home + SPECIAL + vec2(38.0, 14.0)));
+    s.push(Release(Left));
+    s.push(See("a box takes specialists", |w, _| chosen(w).len() == 3));
+    s.extend([
+        Down(KeyCode::ControlLeft),
+        Tap(KeyCode::KeyF),
+        Up(KeyCode::ControlLeft),
+    ]);
+    s.push(See("Ctrl+F arms the pointer", |w, _| {
+        pointer(w).armed == Some(Order::Shell)
+    }));
+    s.push(Point(home + SHELLED));
+    s.push(Press(Left));
+    s.push(Point(home + SHELLED + vec2(40.0, 0.0)));
+    s.push(Release(Left));
+    s.push(See("a drag has a circle of that size shelled", |w, _| {
+        let mut all = battle(w).snapshot.arms.strikes.iter();
+        all.any(|(_, s)| s.at.distance(BASES[0] + SHELLED) < 3.0 && (s.radius - 40.0).abs() < 3.0)
+    }));
+    s.push(Await("and shells fly there", |w, _| {
+        !battle(w).snapshot.rounds.is_empty()
+    }));
+    s.push(PointOn(Named::Order(Order::LayMines)));
+    s.extend(click(Left));
+    s.push(See("a button does the same as a key", |w, _| {
+        pointer(w).armed == Some(Order::LayMines) && chosen(w).len() == 3
+    }));
+    s.push(Point(home + SPECIAL + vec2(10.0, 20.0)));
+    s.push(Press(Left));
+    s.push(Point(home + SPECIAL + vec2(45.0, 20.0)));
+    s.push(Release(Left));
+    s.push(Await("a drag lays a row of mines", |w, _| {
+        battle(w).snapshot.arms.mines.len() == 2
+    }));
+    s.push(Tap(KeyCode::KeyI));
+    s.push(Point(home + SHELLED));
+    s.extend(click(Left));
+    s.push(See("I and a click launch an ICBM", |w, _| {
+        let mut rounds = battle(w).snapshot.rounds.iter();
+        rounds.any(|r| r.weapon == Weapon::Icbm)
     }));
     // The market, roads and walls.
     s.push(Tap(KeyCode::KeyM));
@@ -375,6 +450,51 @@ fn script() -> Vec<Do> {
     }));
     s.push(Tap(KeyCode::Delete));
     s.push(See("Delete takes the piece away", |w, _| walls(w) == 9));
+    // Research, and the other players.
+    s.push(Tap(KeyCode::KeyN));
+    s.push(See("N opens the tree of research", |w, _| {
+        w.resource::<nation::Open>().0 == Page::Research
+    }));
+    let perk = Named::Nation(Affair::Perk(Perk::GUERRILLA_CELLS));
+    s.push(PointOn(perk));
+    s.extend(click(Left));
+    s.push(See("a click plans something and what it needs", |w, _| {
+        let n = &battle(w).snapshot.nation.nations.side[PLAYER as usize];
+        n.active == Some(Perk::UNDERGROUND) && n.queue == [Perk::GUERRILLA_CELLS]
+    }));
+    s.extend(click(Right));
+    s.push(See("a right click takes it back", |w, _| {
+        let n = &battle(w).snapshot.nation.nations.side[PLAYER as usize];
+        n.active == Some(Perk::UNDERGROUND) && n.queue.is_empty()
+    }));
+    s.push(Await(
+        "and after a while something is researched",
+        |w, _| {
+            let nations = &battle(w).snapshot.nation.nations;
+            nations.side[PLAYER as usize].has(Perk::UNDERGROUND)
+        },
+    ));
+    s.push(Tap(KeyCode::KeyU));
+    s.push(See("U shows the players", |w, _| {
+        w.resource::<nation::Open>().0 == Page::Players
+    }));
+    s.push(PointOn(Named::Nation(Affair::Stand(1, Stand::Peace))));
+    s.extend(click(Left));
+    s.push(See("a click there offers peace", |w, _| {
+        let state = &battle(w).snapshot;
+        let offers = &state.nation.nations;
+        let answered = |n: &(u32, u8, News)| {
+            let pact = Pact::Peace;
+            n.1 == PLAYER && matches!(n.2, News::Refused { .. } | News::Agreed { .. })
+                || n.2 == News::Offered { by: PLAYER, pact }
+        };
+        offers.offered(PLAYER, 1).is_some() || offers.news.iter().any(answered)
+    }));
+    s.push(Tap(KeyCode::Escape));
+    s.push(See("Escape closes the sheet and no more", |w, _| {
+        let closed = w.resource::<nation::Open>().0 == Page::None;
+        closed && *w.resource::<Over>() == Over::Nothing
+    }));
     // A runway that lies across.
     s.push(Tap(KeyCode::Space));
     s.push(Tap(KeyCode::Digit2));
@@ -472,6 +592,13 @@ fn naval() -> Vec<Do> {
     s.extend(click(Left));
     s.push(Await("B lets everybody out", |w, _| freight(w).is_none()));
     s
+}
+
+/// The chosen units.
+fn ours(world: &World) -> impl Iterator<Item = &UnitView> {
+    let selection = world.resource::<Selection>();
+    let units = battle(world).snapshot.units.iter();
+    units.filter(|u| selection.units.contains(&u.id))
 }
 
 fn ordered(world: &World, kind: UnitKind) -> usize {

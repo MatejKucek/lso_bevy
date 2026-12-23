@@ -43,7 +43,8 @@ pub struct Pointer {
     pub drawing: Option<Tool>,
     /// The next click or drag stakes a pit, and where the drag began.
     pub staking: bool,
-    edge: Option<Vec2>,
+    /// Where a drag with the left button began.
+    pub(super) edge: Option<Vec2>,
     /// The next click says where men are to jump.
     pub dropping: bool,
     /// Which way the building is turned that is about to be placed.
@@ -123,9 +124,9 @@ impl Pings {
     }
 }
 
-const MOVE: Color = Color::linear_rgb(0.2, 3.0, 0.5);
-const ATTACK: Color = Color::linear_rgb(4.0, 0.4, 0.2);
-const WORK: Color = Color::linear_rgb(3.0, 2.0, 0.3);
+pub(super) const MOVE: Color = Color::linear_rgb(0.2, 3.0, 0.5);
+pub(super) const ATTACK: Color = Color::linear_rgb(4.0, 0.4, 0.2);
+pub(super) const WORK: Color = Color::linear_rgb(3.0, 2.0, 0.3);
 /// Height that a click on a building may hit.
 const ROOF: f32 = 11.0;
 
@@ -247,10 +248,10 @@ pub fn pick(
             .filter(|u| seen(u).is_some_and(|p| p.cmpge(lo).all() && p.cmple(hi).all()))
             .collect();
         // Whoever draws a box around soldiers does not want the workers that pass between them.
-        let fighters = boxed.iter().any(|u| u.unit.kind.fights());
+        let fighters = boxed.iter().any(|u| u.unit.kind.is_soldier());
         boxed
             .iter()
-            .filter(|u| u.unit.kind.fights() == fighters)
+            .filter(|u| u.unit.kind.is_soldier() == fighters)
             .map(|u| u.id)
             .collect()
     };
@@ -361,7 +362,10 @@ pub fn command(
         return;
     }
     if selection.units.is_empty() {
-        pointer.armed = None;
+        // An ICBM can be sent without choosing anybody.
+        if right || pointer.armed != Some(Order::Launch) {
+            pointer.armed = None;
+        }
         pointer.line = None;
         return;
     }
@@ -382,6 +386,10 @@ pub fn command(
         if pressed(order) {
             pointer.armed = Some(order);
         }
+    }
+    // What `arms` does with a click or a drag ends with the right button, too.
+    if pointer.armed.is_some_and(Order::is_drawn) && !right {
+        return;
     }
     // The right button says where to go when it is let go: until then a line can be drawn.
     if right && pointer.armed.take().is_none() {
@@ -504,7 +512,7 @@ pub fn command(
                 .any(|p| p.owner == PLAYER && p.at.distance(goal) < p.radius));
     let (workers, others): (Vec<&UnitView>, Vec<&UnitView>) = others
         .into_iter()
-        .partition(|u| site && !u.unit.kind.fights());
+        .partition(|u| site && !u.unit.kind.is_soldier());
     let ids = |list: Vec<&UnitView>| list.iter().map(|u| u.id).collect::<Vec<_>>();
     let color = match (workers.is_empty(), mode) {
         (false, _) => WORK,
@@ -582,7 +590,7 @@ pub fn seek(
     let control = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
     let state = &battle.snapshot;
     let own = || state.units.iter().filter(|u| u.unit.owner == PLAYER);
-    let army = || own().filter(|u| u.unit.kind.fights());
+    let army = || own().filter(|u| u.unit.kind.is_soldier());
     let idle = |u: &&UnitView| !u.moving && !u.aims;
     if keys.just_pressed(KeyCode::F2) {
         selection.units = army().map(|u| u.id).collect();
@@ -605,7 +613,7 @@ pub fn seek(
         found
     };
     let unit = if keys.just_pressed(KeyCode::Period) {
-        let workers = own().filter(|u| !u.unit.kind.fights()).filter(idle);
+        let workers = own().filter(|u| !u.unit.kind.is_soldier()).filter(idle);
         after(&mut workers.map(|u| (u.id, u.at)))
     } else if keys.just_pressed(KeyCode::Comma) {
         after(&mut army().filter(idle).map(|u| (u.id, u.at)))
@@ -758,7 +766,7 @@ pub fn show_places(
         && state
             .units
             .iter()
-            .any(|u| !u.unit.kind.fights() && selection.units.contains(&u.id));
+            .any(|u| !u.unit.kind.is_soldier() && selection.units.contains(&u.id));
     if working || pointer.grid == Some(Grid::Buildings) || pointer.staking {
         for pit in state.pits.iter().filter(|p| p.owner == PLAYER) {
             ring(&mut gizmos, pit.at, pit.radius, WORK);

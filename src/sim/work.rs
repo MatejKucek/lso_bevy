@@ -7,11 +7,12 @@
 
 use super::buildings::{BuildingKind, Site};
 use super::economy::{Crew, Economy};
+use super::nation::{powers::Powers, science};
 use super::pit::{Pit, Pits};
 use super::travel::{Mode, Order, Route};
 use super::units::{Chassis, Good, Goods, TICKS, UnitKind};
 use super::works::{level::Levels, mend};
-use super::{Building, HEALTH_UNIT, Health, Height, OWNERS, Pos, Sea, Unit, air};
+use super::{Building, Health, Height, OWNERS, Pos, Sea, Unit, air};
 use crate::nav::{Nav, NavMap};
 use bevy::math::Vec2;
 use bevy::prelude::*;
@@ -240,8 +241,8 @@ impl Ways<'_> {
     }
 }
 
-/// Adds what is brought and returns how much was taken. A site becomes healthier with each load.
-fn deliver(b: &mut Building, health: &mut Health, good: Good, load: i32) -> i32 {
+/// Adds what is brought and returns how much was taken. A site becomes healthier with each load, up to `full`.
+fn deliver(b: &mut Building, health: &mut Health, full: i32, good: Good, load: i32) -> i32 {
     let def = b.kind.def();
     let (g, limit) = (
         good as usize,
@@ -251,8 +252,8 @@ fn deliver(b: &mut Building, health: &mut Health, good: Good, load: i32) -> i32 
     b.stock[g] += taken;
     if !b.done {
         let all: i32 = def.cost.goods.iter().sum();
-        let full = def.health as f32 * HEALTH_UNIT;
-        health.0 = (health.0 + (full * taken as f32 / all as f32).ceil() as i32).min(full as i32);
+        let more = (full as f32 * taken as f32 / all as f32).ceil() as i32;
+        health.0 = (health.0 + more).min(full);
         if b.stock == def.cost.goods {
             b.done = true;
             b.stock = [0; 3];
@@ -281,6 +282,7 @@ pub fn carry(
     mut pits: ResMut<Pits>,
     mut levels: ResMut<Levels>,
     mut economy: ResMut<Economy>,
+    powers: Res<Powers>,
     mut buildings: Query<(Entity, &mut Building, &mut Health), Without<Unit>>,
     mut units: Query<(
         Entity,
@@ -414,7 +416,8 @@ pub fn carry(
         }
         if w.task == Task::Mend {
             let side = &mut economy.side[unit[row].owner as usize];
-            if !b.care.mend || !mend::strike(&mut b, &mut health, side) {
+            let full = powers.walls(b.kind, b.owner);
+            if !b.care.mend || !mend::strike(&mut b, &mut health, full, side) {
                 w.task = Task::Idle;
             }
             continue;
@@ -443,7 +446,8 @@ pub fn carry(
                 }
             }
             Task::Bring => {
-                w.load -= deliver(&mut b, &mut health, w.good, w.load);
+                let full = powers.walls(b.kind, b.owner);
+                w.load -= deliver(&mut b, &mut health, full, w.good, w.load);
                 w.task = Task::Idle;
             }
             _ => {
@@ -479,13 +483,19 @@ struct Place {
 
 impl Place {
     /// What can be taken from here to `to`. A shipyard gives what it does not need itself, and for something
-    /// that is built in the water all it has, because trucks bring nothing there.
+    /// that is built in the water all it has, because trucks bring nothing there. Labs only get chips of which
+    /// there are enough.
     fn has_to_give(&self, good: Good, to: &Place) -> i32 {
         let (kind, free) = (self.b.kind, self.free[good as usize]);
         if !self.b.done {
             0
         } else if kind.stores() || kind.gives() == Some(good) {
-            free
+            let kept = if to.b.done {
+                science::kept(to.b.kind, good)
+            } else {
+                0
+            };
+            free - kept
         } else if kind == BuildingKind::Shipyard {
             let at_sea = to.b.kind.def().site == Site::Water;
             free - if at_sea { 0 } else { kind.wants(good) }
@@ -536,6 +546,7 @@ pub fn plan(
     sea: Res<Sea>,
     pits: Res<Pits>,
     levels: Res<Levels>,
+    powers: Res<Powers>,
     mut economy: ResMut<Economy>,
     buildings: Query<(Entity, &Building)>,
     mut units: Query<(Entity, &Pos, &Unit, &mut Order, &mut Route, &mut Work)>,
@@ -698,10 +709,11 @@ pub fn plan(
         for mut errand in errands(&places, flown) {
             while errand.amount > 0 && !idle.is_empty() {
                 let who = |row: usize| (at[row].0, unit[row]);
+                let holds = |unit: Unit| science::hold(&powers, unit);
                 // Aircraft are the fastest, and only made for this.
                 let job = [AIR, 0, 1]
                     .into_iter()
-                    .find_map(|way| give(&places, &idle, &errand, who, ways, way));
+                    .find_map(|way| give(&places, &idle, &errand, (who, holds), ways, way));
                 let Some(job) = job else {
                     break;
                 };
@@ -876,7 +888,7 @@ fn give(
     places: &[Place],
     idle: &[usize],
     errand: &Errand,
-    who: impl Fn(usize) -> (Vec2, Unit),
+    (who, holds): (impl Fn(usize) -> (Vec2, Unit), impl Fn(Unit) -> i32),
     ways: Ways,
     way: usize,
 ) -> Option<(usize, usize, i32)> {
@@ -903,7 +915,7 @@ fn give(
         let (at, unit) = who(row);
         let def = unit.kind.def();
         let seconds = (at.distance(start) + trip) / def.speed + 2.0 * f32::from(HANDLE) / TICKS;
-        seconds / def.carries.min(amount) as f32
+        seconds / holds(unit).min(amount) as f32
     };
     let (i, row) = idle
         .iter()
@@ -913,7 +925,7 @@ fn give(
             fits(**row) && ways.region(unit.kind, at) == to.region[way]
         })
         .min_by(|a, b| per_unit(*a.1).total_cmp(&per_unit(*b.1)))?;
-    let hold = who(*row).1.kind.def().carries;
+    let hold = holds(who(*row).1);
     // Until a ship is there, the rig has brought forth more.
     let amount = if way == 1 && errand.rank == 2 {
         to.room(errand.good)

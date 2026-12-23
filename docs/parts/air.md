@@ -2,7 +2,8 @@
 
 C#: `Air*.cs`, `AircraftSystem`, `RunwayField`, `Parachute.cs`, `CarrierDeck.cs`. Here: `sim/air.rs` (flying and
 attacking), `sim/airfield.rs` (runways, taxiways, places to live, decks), `sim/para.rs` (men who jump),
-`sim/frame.rs` (turned rectangles), `game/flight.rs` (keys and texts), `render/airfield.rs` (taxiways).
+`sim/frame.rs` (turned rectangles), `game/flight.rs` (keys and texts), `render/airfield.rs` (runways and taxiways).
+Who rides in what is `sim/transport.rs`, who carries goods is `sim/work.rs`.
 
 ## Controls
 
@@ -13,11 +14,12 @@ attacking), `sim/airfield.rs` (runways, taxiways, places to live, decks), `sim/p
 | H | fly home, land and stay |
 | right click on an own parking place, hangar, runway or carrier | live there from now on |
 | L | altitude: 30, 140, 265, 500 m |
-| B, then a click | the men in the chosen planes jump there |
+| O, or right click on it | men get in: a helicopter in the air or over water comes to them, a plane meets them where it lives |
+| B, then a click | the men in the chosen planes jump there; a helicopter lands there, or on the nearest land, and lets them out |
 | drag while placing a building, or Ctrl and the wheel | turns it, freely or by 15° |
 
 `lso_bevy air [aircraft]` lets two airfields fight each other. `lso_bevy bench air <aircraft>`,
-`lso_bevy shot air|raid <file>`.
+`lso_bevy shot air|raid|drop <file>`.
 
 ## What works
 
@@ -27,12 +29,16 @@ attacking), `sim/airfield.rs` (runways, taxiways, places to live, decks), `sim/p
   themselves; the preview shows them. Bombers need a hangar. The ground is levelled, up to 12 m of earth.
 - A factory only makes a plane if a place for it is free. The plane rolls there, or takes off at once if the
   rally point is somewhere else.
-- One direction for everybody on a runway, starts and landings take turns, nobody rolls into anybody.
+- One direction for everybody on a runway, starts and landings take turns. On a taxiway whoever has farther to go
+  waits behind the others, so there is always one who moves.
 - Attacks: guns and rockets in a low pass and again from the other side, glide bombs from as far as the altitude
   allows (3.5 m per metre), missiles from their range and away, bombs from above the target.
 - Ammunition per weapon. Who has none left flies home, gets new (seconds per weapon as in the original) and goes
   on with his order. Helicopters also get it beside a parking place, a hangar or a factory.
+- Kinds of ammunition and ICBMs of bombers: see `arms.md`.
 - Loiter drones are gone when they have fired.
+- Cargo helicopters and cargo drones carry goods like trucks do, but to and from every place: to islands, and to rigs,
+  where they take the load with a winch. G sends them back to work after an order.
 - Carriers: eight places on the deck, which moves. The deck goes down with everybody on it.
 - Paratroopers jump in a line over the place and walk to it. On the way down only anti-air weapons hit them.
 
@@ -41,7 +47,6 @@ attacking), `sim/airfield.rs` (runways, taxiways, places to live, decks), `sim/p
 - No taxiway tool, no crossings to give way at, no taxiing from one runway to another: planes fly there.
 - One circuit per runway instead of several approaches; no emergency landings, no fuel (as asked).
 - Helicopters attack from a hover instead of in passes.
-- No choice of ammunition, no doors that open, no spinning rotors.
-- Bombers with intercontinental missiles only carry them; there is no order to launch.
-- Getting men into a plane belongs to the transports: `Cabins::board` takes a man, `aboard` counts them.
+- No doors that open, no spinning rotors.
+- Cargo planes carry men, but no goods.
 - The machine does not build airfields yet.

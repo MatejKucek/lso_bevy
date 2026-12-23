@@ -3,6 +3,7 @@
 use super::base::{self, Rules};
 use super::buildings::BuildingKind;
 use super::economy::Economy;
+use super::maps::Style;
 use super::orders::{Command, Ordered};
 use super::outcome::{Outcome, Seat, Setup};
 use super::pit::{Pit, Pits};
@@ -10,7 +11,7 @@ use super::travel::{Mode, Order, Route};
 use super::units::{Chassis, UnitKind};
 use super::vision::Vision;
 use super::{
-    Land, OWNERS, Sea, Settings, Sim, airfield, course, orders, terrain::Terrain, transport,
+    Land, OWNERS, Sea, Settings, Sim, airfield, city, course, orders, terrain::Terrain, transport,
 };
 use crate::nav::{CHUNK, Nav, NavMap};
 use bevy::math::{IVec2, Vec2, vec2};
@@ -23,6 +24,8 @@ pub enum Scenario {
     Skirmish,
     /// The same as the player has set it up.
     Match(Setup),
+    /// The same with so many more units for each of the first two players, who cross the whole map.
+    March(Setup, usize),
     /// Two armies of this many units that march into each other.
     Clash(usize),
     /// The same with a working base behind each army.
@@ -33,6 +36,8 @@ pub enum Scenario {
     /// place of his own.
     Spiral(usize),
     Goals(usize),
+    /// All special weapons on a small field.
+    Arms,
     /// The skirmish, with everything that `works` has to offer already there.
     Works,
     /// The sea between the two bases; each has a harbour, an oil rig and a small fleet.
@@ -69,7 +74,9 @@ impl Scenario {
     pub fn start(self, settings: Settings) -> Sim {
         match self {
             Scenario::Skirmish => skirmish(settings),
+            Scenario::Arms => super::range::start(settings),
             Scenario::Match(setup) => match_of(setup, settings),
+            Scenario::March(setup, count) => march(setup, count, settings),
             Scenario::Clash(count) => clash(count, settings),
             Scenario::Works => super::works::stage::start(settings),
             Scenario::War(count) => {
@@ -98,7 +105,7 @@ impl Scenario {
     }
 }
 
-fn playable(field: f32, settings: Settings) -> Sim {
+pub fn playable(field: f32, settings: Settings) -> Sim {
     let land = Land::new(
         Arc::new(Terrain::generate(LAND, &BASES, field, 7)),
         Vec::new(),
@@ -115,24 +122,21 @@ pub fn build(world: &mut World, list: &[(BuildingKind, u8, Vec2)]) {
 /// The same with the angle of each.
 pub fn build_turned(world: &mut World, list: &[(BuildingKind, u8, Vec2, f32)]) {
     world.resource_scope(|world, mut land: Mut<Land>| {
+        let (mut lo, mut hi) = (Vec2::MAX, Vec2::MIN);
         for (kind, owner, at, angle) in list {
             let frame = base::site(*kind, *at, *angle);
+            let (min, max) = frame.bounds();
+            (lo, hi) = (lo.min(min), hi.max(max));
             if let Some((min, max)) = airfield::level(&mut land, *kind, frame) {
+                (lo, hi) = (lo.min(min), hi.max(max));
                 let mut vision = world.resource_mut::<Vision>();
                 vision.survey(&land, min, max);
             }
             base::put_up_turned(&mut world.commands(), &mut land, *kind, *owner, frame, true);
         }
         world.flush();
-        let mut nav = world.resource_mut::<Nav>();
-        let size = nav.map.size();
-        let map = land.map((size / CHUNK as f32).as_ivec2());
-        nav.replace_map(map, Vec2::ZERO, size);
-        let mut sea = world.resource_mut::<Sea>();
-        if !sea.0.map.is_closed() {
-            let map = land.sea_map((size / CHUNK as f32).as_ivec2());
-            sea.0.replace_map(map, Vec2::ZERO, size);
-        }
+        land.changed(&mut world.resource_mut::<Nav>(), lo, hi);
+        land.sea_changed(&mut world.resource_mut::<Sea>(), lo, hi);
     });
 }
 
@@ -222,16 +226,31 @@ pub const SEATS: [Vec2; OWNERS] = [
 
 fn match_of(setup: Setup, settings: Settings) -> Sim {
     let owners: Vec<usize> = setup.owners().collect();
-    let bases: Vec<Vec2> = owners.iter().map(|o| SEATS[*o]).collect();
-    let terrain = Terrain::generate(LAND, &bases, 0.0, setup.seed);
-    let mut sim = Sim::new(Land::new(Arc::new(terrain), Vec::new()), LAND, settings);
+    let homes = setup.map.seats(setup.seed);
+    let bases: Vec<Vec2> = owners.iter().map(|o| homes[*o]).collect();
+    let chunks = setup.map.chunks();
+    let terrain = setup.map.terrain(setup.seed, &bases);
+    let towns = city::towns(&setup.map);
+    let houses = city::plan(&terrain, &towns, &bases, setup.seed);
+    let mut land = Land::new(Arc::new(terrain), Vec::new());
+    let city = city::City::new(houses, &mut land);
+    let mut sim = Sim::new(land, chunks, settings);
+    // A resource more moves the numbers of all units, and with them the ticks in which each of them looks around:
+    // maps without houses stay exactly as they were.
+    if !city.houses.is_empty() {
+        sim.world.insert_resource(city);
+    }
     sim.install(|world| {
         world.insert_resource(setup.relations());
         world.resource_mut::<Outcome>().counts = true;
-        let middle = LAND.as_vec2() * CHUNK as f32 * 0.5;
+        let middle = chunks.as_vec2() * CHUNK as f32 * 0.5;
         for owner in owners {
-            let home = SEATS[owner];
-            let front = (middle - home).normalize();
+            let home = homes[owner];
+            let front = match setup.map.map().style {
+                // Straight to the sea.
+                Style::Strait => Vec2::X * (middle.x - home.x).signum(),
+                _ => (middle - home).normalize(),
+            };
             let mut rules = world.resource_mut::<Rules>();
             rules.pace = setup.pace;
             rules.rally[owner] = Some(home + front * 180.0);
@@ -242,12 +261,34 @@ fn match_of(setup: Setup, settings: Settings) -> Sim {
             settle(world, owner as u8, home, front.dot(vec2(1.0, -1.0)) < 0.0);
             world.resource_mut::<Economy>().side[owner].money = f64::from(setup.money);
             army(world, owner as u8, home + front * 230.0, front, 80, None);
+            if setup.map.map().by_sea {
+                harbour(world, owner as u8, home, front);
+            }
             let mut buildings = world.query::<&mut super::Building>();
             for mut b in buildings.iter_mut(world) {
                 if b.owner == owner as u8 {
                     b.rally = home + front * 180.0 + (b.at - home) * 0.4;
                 }
             }
+        }
+    });
+    sim
+}
+
+/// Two large armies in front of their bases, each on its way to the other's.
+fn march(setup: Setup, count: usize, settings: Settings) -> Sim {
+    let mut sim = match_of(setup, settings);
+    sim.world.resource_mut::<Vision>().show_all();
+    if count == 0 {
+        return sim;
+    }
+    sim.install(|world| {
+        world.resource_mut::<Outcome>().counts = false;
+        let homes = [setup.home(0), setup.home(1)];
+        for (owner, home) in homes.into_iter().enumerate() {
+            let front = (homes[1 - owner] - home).normalize();
+            let at = home + front * 700.0;
+            army(world, owner as u8, at, front, count, Some(homes[1 - owner]));
         }
     });
     sim
@@ -289,10 +330,9 @@ fn harbour(world: &mut World, owner: u8, home: Vec2, out: Vec2) {
         let map = world.resource::<Nav>().map.clone();
         let sea = world.resource::<Sea>().0.map.clone();
         let row = home + out.perp() * aside;
-        let shore = (0..1500)
-            .map(|i| row + out * i as f32)
-            .find(|p| !sea.blocked(*p))
-            .expect("a coast");
+        let Some(shore) = coast(&sea, row, out) else {
+            continue;
+        };
         // The yard as far out as it stands on land, the storage right at the water, the rig out at sea.
         let from = match kind {
             BuildingKind::Shipyard => shore - out * 60.0,
@@ -302,13 +342,14 @@ fn harbour(world: &mut World, owner: u8, home: Vec2, out: Vec2) {
         let at = (0..300)
             .map(|i| from + out * i as f32 * step)
             .find(|p| base::fits(&map, &sea, &[], kind, *p));
-        build(world, &[(kind, owner, at.expect("room at the coast"))]);
+        if let Some(at) = at {
+            build(world, &[(kind, owner, at)]);
+        }
     }
     let sea = world.resource::<Sea>().0.map.clone();
-    let middle = (0..1500)
-        .map(|i| home + out * i as f32)
-        .find(|p| !sea.blocked(*p))
-        .expect("a coast");
+    let Some(middle) = coast(&sea, home, out) else {
+        return;
+    };
     let fleet = [
         (Chassis::CargoShip, "Cargo", 2),
         (Chassis::Corvette, "ASW", 2),
@@ -328,6 +369,13 @@ fn harbour(world: &mut World, owner: u8, home: Vec2, out: Vec2) {
         }
     }
     world.spawn_batch(list);
+}
+
+/// The first place on the way `out` that is deep enough for a ship.
+fn coast(sea: &NavMap, from: Vec2, out: Vec2) -> Option<Vec2> {
+    let way = (0..3000).map(|i| from + out * i as f32);
+    way.take_while(|p| p.cmpgt(Vec2::ZERO).all() && p.cmplt(sea.size()).all())
+        .find(|p| !sea.blocked(*p))
 }
 
 fn fleets(count: usize, settings: Settings) -> Sim {

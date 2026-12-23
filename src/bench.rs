@@ -7,6 +7,8 @@
 use crate::nav::Nav;
 use crate::sim::base::Rules;
 use crate::sim::economy::Economy;
+use crate::sim::maps;
+use crate::sim::outcome::Setup;
 use crate::sim::pit::Pits;
 use crate::sim::travel::Route;
 use crate::sim::units::TICKS;
@@ -20,6 +22,9 @@ pub fn run(args: &[&str]) {
     if args.contains(&"match") {
         let minutes = args.iter().find_map(|a| a.parse().ok()).unwrap_or(20);
         return play(minutes);
+    }
+    if let Some(at) = args.iter().position(|a| *a == "map") {
+        return map(&args[at + 1..]);
     }
     let counts: Vec<usize> = args.iter().filter_map(|a| a.parse().ok()).collect();
     let all = ["spiral", "goals", "clash", "war", "sea", "air"];
@@ -58,6 +63,56 @@ pub fn run(args: &[&str]) {
             measure(name, count, scenario, warmup, ticks, settings);
         }
     }
+}
+
+/// Two armies that cross a map: how long the land takes to make, a tick, and how much memory there is.
+fn map(args: &[&str]) {
+    let number = |i: usize, or: usize| args.get(i).and_then(|a| a.parse().ok()).unwrap_or(or);
+    let Some(map) = args.first().and_then(|name| maps::find(name)) else {
+        return println!("which map?");
+    };
+    let mut setup = Setup::default();
+    setup.map.map = map;
+    setup.map.size = number(1, 4) as i32;
+    let count = number(2, 20_000);
+    println!(
+        "{} of {} km, {count} units",
+        maps::LIST[map].name,
+        setup.map.size
+    );
+    let start = Instant::now();
+    let land = setup
+        .map
+        .terrain(setup.seed, &[setup.home(0), setup.home(1)]);
+    println!("  land {:.2} s", start.elapsed().as_secs_f32());
+    drop(land);
+    let start = Instant::now();
+    measure(
+        "map",
+        count,
+        Scenario::March(setup, count / 2),
+        400,
+        600,
+        Settings::default(),
+    );
+    println!(
+        "  all {:.1} s, {} MB at most",
+        start.elapsed().as_secs_f32(),
+        memory()
+    );
+}
+
+/// The most memory this process has had, in megabytes.
+fn memory() -> u64 {
+    let id = std::process::id().to_string();
+    let ask = format!("(Get-Process -Id {id}).PeakWorkingSet64");
+    let answer = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-Command", &ask])
+        .output();
+    let bytes = answer
+        .ok()
+        .and_then(|a| String::from_utf8(a.stdout).ok()?.trim().parse::<u64>().ok());
+    bytes.unwrap_or(0) >> 20
 }
 
 /// A match of two machines, one line per side every other minute.

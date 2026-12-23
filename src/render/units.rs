@@ -1,18 +1,20 @@
 //! Shows the state of the battle: units, wrecks, shots. Everything is worked out anew each frame from the two
 //! newest ticks.
 
+use super::effects::{Effects, FIRE, SOOT};
 use super::icons::{self, Heap, Icon, Icons, flag};
 use super::looks::{Look, Looks, is_animated};
 use super::mass::{Builder, Copy, Lists, Mass, MassMaterial, Tint};
 use super::models::Model;
+use super::puffs::{Puff, Puffs};
 use super::upload::Uploads;
 use crate::game::camera::Rig;
 use crate::game::select::Selection;
 use crate::game::{Battle, PLAYER};
 use crate::sim::rounds::RoundView;
-use crate::sim::runner::ORE;
-use crate::sim::units::{Domain, UnitKind};
-use crate::sim::weapons::{Flight, Warhead, Weapon};
+use crate::sim::runner::{ORE, Runner};
+use crate::sim::units::{DT, Domain, UnitKind};
+use crate::sim::weapons::{Flight, Weapon};
 use crate::sim::works::roads;
 use bevy::math::{Vec3Swizzles, vec2, vec3};
 use bevy::prelude::*;
@@ -153,8 +155,9 @@ const CARGO: [Vec3; 4] = [
     Vec3::new(0.30, 0.15, 0.07),
 ];
 
-/// Of a parachute.
+/// Of a parachute, and half its width in metres.
 const CANOPY: Vec3 = Vec3::new(0.86, 0.80, 0.61);
+const CANOPY_SIZE: f32 = 2.8;
 
 /// The model itself, three coarser ones and a box.
 fn coarser(model: Model) -> [Model; LEVELS] {
@@ -230,8 +233,8 @@ pub fn setup(
 #[derive(Resource, Default)]
 pub struct Traces {
     shots: Vec<Trace>,
-    puffs: Vec<Puff>,
     wrecks: Vec<Wreck>,
+    effects: Effects,
 }
 
 struct Trace {
@@ -241,20 +244,10 @@ struct Trace {
     weapon: Weapon,
 }
 
-/// A ball of fire or smoke that grows and fades.
-struct Puff {
-    at: Vec3,
-    age: f32,
-    /// Seconds it lasts, and its radius at the end.
-    lasts: f32,
-    size: f32,
-    fire: bool,
-}
-
-const MOST_PUFFS: usize = 12_000;
-
 struct Wreck {
     at: Vec3,
+    /// Above the ground, from where it falls.
+    height: f32,
     yaw: f32,
     kind: UnitKind,
     owner: u8,
@@ -268,7 +261,7 @@ const WRECK_STAYS: f32 = 25.0;
 const BOLT_SPEED: f32 = 900.0;
 
 /// What the camera sees.
-struct Eye {
+pub struct Eye {
     at: Vec3,
     clip: Mat4,
     /// Pixels one metre covers in one metre distance.
@@ -279,7 +272,7 @@ struct Eye {
 
 impl Eye {
     /// Pixels a ball of this radius covers from its middle to its edge, if it is in the picture or close to it.
-    fn pixels(&self, at: Vec3, radius: f32) -> Option<f32> {
+    pub fn pixels(&self, at: Vec3, radius: f32) -> Option<f32> {
         let p = self.clip * at.extend(1.0);
         // Something just outside may still throw its shadow into the picture.
         let edge = p.w.abs() * 1.06 + radius * 2.0 + 12.0;
@@ -306,11 +299,13 @@ impl Eye {
 
 pub fn draw(
     time: Res<Time>,
+    runner: Res<Runner>,
     shapes: Res<Shapes>,
     mut battle: ResMut<Battle>,
     selection: Res<Selection>,
     camera: Single<(&Camera, &GlobalTransform, &Projection), With<Rig>>,
     mut mass: ResMut<Mass>,
+    mut puffs: ResMut<Puffs>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut signs: ResMut<Icons>,
     mut traces: ResMut<Traces>,
@@ -333,7 +328,8 @@ pub fn draw(
         size,
     };
     let battle = &mut *battle;
-    remember(battle, &mut traces, &shapes);
+    traces.effects.list.clear();
+    remember(battle, &mut traces, &shapes, &eye);
     let now = time.elapsed_secs();
     let terrain = &*battle.terrain;
     let map = battle.snapshot.map.as_deref();
@@ -371,7 +367,10 @@ pub fn draw(
                     let picked = !chosen.is_empty() && chosen.contains(&unit.id);
                     let color = COLORS[unit.unit.owner as usize];
                     // People are thin and get lost before a vehicle of the same size does.
-                    let (wide, from) = if look.person {
+                    let falls = look.person && height > 0.0;
+                    let (wide, from) = if falls {
+                        (2.0 * CANOPY_SIZE, 10.0)
+                    } else if look.person {
                         (2.0, 20.0)
                     } else {
                         (def.radius * 2.0, 16.0)
@@ -403,11 +402,17 @@ pub fn draw(
                     let body = blend(f.last_body, f.body, share);
                     let copy = Copy::new(at, body, size, tint);
                     let model = shapes.levels[look.body];
+                    if falls {
+                        let place = at + Vec3::Y * 5.5 * size;
+                        let canopy = CANOPY_SIZE * size;
+                        let canopy = Copy::new(place, body, canopy, Tint::new(CANOPY, 0.0));
+                        lists[shapes.canopy].push(canopy);
+                    }
                     if level == BOX {
                         lists[model[level]].push(copy);
                     } else if look.person {
                         let phase = (unit.id.index_u32() % 97) as f32 * 0.13;
-                        let (a, b, mix) = if height > 0.0 {
+                        let (a, b, mix) = if falls {
                             IDLE.at(now + phase)
                         } else if unit.moving {
                             WALK.at(now * 1.5 + phase)
@@ -419,11 +424,6 @@ pub fn draw(
                             IDLE.at(now + phase)
                         };
                         lists[model[level]].push(copy.posed(a, b, mix));
-                        if height > 0.0 {
-                            let place = at + Vec3::Y * 5.5 * size;
-                            let canopy = Copy::new(place, body, 2.8 * size, Tint::new(CANOPY, 0.0));
-                            lists[shapes.canopy].push(canopy);
-                        }
                     } else {
                         let normal = if def.domain == Domain::Air {
                             leaning(body, unit.air.tilt(share))
@@ -454,6 +454,13 @@ pub fn draw(
                             half * size,
                             Tint::new(color, 0.0),
                         ));
+                    }
+                    // One golden ball for every rank.
+                    for i in 0..if level < 3 { unit.rank } else { 0 } {
+                        let side = (f32::from(i) - f32::from(unit.rank - 1) * 0.5) * 0.8;
+                        let place = at + vec3(side, look.size + 1.2, 0.0);
+                        let gold = Tint::new(vec3(1.0, 0.6, 0.1), 0.35);
+                        lists[shapes.ball].push(Copy::new(place, 0.0, 0.26, gold));
                     }
                     if picked {
                         let left = f32::from(unit.health) / 255.0;
@@ -487,10 +494,32 @@ pub fn draw(
     let mut extra = mass.lists();
     let seen = |p: Vec2| battle.snapshot.visible_to(friends, p);
     let rounds = battle.snapshot.rounds.iter();
-    for round in rounds.filter(|r| friends >> r.owner & 1 != 0 || seen(r.at.xz())) {
-        show_round(round, share, shapes, &eye, &mut traces, &mut extra);
+    // Explosions and trails go with the clock of the game.
+    let dt = if runner.is_paused() {
+        0.0
+    } else {
+        time.delta_secs() * runner.speed()
+    };
+    // An ICBM is seen by everybody.
+    let shown =
+        |r: &&RoundView| friends >> r.owner & 1 != 0 || r.weapon == Weapon::Icbm || seen(r.at.xz());
+    for round in rounds.filter(shown) {
+        show_round(round, share, dt, shapes, &eye, &mut traces, &mut extra);
     }
-    show_traces(&mut traces, time.delta_secs(), shapes, &eye, &mut extra);
+    let mines = battle.snapshot.arms.mines.iter();
+    for mine in mines.filter(|m| m.known & friends != 0) {
+        let at = vec3(mine.at.x, terrain.height(mine.at), mine.at.y);
+        if let Some(pixels) = eye.pixels(at, 0.55).filter(|p| *p > 0.25) {
+            let size = 0.55 * (1.8 / pixels).clamp(1.0, 4.0);
+            let tint = Tint::new(COLORS[mine.owner as usize] * 0.6, 0.0);
+            extra[shapes.ball].push(Copy::new(at, 0.0, size, tint));
+        }
+    }
+    traces
+        .effects
+        .show(dt, now, &battle.snapshot, terrain, &eye);
+    show_traces(&mut traces, dt, shapes, &eye, &mut extra);
+    puffs.show(&traces.effects.list, eye.at, &mut uploads, &mut visibility);
     parts.push(extra);
     mass.show(
         &parts,
@@ -567,8 +596,10 @@ fn on(normal: Vec3, yaw: f32, local: Vec3) -> Vec3 {
 }
 
 /// Takes over what has happened in the last tick.
-fn remember(battle: &mut Battle, traces: &mut Traces, shapes: &Shapes) {
+fn remember(battle: &mut Battle, traces: &mut Traces, shapes: &Shapes, eye: &Eye) {
     let terrain = &*battle.terrain;
+    let effects = &mut traces.effects;
+    effects.remember(&mut battle.happened, &battle.snapshot, terrain, eye);
     let ground = |p: Vec2| vec3(p.x, terrain.height(p), p.y);
     let friends = battle.snapshot.relations.friends[PLAYER as usize];
     for shot in battle.happened.shots.drain(..) {
@@ -597,31 +628,29 @@ fn remember(battle: &mut Battle, traces: &mut Traces, shapes: &Shapes) {
             weapon: shot.weapon,
         });
     }
-    for burst in battle.happened.bursts.drain(..) {
-        if !battle.snapshot.visible_to(friends, burst.at.xz()) {
-            continue;
-        }
-        let def = burst.weapon.def();
-        let size = match def.warhead {
-            Warhead::Nuclear => 260.0,
-            _ => (def.damage.sqrt() * 0.75).clamp(2.0, 14.0),
-        };
-        traces.puff(burst.at, 0.55, size, true);
-        traces.puff(burst.at + Vec3::Y * size * 0.5, 2.6, size * 1.3, false);
-    }
-    battle.happened.collapses.clear();
     let overflow = (traces.wrecks.len() + battle.happened.deaths.len()).saturating_sub(MOST_WRECKS);
     traces.wrecks.drain(..overflow.min(traces.wrecks.len()));
     for death in battle.happened.deaths.drain(..) {
         if !battle.snapshot.visible_to(friends, death.at) {
             continue;
         }
-        let at = ground(death.at);
-        if death.height > 2.0 {
-            traces.puff(at + Vec3::Y * death.height, 0.6, 9.0, true);
+        let afloat = death.kind.sails();
+        let at = if afloat {
+            death.at.extend(terrain.top(death.at)).xzy()
+        } else {
+            ground(death.at)
+        };
+        if !death.kind.is_person() {
+            let size = shapes.looks[death.kind.index()].size * 1.2;
+            let middle = at + Vec3::Y * (death.height + 1.5);
+            let near = eye.pixels(middle, size).is_some_and(|p| p > 6.0);
+            traces
+                .effects
+                .explode(middle, size, near, death.height < 2.0 && !afloat);
         }
         traces.wrecks.push(Wreck {
             at,
+            height: death.height.max(0.0),
             yaw: death.yaw,
             kind: death.kind,
             owner: death.owner,
@@ -630,24 +659,11 @@ fn remember(battle: &mut Battle, traces: &mut Traces, shapes: &Shapes) {
     }
 }
 
-impl Traces {
-    fn puff(&mut self, at: Vec3, lasts: f32, size: f32, fire: bool) {
-        if self.puffs.len() < MOST_PUFFS {
-            self.puffs.push(Puff {
-                at,
-                age: 0.0,
-                lasts,
-                size,
-                fire,
-            });
-        }
-    }
-}
-
 /// A round on its way, with its trail of smoke.
 fn show_round(
     round: &RoundView,
     share: f32,
+    dt: f32,
     shapes: &Shapes,
     eye: &Eye,
     traces: &mut Traces,
@@ -671,15 +687,15 @@ fn show_round(
     let burns = matches!(
         round.weapon.def().flight,
         Flight::Missile | Flight::Ballistic
-    ) || k == 1;
+    ) || matches!(k, 1 | 7);
     if burns && pixels > 0.25 {
-        traces.puff(at - way * half, 0.9, half * 0.45, false);
+        let step = round.last.distance(round.at) * (dt / DT).min(1.0);
+        traces.effects.trail(at, way, round.weapon, half, step);
     }
 }
 
 fn show_traces(traces: &mut Traces, dt: f32, shapes: &Shapes, eye: &Eye, lists: &mut Lists) {
-    const FIRE: Vec3 = Vec3::new(1.0, 0.42, 0.08);
-    const SMOKE: Vec3 = Vec3::new(0.06, 0.055, 0.05);
+    let soft = &mut traces.effects.list;
     traces.shots.retain_mut(|t| {
         let way = t.to - t.from;
         let distance = way.length();
@@ -702,7 +718,7 @@ fn show_traces(traces: &mut Traces, dt: f32, shapes: &Shapes, eye: &Eye, lists: 
         }
         if t.age < 0.07 && eye.pixels(t.from, 0.5).is_some_and(|p| p > 1.0) {
             let size = thick * 6.0 * (1.0 - t.age / 0.09);
-            lists[shapes.ball].push(Copy::new(t.from, 0.0, size, Tint::new(FIRE, 1.0)));
+            soft.push(Puff::new(t.from, size * 1.6, FIRE, 1.0, 22.0, t.from.x));
         }
         let landed = t.age - distance / BOLT_SPEED;
         if landed > 0.0
@@ -711,35 +727,16 @@ fn show_traces(traces: &mut Traces, dt: f32, shapes: &Shapes, eye: &Eye, lists: 
             && eye.pixels(t.to, 1.0).is_some_and(|p| p > 0.6)
         {
             let grown = thick * (10.0 + landed * 40.0);
-            let (color, glow) = if landed < 0.06 {
-                (FIRE, 0.4)
+            let left = 1.0 - landed / 0.35;
+            let (color, light) = if landed < 0.06 {
+                (FIRE, 14.0)
             } else {
-                (SMOKE * 1.6, 0.0)
+                (SOOT * 3.0, 0.0)
             };
-            lists[shapes.ball].push(Copy::new(
-                t.to,
-                0.0,
-                grown * (1.0 - landed / 0.4),
-                Tint::new(color, glow),
-            ));
+            soft.push(Puff::new(t.to, grown, color, left * 0.8, light, t.to.x));
         }
         t.age += dt;
         landed < 0.35
-    });
-    traces.puffs.retain_mut(|p| {
-        p.age += dt;
-        let part = p.age / p.lasts;
-        if part < 1.0 && eye.pixels(p.at, p.size).is_some_and(|p| p > 0.8) {
-            let size = p.size * (0.25 + 0.75 * part.sqrt()) * (1.0 - part * part).sqrt();
-            let (color, glow) = if p.fire {
-                (FIRE, 0.5 - part * 0.35)
-            } else {
-                (SMOKE * 1.4, 0.0)
-            };
-            let at = p.at + Vec3::Y * if p.fire { 0.0 } else { p.age * 2.5 };
-            lists[shapes.ball].push(Copy::new(at, 0.0, size, Tint::new(color, glow)));
-        }
-        part < 1.0
     });
     traces.wrecks.retain_mut(|w| {
         w.age += dt;
@@ -750,8 +747,14 @@ fn show_traces(traces: &mut Traces, dt: f32, shapes: &Shapes, eye: &Eye, lists: 
                 .iter()
                 .position(|p| pixels > *p)
                 .unwrap_or(LEVELS - 1);
-            let sunk = ((w.age - WRECK_STAYS + 5.0) / 5.0).max(0.0) * look.size;
-            let at = w.at - Vec3::Y * sunk;
+            // Ships go down where they are, and what was in the air falls.
+            let sunk = if w.kind.sails() {
+                (w.age / 9.0).powi(2) * look.size
+            } else {
+                ((w.age - WRECK_STAYS + 5.0) / 5.0).max(0.0) * look.size
+            };
+            let falls = (w.height - 4.9 * w.age * w.age).max(0.0);
+            let at = w.at + Vec3::Y * (falls - sunk);
             if w.kind.is_person() {
                 if level == BOX {
                     return w.age < WRECK_STAYS;
@@ -762,34 +765,29 @@ fn show_traces(traces: &mut Traces, dt: f32, shapes: &Shapes, eye: &Eye, lists: 
             } else {
                 let tint = Tint::new(Vec3::splat(0.01), 0.0);
                 lists[model[level]].push(Copy::new(at, w.yaw, 1.0, tint));
-                let blast = w.age / 0.5;
-                if blast < 1.0 {
-                    let size = look.size * (0.5 + blast.sqrt() * 1.3) * (1.0 - blast * blast);
-                    let ball = Copy::new(
-                        at + Vec3::Y * 1.5,
-                        0.0,
-                        size,
-                        Tint::new(FIRE, 0.35 - blast * 0.25),
-                    );
-                    lists[shapes.ball].push(ball);
-                }
                 // Over every third a column of smoke, thinner with time.
                 let puffs = if w.at.x.to_bits() % 3 == 0 && pixels > 2.0 {
-                    8
+                    12
                 } else {
                     0
                 };
+                // Under it the fire that it comes from.
+                if puffs > 0 && w.age < WRECK_STAYS * 0.6 && at.y >= w.at.y - look.size * 0.3 {
+                    let flicker = 0.8 + 0.2 * (w.age * 11.0 + w.yaw).sin();
+                    let size = look.size * 0.42 * flicker;
+                    let place = at + Vec3::Y * look.size * 0.45;
+                    soft.push(Puff::new(place, size, FIRE, 0.7, 7.0, w.age * 1.7));
+                }
                 for i in 0..puffs {
                     let t = (w.age * 0.22 + i as f32 / puffs as f32).fract();
-                    let fade = (1.0 - w.age / WRECK_STAYS).max(0.0);
+                    let lasts = if w.kind.sails() { 14.0 } else { WRECK_STAYS };
+                    let fade = (1.0 - w.age / lasts).max(0.0);
                     let drift = vec3(t * 5.0, 1.5 + t * 16.0, (i as f32 * 2.4).sin() * t * 1.5);
-                    let size = look.size * (0.22 + t * 0.55) * (1.0 - t).sqrt() * fade;
-                    lists[shapes.ball].push(Copy::new(
-                        at + drift,
-                        0.0,
-                        size,
-                        Tint::new(SMOKE, 0.0),
-                    ));
+                    let size = look.size * (0.30 + t * 0.85);
+                    let cover = (1.0 - t) * (t * 8.0).min(1.0) * fade * 0.75;
+                    let turn = i as f32 * 1.9 + w.yaw + t;
+                    let from = at.with_y(at.y.max(w.at.y - look.size));
+                    soft.push(Puff::new(from + drift, size, SOOT, cover, 0.0, turn));
                 }
             }
         }

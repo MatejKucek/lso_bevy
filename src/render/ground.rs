@@ -1,5 +1,6 @@
 //! The land, the water, the buildings and the light on them.
 
+use super::land::{Pieces, water};
 use super::models::{FOLDER, Model};
 use super::units::COLORS;
 use super::veil::{Veil, VeilExtension, VeiledMaterial};
@@ -9,8 +10,6 @@ use crate::sim::Building;
 use crate::sim::base::water_beside;
 use crate::sim::buildings::{BuildingKind, Site};
 use crate::sim::runner::Snapshot;
-use crate::sim::terrain::{STEP, Terrain};
-use crate::sim::works::roads::Road;
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{
     CompressedImageFormats, ImageAddressMode, ImageFilterMode, ImageSampler,
@@ -21,7 +20,7 @@ use bevy::light::light_consts::lux;
 use bevy::light::{
     Atmosphere, CascadeShadowConfigBuilder, NotShadowCaster, NotShadowReceiver, SunDisk,
 };
-use bevy::math::{Vec3Swizzles, ivec2, vec2, vec3};
+use bevy::math::Vec3Swizzles;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::pbr::{ExtendedMaterial, MaterialExtension};
 use bevy::platform::collections::HashMap;
@@ -47,17 +46,8 @@ impl MaterialExtension for GroundExtension {
     }
 }
 
-/// How many times clearer than on earth the air is.
+/// How many times clearer than on earth the air is on a map of 4 km.
 const CLEAR: f32 = 6.0;
-
-/// Steps along the side of one piece of land.
-const PIECE: i32 = 64;
-/// Farther away than this a road does not show in the ground.
-const FAR: f32 = 40.0;
-
-/// Meshes of the land, row by row.
-#[derive(Resource)]
-pub struct Pieces(Vec<Handle<Mesh>>);
 
 pub fn setup(
     mut commands: Commands,
@@ -82,15 +72,7 @@ pub fn setup(
             veil: veil.buffer.clone(),
         },
     });
-    let mut pieces = Vec::new();
-    for y in 0..terrain.steps / PIECE {
-        for x in 0..terrain.steps / PIECE {
-            let mesh = meshes.add(piece(terrain, &[], x * PIECE, y * PIECE));
-            pieces.push(mesh.clone());
-            commands.spawn((Mesh3d(mesh), MeshMaterial3d(ground.clone()), over()));
-        }
-    }
-    commands.insert_resource(Pieces(pieces));
+    commands.insert_resource(Pieces::new(ground));
     commands.spawn((
         Mesh3d(meshes.add(water(terrain))),
         MeshMaterial3d(materials.add(VeiledMaterial {
@@ -112,11 +94,12 @@ pub fn setup(
 
     // A bigger planet has thinner air over the same distance: seen from high above, the land would drown in haze.
     let air = Atmosphere::earth(media.add(ScatteringMedium::earth(256, 256)));
-    let middle = Vec3::NEG_Y * air.inner_radius * CLEAR;
+    let clear = CLEAR * terrain.scale();
+    let middle = Vec3::NEG_Y * air.inner_radius * clear;
     commands.spawn((
         over(),
         air,
-        Transform::from_translation(middle).with_scale(Vec3::splat(CLEAR)),
+        Transform::from_translation(middle).with_scale(Vec3::splat(clear)),
     ));
     // The sun of the C# version stands 24° high; 38° shows more of the ground between the units.
     let sun = Quat::from_rotation_y(0.75) * Quat::from_rotation_x(-38f32.to_radians());
@@ -138,130 +121,6 @@ pub fn setup(
         }
         .build(),
     ));
-}
-
-/// Makes the pieces anew where somebody has dug.
-pub fn dig(mut battle: ResMut<Battle>, pieces: Res<Pieces>, mut meshes: ResMut<Assets<Mesh>>) {
-    if battle.happened.dug.is_empty() {
-        return;
-    }
-    let battle = &mut *battle;
-    let count = battle.terrain.steps / PIECE;
-    let side = (PIECE * STEP) as f32;
-    let mut changed: Vec<IVec2> = Vec::new();
-    for (min, max) in battle.happened.dug.drain(..) {
-        let lo = ((min - STEP as f32) / side).floor().as_ivec2();
-        let hi = ((max + STEP as f32) / side).floor().as_ivec2();
-        for y in lo.y.max(0)..=hi.y.min(count - 1) {
-            for x in lo.x.max(0)..=hi.x.min(count - 1) {
-                if !changed.contains(&IVec2::new(x, y)) {
-                    changed.push(IVec2::new(x, y));
-                }
-            }
-        }
-    }
-    for at in changed {
-        let handle = &pieces.0[(at.y * count + at.x) as usize];
-        let mesh = piece(
-            &battle.terrain,
-            &battle.snapshot.works.roads,
-            at.x * PIECE,
-            at.y * PIECE,
-        );
-        meshes.insert(handle, mesh).ok();
-    }
-}
-
-/// The sea around the land, and strips of water over all places that are low by nature.
-fn water(terrain: &Terrain) -> Mesh {
-    const FAR: f32 = 30_000.0;
-    let size = (terrain.steps * STEP) as f32;
-    let mut quads = vec![
-        (vec2(-FAR, -FAR), vec2(FAR, 0.0)),
-        (vec2(-FAR, size), vec2(FAR, FAR)),
-        (vec2(-FAR, 0.0), vec2(0.0, size)),
-        (vec2(size, 0.0), vec2(FAR, size)),
-    ];
-    for y in 0..terrain.steps {
-        let wet =
-            |x: i32| (0..4).any(|i| terrain.is_wet(x + i % 2, y + i / 2)) && x < terrain.steps;
-        let mut from = None;
-        for x in 0..=terrain.steps {
-            match (from, wet(x)) {
-                (None, true) => from = Some(x),
-                (Some(start), false) => {
-                    let place = |x: i32, y: i32| IVec2::new(x, y).as_vec2() * STEP as f32;
-                    quads.push((place(start, y), place(x, y + 1)));
-                    from = None;
-                }
-                _ => {}
-            }
-        }
-    }
-    let mut positions = Vec::with_capacity(quads.len() * 4);
-    let mut indices = Vec::with_capacity(quads.len() * 6);
-    for (lo, hi) in quads {
-        let a = positions.len() as u32;
-        positions.extend([
-            [lo.x, 0.0, lo.y],
-            [lo.x, 0.0, hi.y],
-            [hi.x, 0.0, lo.y],
-            [hi.x, 0.0, hi.y],
-        ]);
-        indices.extend([a, a + 1, a + 2, a + 2, a + 1, a + 3]);
-    }
-    let normals = vec![[0.0f32, 1.0, 0.0]; positions.len()];
-    Mesh::new(
-        PrimitiveTopology::TriangleList,
-        RenderAssetUsages::default(),
-    )
-    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
-    .with_inserted_indices(Indices::U32(indices))
-}
-
-fn piece(terrain: &Terrain, roads: &[Road], x0: i32, y0: i32) -> Mesh {
-    let side = PIECE + 1;
-    let mut positions = Vec::with_capacity((side * side) as usize);
-    let mut normals = Vec::with_capacity((side * side) as usize);
-    let lo = ivec2(x0, y0).as_vec2() * STEP as f32 - FAR;
-    let hi = ivec2(x0 + PIECE, y0 + PIECE).as_vec2() * STEP as f32 + FAR;
-    let near: Vec<&Road> = roads
-        .iter()
-        .filter(|r| r.a.min(r.b).cmplt(hi).all() && r.a.max(r.b).cmpgt(lo).all())
-        .collect();
-    // The first number tells how deep somebody has dug here, the second how far it is to the next road.
-    let mut dug = Vec::with_capacity((side * side) as usize);
-    for y in y0..=y0 + PIECE {
-        for x in x0..=x0 + PIECE {
-            positions.push([(x * STEP) as f32, terrain.at_step(x, y), (y * STEP) as f32]);
-            let slope = vec3(
-                terrain.at_step(x - 1, y) - terrain.at_step(x + 1, y),
-                2.0 * STEP as f32,
-                terrain.at_step(x, y - 1) - terrain.at_step(x, y + 1),
-            );
-            normals.push(slope.normalize().to_array());
-            let p = ivec2(x, y).as_vec2() * STEP as f32;
-            let road = near.iter().map(|r| r.distance(p)).fold(FAR, f32::min);
-            dug.push([terrain.dug(x, y), road]);
-        }
-    }
-    let mut indices = Vec::with_capacity((PIECE * PIECE * 6) as usize);
-    for y in 0..PIECE {
-        for x in 0..PIECE {
-            let a = (y * side + x) as u32;
-            let (b, c, d) = (a + 1, a + side as u32, a + side as u32 + 1);
-            indices.extend([a, c, b, b, c, d]);
-        }
-    }
-    Mesh::new(
-        PrimitiveTopology::TriangleList,
-        RenderAssetUsages::default(),
-    )
-    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
-    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, dug)
-    .with_inserted_indices(Indices::U32(indices))
 }
 
 /// Pictures of the same size as layers of one texture, with all smaller sizes.

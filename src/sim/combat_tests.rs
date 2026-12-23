@@ -121,20 +121,21 @@ fn a_jammer_hides_its_side_from_radar() {
 #[test]
 fn missiles_chase_what_they_are_made_for() {
     let mut sim = start(Terrain::flat(CHUNKS));
-    put(&mut sim, Chassis::Ifv, "AA", 0, vec2(300.0, 300.0));
+    // More than one, because flares lead some of the missiles astray.
+    let aa = [280.0, 300.0, 320.0].map(|y| put(&mut sim, Chassis::Ifv, "AA", 0, vec2(300.0, y)));
     // The jet never stays where the vehicle itself can see it.
     put(&mut sim, Chassis::Car, "Radar", 0, vec2(280.0, 300.0));
     let tank = put(&mut sim, Chassis::Tank, "Tank gun", 1, vec2(1000.0, 300.0));
     let jet = put(&mut sim, Chassis::Jet, "Multi", 1, vec2(500.0, 500.0));
-    let gun = |sim: &Sim, id| sim.world.get::<Gun>(id).unwrap().target();
+    let gun = |sim: &Sim, id| sim.world.get::<Gun>(id).and_then(|g| g.target());
     let mut flew = false;
     for _ in 0..(20.0 * TICKS) as u32 {
         sim.step();
         flew |= !sim.world.resource::<Rounds>().all.is_empty();
+        assert!(aa.iter().all(|id| gun(&sim, *id) != Some(tank)));
     }
     assert!(flew);
     assert!(health(&sim, jet) < 100.0, "missed: {}", health(&sim, jet));
-    assert_eq!(gun(&sim, tank), None);
     assert_eq!(health(&sim, tank), 250.0);
 }
 

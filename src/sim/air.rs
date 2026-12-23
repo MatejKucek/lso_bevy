@@ -6,14 +6,15 @@
 
 use super::airfield::{ASIDE, Airfields, Deck, Home, IN, OUT, Strip};
 use super::fight::{Gun, half_height};
+use super::nation::powers::Skills;
 use super::orders::block;
 use super::para::{Jumps, SLOWLY};
 use super::rounds::Target;
 use super::sight::{Search, Sight};
 use super::travel::{Mode, Order, Route, turn};
 use super::units::{Chassis, Class, DT, Domain, TICKS, UnitDef, UnitKind};
-use super::weapons::{Armor, Pass, Weapon, layer};
-use super::{Facing, Height, Land, Pos, Relations, Unit, Vel};
+use super::weapons::{Armor, Pass, Weapon, WeaponDef, layer};
+use super::{Facing, Height, Land, Pos, Present, Relations, Unit, Vel, row_of};
 use crate::nav::{Nav, NavMap};
 use bevy::ecs::entity::Entities;
 use bevy::math::{IVec2, Vec2, vec2};
@@ -216,8 +217,7 @@ impl Flight {
 }
 
 /// How far the weapon reaches from an aircraft at this height.
-pub fn reach(weapon: Weapon, height: f32) -> f32 {
-    let def = weapon.def();
+pub fn reach(def: &WeaponDef, height: f32) -> f32 {
     if def.pass == Pass::Glide {
         (height * GLIDES).clamp(220.0_f32.min(def.range), def.range)
     } else {
@@ -235,19 +235,16 @@ fn portion(weapon: Weapon) -> u8 {
     }
 }
 
+/// Rounds of a weapon that an aircraft takes along.
 fn full(def: &UnitDef, weapon: Weapon) -> u8 {
-    if weapon.is_manual() {
-        0
-    } else {
-        weapon.rounds(def.class.stores())
-    }
+    weapon.rounds(def.class.stores())
 }
 
 /// Share of its ammunition that an aircraft has left, if it has any that can run out.
 pub fn share_left(def: &UnitDef, rounds: &[u8; 4]) -> Option<f32> {
     let all = rounds.iter().zip(def.armed());
     let (left, most) = all.fold((0.0, 0.0), |(left, most), (rounds, weapon)| match weapon {
-        w if full(def, w) == 0 => (left, most),
+        w if w.is_manual() => (left, most),
         w => (left + f32::from(*rounds), most + f32::from(full(def, w))),
     });
     (most > 0.0).then(|| left / most)
@@ -277,7 +274,7 @@ fn is_spent(def: &UnitDef, gun: &Gun, mode: Mode) -> bool {
     let mut stations = [false; 2];
     let mut left = [false; 2];
     for (rounds, weapon) in gun.rounds.iter().zip(def.armed()) {
-        if full(def, weapon) == 0 {
+        if weapon.is_manual() {
             continue;
         }
         let below = usize::from(weapon.def().hits & BELOW != 0);
@@ -296,13 +293,9 @@ fn is_spent(def: &UnitDef, gun: &Gun, mode: Mode) -> bool {
 /// The first weapon that has rounds and can hurt such a target.
 fn station(def: &UnitDef, gun: &Gun, layer: u8, armor: Armor, loaded: bool) -> Option<usize> {
     def.armed().enumerate().position(|(i, weapon)| {
-        let w = weapon.def();
-        let rounds = if loaded {
-            gun.rounds[i]
-        } else {
-            full(def, weapon)
-        };
-        rounds > 0 && w.hits & layer != 0 && w.warhead.against(armor) > 0.0
+        let w = weapon.with(gun.ammo[i]);
+        let has_any = !weapon.is_manual() && (!loaded || gun.rounds[i] > 0);
+        has_any && w.hits & layer != 0 && w.warhead.worth()[armor as usize] > 0.0
     })
 }
 
@@ -428,12 +421,21 @@ struct Tower<'a> {
     prey: Option<Prey>,
 }
 
+/// Whether the systems here have anything to do with such a unit: aircraft, ships they live on, and men on
+/// parachutes.
+pub fn concerns(kind: UnitKind, height: f32) -> bool {
+    let def = kind.def();
+    let falls = def.domain == Domain::Land && height > 0.0;
+    def.domain == Domain::Air || def.class == Class::Carrier || falls
+}
+
 pub fn fly(
-    nav: Res<Nav>,
+    (nav, present): (Res<Nav>, Res<Present>),
     land: Res<Land>,
     sight: Res<Sight>,
     entities: &Entities,
     jumps: Res<Jumps>,
+    skills: Skills,
     mut fields: ResMut<Airfields>,
     mut sky: ResMut<Sky>,
     mut units: Query<(
@@ -452,6 +454,10 @@ pub fn fly(
     let sky = &mut *sky;
     sky.rows.clear();
     sky.falling.clear();
+    if !present.sky {
+        fields.decks.clear();
+        return;
+    }
     let columns = units.contiguous_iter_mut().unwrap().next();
     let Some((
         id,
@@ -469,13 +475,10 @@ pub fn fly(
         fields.decks.clear();
         return;
     };
-    let special = |(row, unit): (usize, &Unit)| {
-        let def = unit.kind.def();
-        let falls = def.domain == Domain::Land && height[row].now > 0.0;
-        (def.domain == Domain::Air || def.class == Class::Carrier || falls).then_some(row as u32)
-    };
+    let ours =
+        |(row, unit): (usize, &Unit)| concerns(unit.kind, height[row].now).then_some(row as u32);
     let found = unit.par_iter().with_min_len(8192).enumerate();
-    sky.rows.par_extend(found.filter_map(special));
+    sky.rows.par_extend(found.filter_map(ours));
     let fields = &mut *fields;
     let decks = std::mem::take(&mut fields.decks);
     if sky.rows.is_empty() {
@@ -558,8 +561,8 @@ pub fn fly(
         let r = *row as usize;
         let target = gun[r].prey.or(gun[r].mark);
         tower.prey = target.and_then(|target| match target {
-            Target::Unit(id) => {
-                let t = entities.get_spawned(id).ok()?.table_row.index();
+            Target::Unit(prey) => {
+                let t = row_of(entities, id, prey)?;
                 let p = at[t].0;
                 Some(Prey {
                     at: p,
@@ -592,11 +595,18 @@ pub fn fly(
             gun: &mut gun[r],
             flight: &mut flight[r],
         };
-        sky.plans.push(if craft.def.hovers() {
+        let mut plan = if craft.def.hovers() {
             tower.hover(&mut craft)
         } else {
             tower.plane(&mut craft)
-        });
+        };
+        // On the approach and on the ground everybody is as fast as usual.
+        if let Plan::Wing { speed, .. } | Plan::Rotor { speed, .. } = &mut plan
+            && flight[r].phase == Phase::Fly
+        {
+            *speed *= skills.at(unit[r], at[r].0).speed;
+        }
+        sky.plans.push(plan);
         if deck > 0.0 && flight[r].deck == 0.0 {
             height[r].last = deck;
         }
@@ -1365,7 +1375,14 @@ impl Tower<'_> {
                 !there || self.prey.is_some() || self.has_been_away(c)
             }
         };
-        if leaves {
+        // Somebody has built on the place where it stands: it lands again beside that.
+        let look = (self.tick + c.id.index_u32()).is_multiple_of(LOOK_EVERY);
+        let rests = c.flight.duty == Duty::Rest && c.flight.home.is_none();
+        let buried = look && rests && self.map.blocked(c.at);
+        if buried {
+            (c.order.goal, c.route.arrived, c.flight.duty) = (c.at, true, Duty::Go);
+        }
+        if leaves || buried {
             *c.height = std::mem::take(&mut c.flight.deck);
             (c.flight.phase, c.flight.wait, c.flight.home) = (Phase::Up, 0, None);
             return Plan::Rise;
@@ -1537,7 +1554,8 @@ fn hold(c: &Craft) -> Plan {
 /// Stops where its weapon reaches the target and looks at it.
 fn hover_attack(c: &Craft, prey: &Prey) -> Plan {
     let weapon = c.def.weapons[c.flight.station as usize];
-    let range = reach(weapon, c.flight.altitude.min(*c.height + 1.0));
+    let def = weapon.with(c.gun.ammo[c.flight.station as usize]);
+    let range = reach(def, c.flight.altitude.min(*c.height + 1.0));
     let to = prey.at - c.at;
     let distance = to.length().max(1.0);
     let place = if distance > range * 0.8 {
@@ -1562,7 +1580,7 @@ fn attack(c: &mut Craft, prey: &Prey) -> Plan {
     let distance = to.length().max(1.0);
     let ahead = c.ahead();
     let turning = c.def.speed * SLOW_ATTACK / c.def.turn;
-    let range = reach(weapon, *c.height);
+    let range = reach(weapon.with(c.gun.ammo[slot]), *c.height);
     let strafes = weapon.def().pass == Pass::Strafe && !prey.flies;
     let closest = if strafes || range < 400.0 {
         TOO_CLOSE
@@ -1832,8 +1850,8 @@ pub fn pick(
         }
         if let Some(prey) = gun.prey {
             let (layer, armor) = match prey {
-                Target::Unit(id) => {
-                    let t = entities.get_spawned(id).ok()?.table_row.index();
+                Target::Unit(prey) => {
+                    let t = row_of(entities, id, prey)?;
                     let def = unit[t].kind.def();
                     (def.layer_at(height[t].now), def.armor)
                 }
@@ -1854,12 +1872,14 @@ pub fn pick(
         let friends = relations.friends[owner];
         let ready = || {
             let armed = def.armed().enumerate();
-            armed.filter(|(i, w)| gun.rounds[*i] > 0 && full(def, *w) > 0)
+            armed
+                .filter(|(i, w)| gun.rounds[*i] > 0 && !w.is_manual())
+                .map(|(i, w)| (i, w.with(gun.ammo[i])))
         };
         for (slot, weapon) in ready() {
             let best = sight.best(&Search {
                 from,
-                weapon,
+                def: weapon,
                 range: far,
                 enemies,
                 friends,
@@ -1870,11 +1890,9 @@ pub fn pick(
                 return Some((*row, Some(target), slot as u8, false));
             }
         }
-        let breaks = |w: &Weapon| {
-            let w = w.def();
-            w.hits & layer::GROUND != 0 && w.warhead.against(Armor::Structure) > 0.0
-        };
-        let bomb = ready().find(|(_, w)| breaks(w));
+        let bomb = ready().find(|(_, w)| {
+            w.hits & layer::GROUND != 0 && w.warhead.worth()[Armor::Structure as usize] > 0.0
+        });
         if let Some((slot, _)) = bomb
             && sight.any_built(from, far, enemies)
         {

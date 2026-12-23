@@ -126,7 +126,7 @@ const DEFS: [BuildingDef; BuildingKind::COUNT] = [
     def("Chip factory", (40.0, 16.0), 1600, cost(40, 10, [20, 0, 3]), [200, 0, 200], 15.0),
     def("Fundraising centre", (12.0, 12.0), 1000, cost(15, 4, [5, 0, 0]), NOTHING, 15.5),
     def("Enlistment office", (20.0, 12.0), 800, cost(10, 0, [4, 0, 0]), NOTHING, 8.5),
-    def("Research lab", (12.0, 12.0), 1000, cost(20, 6, [5, 1, 5]), NOTHING, 22.0),
+    def("Research lab", (12.0, 12.0), 1000, cost(20, 6, [5, 1, 5]), [0, 0, 20], 22.0),
     makes(
         &[Category::Vtol, Category::TacticalAir, Category::HeavyAir],
         def("Aerial factory", (20.0, 20.0), 1800, cost(60, 12, [25, 10, 5]), [250; 3], 15.0),
@@ -252,6 +252,7 @@ impl BuildingKind {
         let g = good as usize;
         let usual: Goods = match self {
             BuildingKind::ChipFactory => return [10, 0, 0][g],
+            BuildingKind::ResearchLab => return [0, 0, 10][g],
             BuildingKind::Barracks => [8, 2, 4],
             BuildingKind::VehicleFactory => [30, 18, 8],
             BuildingKind::AerialFactory => [24, 50, 12],

@@ -5,6 +5,7 @@ use super::select::Pointer;
 use super::works::Tool;
 use super::{Battle, PLAYER};
 use crate::sim::buildings::{BuildingKind, Site};
+use crate::sim::nation::{self, perks::Perk};
 use crate::sim::orders::Command;
 use crate::sim::runner::Runner;
 use crate::sim::units::{Category, Cost, UnitKind};
@@ -43,6 +44,26 @@ impl Act {
             Act::Repeat => "Repeat",
             Act::Pit => "Pit",
             Act::Draw(tool) => tool.name(),
+        }
+    }
+
+    /// What it costs this player now.
+    fn cost_now(self, view: &nation::View) -> Option<Cost> {
+        let cost = self.cost()?;
+        let (money, people) = view.powers.price(PLAYER, cost.money, cost.people);
+        Some(Cost {
+            money,
+            people,
+            goods: cost.goods,
+        })
+    }
+
+    /// What has to be researched before.
+    fn lacks(self, view: &nation::View) -> Option<Perk> {
+        match self {
+            Act::Make(kind) => view.nations.lacks_for(PLAYER, kind),
+            Act::Place(kind) => view.nations.lacks_to_build(PLAYER, kind),
+            _ => None,
         }
     }
 }
@@ -186,6 +207,7 @@ pub(super) const TEXT: Color = Color::srgb(0.92, 0.95, 0.96);
 pub(super) const FAINT: Color = Color::srgb(0.66, 0.72, 0.76);
 pub(super) const LACKING: Color = Color::srgb(1.0, 0.45, 0.36);
 const LIVELY: Color = Color::srgb(0.55, 0.95, 0.65);
+const DIM: Color = Color::srgb(0.38, 0.42, 0.45);
 
 pub fn price(cost: &Cost) -> String {
     let mut line = format!("${}", cost.money);
@@ -224,17 +246,15 @@ fn short_price(cost: &Cost) -> String {
 }
 
 /// What to know about a unit before one orders it.
-fn describe(act: Act) -> String {
-    match act {
+fn describe(act: Act, view: &nation::View) -> String {
+    let cost = act.cost_now(view).map(|c| price(&c).replace('\n', "  "));
+    let cost = cost.unwrap_or_default();
+    let words = match act {
         Act::Make(kind) => {
             let def = kind.def();
             let mut line = format!(
                 "{}: {}, {:.0} s, {} health, {:.0} m/s",
-                def.name,
-                price(&def.cost).replace('\n', "  "),
-                def.build,
-                def.health,
-                def.speed
+                def.name, cost, def.build, def.health, def.speed
             );
             for weapon in def.armed() {
                 let w = weapon.def();
@@ -253,12 +273,7 @@ fn describe(act: Act) -> String {
         }
         Act::Place(kind) => {
             let def = kind.def();
-            let mut line = format!(
-                "{}: {}, {} health",
-                def.name,
-                price(&def.cost).replace('\n', "  "),
-                def.health
-            );
+            let mut line = format!("{}: {}, {} health", def.name, cost, def.health);
             match def.site {
                 Site::Land => {}
                 Site::Water => line += ", stands in the water",
@@ -278,6 +293,10 @@ fn describe(act: Act) -> String {
         Act::Draw(_) => {
             "Level ground: workers make the rectangle as high as its first corner".into()
         }
+    };
+    match act.lacks(view) {
+        Some(perk) => format!("{words}. Research {} first (N)", perk.def().name),
+        None => words,
     }
 }
 
@@ -566,7 +585,7 @@ pub fn choose(
         color.set_if_neq(BackgroundColor(shade));
     }
     if let Some(act) = hovered.or(chosen.map(|c| c.0)) {
-        let words = describe(act);
+        let words = describe(act, &battle.snapshot.nation);
         for mut text in &mut parts.p3() {
             if text.0 != words {
                 text.0.clone_from(&words);
@@ -574,7 +593,7 @@ pub fn choose(
         }
     }
     let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
-    match chosen {
+    match chosen.filter(|c| c.0.lacks(&battle.snapshot.nation).is_none()) {
         Some((Act::Make(kind), back)) => {
             for _ in 0..if shift { 5 } else { 1 } {
                 runner.send(if back {
@@ -620,7 +639,7 @@ pub fn write(
     battle: Res<Battle>,
     pointer: Res<Pointer>,
     mut badges: Query<(&Badge, &mut Text)>,
-    mut prices: Query<(&Price, &mut TextColor)>,
+    mut prices: Query<(&Price, &mut Text, &mut TextColor), Without<Badge>>,
 ) {
     if pointer.grid.is_none() || !battle.is_changed() {
         return;
@@ -645,10 +664,26 @@ pub fn write(
             text.0 = words;
         }
     }
-    for (price, mut color) in &mut prices {
-        let short = price.0.cost().is_some_and(|c| {
-            !side.can_pay(c.money, c.people) || (0..3).any(|g| side.stock[g] < c.goods[g])
-        });
-        color.set_if_neq(TextColor(if short { LACKING } else { FAINT }));
+    let view = &battle.snapshot.nation;
+    for (act, mut text, mut color) in &mut prices {
+        let Some(cost) = act.0.cost_now(view) else {
+            continue;
+        };
+        let locked = act.0.lacks(view).is_some();
+        let words = match act.0 {
+            _ if locked => "research first".into(),
+            Act::Make(_) => short_price(&cost),
+            _ => price(&cost),
+        };
+        if text.0 != words {
+            text.0 = words;
+        }
+        let short =
+            !side.can_pay(cost.money, cost.people) || (0..3).any(|g| side.stock[g] < cost.goods[g]);
+        color.set_if_neq(TextColor(match (locked, short) {
+            (true, _) => DIM,
+            (_, true) => LACKING,
+            _ => FAINT,
+        }));
     }
 }

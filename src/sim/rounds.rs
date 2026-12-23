@@ -2,13 +2,16 @@
 //! bombs, torpedoes and depth charges. Ports `ProjectileStore`, `MissileOps` and `ProjectileSystem`.
 //! They are records of a list, not entities.
 
+use super::ammo::Ammo;
+use super::arms::{STEADIER, seconds_left};
+use super::defence::Threats;
 use super::fight::{Fired, half_height};
 use super::sight::Sight;
 use super::units::DT;
-use super::weapons::{Armor, Flight, Launch, Pass, Warhead, Weapon, layer};
-use super::{Burst, Events, HEALTH_UNIT, Height, Land, Pos, Prev, Relations, Unit};
+use super::weapons::{Armor, Flight, Launch, Pass, Warhead, Weapon, WeaponDef, layer};
+use super::{Burst, Events, HEALTH_UNIT, Height, Land, Pos, Prev, Relations, Unit, row_of};
 use bevy::ecs::entity::Entities;
-use bevy::math::{Vec2, Vec3, Vec3Swizzles, vec2, vec3};
+use bevy::math::{Vec2, Vec3, Vec3Swizzles, vec3};
 use bevy::prelude::*;
 use rayon::prelude::*;
 use std::sync::atomic::Ordering::Relaxed;
@@ -36,13 +39,30 @@ pub struct Round {
     /// Where it is going: the target as long as there is one.
     pub goal: Vec3,
     pub target: Option<Target>,
+    /// Later rounds have higher numbers.
+    pub number: u32,
+    /// It is there to shoot down a missile, and which one if it is going to hit.
+    guards: bool,
+    prey: Option<u32>,
     pub weapon: Weapon,
+    pub ammo: Ammo,
+    /// One of the parts a cluster shell has split into.
+    part: bool,
+    /// It has lost its target and does no harm.
+    astray: bool,
+    /// Its target has already tried to shake it off.
+    pub tried: bool,
+    /// What it takes to shoot it down.
+    health: f32,
     pub owner: u8,
     /// Ticks since the launch, and those until it is over.
     pub age: u16,
     pub life: u16,
     pub by: Entity,
     end: End,
+    /// Of whoever has fired it: factor for the damage, and by how much better it turns.
+    power: f32,
+    guided: f32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -51,6 +71,8 @@ enum End {
     /// Went off, or came to nothing.
     Burst,
     Fizzled,
+    /// Has been shot down.
+    Shot,
 }
 
 #[derive(Resource, Default)]
@@ -58,7 +80,8 @@ pub struct Rounds {
     pub all: Vec<Round>,
     /// Weapons that have gone off in this tick.
     pub fired: Vec<Fired>,
-    dice: u32,
+    pub dice: u32,
+    last_number: u32,
 }
 
 /// How close a steered round has to come, besides the radius of the target.
@@ -77,6 +100,14 @@ const SKIM: f32 = 15.0;
 const SINK: f32 = 2.0;
 /// Highest point of a ballistic missile.
 const APEX: f32 = 5000.0;
+/// Damage that brings a missile and an ICBM down.
+const HEALTH: f32 = 10.0;
+const ICBM_HEALTH: f32 = 100.0;
+/// Parts of a cluster shell, how far they spread, and height and speed at which they come down.
+const PARTS: u32 = 8;
+const PARTS_SPREAD: f32 = 70.0;
+const PARTS_HEIGHT: f32 = 30.0;
+const PARTS_SPEED: f32 = 180.0;
 
 /// Height of the arc, as a share of the distance.
 fn arc(weapon: Weapon) -> f32 {
@@ -95,18 +126,39 @@ fn steers(weapon: Weapon) -> bool {
     matches!(weapon.def().flight, Flight::Missile | Flight::Torpedo)
 }
 
+/// The next number from 0 to 1.
+pub fn roll(dice: &mut u32) -> f32 {
+    *dice = dice.wrapping_mul(1664525).wrapping_add(1013904223);
+    (*dice >> 8) as f32 / (1 << 24) as f32
+}
+
 impl Rounds {
     fn roll(&mut self) -> f32 {
-        self.dice = self.dice.wrapping_mul(1664525).wrapping_add(1013904223);
-        (self.dice >> 8) as f32 / (1 << 24) as f32
+        roll(&mut self.dice)
+    }
+
+    fn find(&mut self, number: u32) -> Option<&mut Round> {
+        let i = self.all.binary_search_by_key(&number, |r| r.number).ok()?;
+        Some(&mut self.all[i])
+    }
+
+    fn next_number(&mut self) -> u32 {
+        self.last_number += 1;
+        self.last_number
     }
 
     /// Makes rounds of the weapons that have gone off and do not hit at once.
     pub fn launch(&mut self, land: &Land) {
         let fired = std::mem::take(&mut self.fired);
         for f in &fired {
-            if f.shot.weapon.def().flight != Flight::Instant {
+            let def = f.shot.weapon.def();
+            if def.flight != Flight::Instant {
                 self.start(land, f);
+            } else if let Some(missile) = f.missile.and_then(|n| self.find(n)) {
+                missile.health -= def.damage;
+                if missile.health <= 0.0 {
+                    missile.shoot_down();
+                }
             }
         }
         self.fired = fired;
@@ -114,7 +166,7 @@ impl Rounds {
 
     pub fn start(&mut self, land: &Land, f: &Fired) {
         let shot = &f.shot;
-        let def = shot.weapon.def();
+        let def = shot.weapon.with(f.ammo);
         let from = shot.from;
         let mut goal = shot.to;
         let distance = from.distance(goal).max(1.0);
@@ -140,27 +192,67 @@ impl Rounds {
         if !steers(shot.weapon) {
             // Aims at where the target will be, and misses a little; more in length than in width.
             let lead = f.leads * seconds.min(3.0);
-            let far = distance * def.spread;
+            let far = distance * def.spread * (1.0 - STEADIER * f32::from(f.rank));
             let along = ahead.xz().normalize_or(Vec2::X);
             let miss = along.perp() * (self.roll() * 2.0 - 1.0) * far
                 + along * (self.roll() * 2.0 - 1.0) * far * 0.35;
             let place = goal.xz() + lead + miss;
             goal = vec3(place.x, land.terrain.top(place), place.y);
         }
+        let number = self.next_number();
         self.all.push(Round {
             at: from,
             last: from,
             velocity,
             from,
             goal,
-            target: Some(f.target),
+            target: f.target,
+            number,
+            guards: f.target.is_none() && def.flight == Flight::Missile,
+            prey: f.missile,
             weapon: shot.weapon,
+            ammo: f.ammo,
+            part: false,
+            astray: false,
+            tried: false,
+            health: if def.flight == Flight::Ballistic {
+                ICBM_HEALTH
+            } else {
+                HEALTH
+            },
             owner: shot.owner,
             age: 0,
             life: (seconds / DT).ceil().clamp(2.0, 12000.0) as u16,
             by: f.by,
             end: End::None,
+            power: f.power,
+            guided: f.guided,
         });
+    }
+
+    /// A cluster shell that has arrived becomes many small ones around that place.
+    fn split(&mut self, land: &Land, shell: &Round) {
+        let from = shell.at + Vec3::Y * PARTS_HEIGHT;
+        let phase = (shell.number % 64) as f32 * 0.1;
+        for n in 0..PARTS {
+            let far = 0.45 + 0.55 * ((n * 37 + shell.number) & 7) as f32 / 7.0;
+            let angle = phase + n as f32 * std::f32::consts::TAU / PARTS as f32;
+            let p = shell.at.xz() + Vec2::from_angle(angle) * far * PARTS_SPREAD;
+            let goal = vec3(p.x, land.terrain.top(p), p.y);
+            let number = self.next_number();
+            self.all.push(Round {
+                at: from,
+                last: from,
+                from,
+                goal,
+                number,
+                part: true,
+                age: 0,
+                life: (from.distance(goal) / PARTS_SPEED / DT).ceil() as u16,
+                end: End::None,
+                ..*shell
+            });
+        }
     }
 }
 
@@ -174,6 +266,7 @@ struct Seen<'a> {
     units: &'a [Unit],
     sight: &'a Sight,
     land: &'a Land,
+    threats: &'a Threats,
 }
 
 struct Mark {
@@ -182,20 +275,20 @@ struct Mark {
     radius: f32,
     index: usize,
     armor: Armor,
+    owner: u8,
 }
 
 impl Seen<'_> {
     /// Row of a unit, if it is there and not aboard another one.
     fn row(&self, id: Entity) -> Option<usize> {
-        let row = self.entities.get_spawned(id).ok()?.table_row.index();
-        (self.all.get(row) == Some(&id)).then_some(row)
+        row_of(self.entities, self.all, id)
     }
 
     fn mark(&self, target: Target, from: Vec2) -> Option<Mark> {
         match target {
             Target::Unit(id) => {
                 let row = self.row(id)?;
-                let (p, kind) = (self.places[row].0, self.units[row].kind);
+                let (p, Unit { kind, owner }) = (self.places[row].0, self.units[row]);
                 let y = self.land.terrain.top(p) + self.height[row].now + half_height(kind);
                 let v = (p - self.before[row].0) / DT;
                 let climb = (self.height[row].now - self.height[row].last) / DT;
@@ -205,6 +298,7 @@ impl Seen<'_> {
                     radius: kind.def().radius,
                     index: row,
                     armor: kind.def().armor,
+                    owner,
                 })
             }
             Target::Building(id) => {
@@ -218,6 +312,7 @@ impl Seen<'_> {
                     radius: 0.0,
                     index,
                     armor: Armor::Structure,
+                    owner: b.owner,
                 })
             }
         }
@@ -230,6 +325,7 @@ pub fn fly(
     sight: Res<Sight>,
     land: Res<Land>,
     relations: Res<Relations>,
+    threats: Res<Threats>,
     mut events: ResMut<Events>,
     entities: &Entities,
     units: Query<(Entity, &Pos, &Prev, &Height, &Unit)>,
@@ -249,8 +345,12 @@ pub fn fly(
         units: kinds,
         sight: &sight,
         land: &land,
+        threats: &threats,
     };
     rounds.all.par_iter_mut().with_min_len(64).for_each(|r| {
+        if r.end != End::None {
+            return;
+        }
         r.last = r.at;
         r.age += 1;
         let hit = if steers(r.weapon) {
@@ -259,36 +359,101 @@ pub fn fly(
             r.fall();
             None
         };
-        if r.end != End::Burst {
+        if r.end != End::Burst || r.guards || r.astray || r.splits() {
             return;
         }
-        let def = r.weapon.def();
+        let def = r.def();
         let enemies = relations.enemies(r.owner);
         if let Some(mark) = &hit
             && let Some(target) = r.target
+            // They may have made peace while it was flying.
+            && enemies >> mark.owner & 1 != 0
         {
-            let damage = def.damage * def.warhead.against(mark.armor);
+            let damage = def.damage * r.power * def.warhead.against(mark.armor);
             sight.hit(target, mark.index, (damage * HEALTH_UNIT) as i32, r.by);
         }
         let blast = def.blast();
         if blast > 0.0 {
             // The target of a direct hit has had its share.
             let spared = hit.and(r.target);
-            blow_up(&sight, r.at, blast, r.weapon, enemies, r.by, spared, &seen);
+            blow_up(&sight, r, blast, enemies, spared, &seen);
         }
     });
+    // Few of them do anything but fly on.
+    let mut over: Vec<Round> = Vec::new();
+    for i in 0..rounds.all.len() {
+        if rounds.all[i].end != End::Burst {
+            continue;
+        }
+        let r = rounds.all[i];
+        if let Some(missile) = r.prey.and_then(|n| rounds.find(n))
+            && missile.end == End::None
+        {
+            missile.shoot_down();
+        }
+        // Nothing else that flies survives an atomic explosion.
+        if r.weapon == Weapon::Icbm {
+            let near = |o: &&mut Round| o.end == End::None && o.at.distance(r.at) < r.def().blast();
+            for other in rounds.all.iter_mut().filter(near) {
+                other.end = End::Fizzled;
+            }
+        }
+    }
     for r in &rounds.all {
-        if r.end == End::Burst {
+        let shot = r.end == End::Shot;
+        if shot && r.weapon == Weapon::Icbm {
+            blow_up(
+                &sight,
+                r,
+                r.def().blast(),
+                relations.enemies(r.owner),
+                None,
+                &seen,
+            );
+        }
+        if r.end == End::Burst && r.splits() {
+            over.push(*r);
+        } else if (r.end == End::Burst && !r.guards) || shot {
             events.bursts.push(Burst {
                 at: r.at,
                 weapon: r.weapon,
+                ammo: r.ammo,
+                shot_down: r.astray || (shot && r.weapon != Weapon::Icbm),
             });
         }
     }
     rounds.all.retain(|r| r.end == End::None);
+    for shell in &over {
+        rounds.split(&land, shell);
+    }
 }
 
 impl Round {
+    pub fn def(&self) -> &'static WeaponDef {
+        self.weapon.with(self.ammo)
+    }
+
+    /// Somebody may want to shoot it down.
+    pub fn is_threat(&self) -> bool {
+        let flight = self.weapon.def().flight;
+        !self.guards && !self.astray && matches!(flight, Flight::Missile | Flight::Ballistic)
+    }
+
+    pub fn shoot_down(&mut self) {
+        self.end = End::Shot;
+    }
+
+    /// Makes it fly to this place, where it does no harm.
+    pub fn mislead(&mut self, to: Vec3) {
+        self.target = None;
+        self.goal = to;
+        self.astray = true;
+    }
+
+    fn splits(&self) -> bool {
+        !self.part && self.def().warhead == Warhead::Cluster
+    }
+
     /// Along the arc from its start to its goal.
     fn fall(&mut self) {
         let def = self.weapon.def();
@@ -308,6 +473,7 @@ impl Round {
                 let apex = (3000.0 + 0.3 * distance).min(APEX);
                 self.from.y.lerp(self.goal.y, t) + 4.0 * apex * t * (1.0 - t)
             }
+            _ if self.part => self.from.y.lerp(self.goal.y, t),
             _ => {
                 self.from.y.lerp(self.goal.y, t) + 4.0 * arc(self.weapon) * distance * t * (1.0 - t)
             }
@@ -329,6 +495,11 @@ impl Round {
         } else {
             self.target = None;
         }
+        // An interceptor only looks after its missile.
+        let prey = self.prey.and_then(|n| seen.threats.find(n));
+        if let Some(prey) = prey {
+            self.goal = prey.at;
+        }
         let distance = self.at.distance(self.goal);
         let climbs = def.launch == Launch::Vertical && self.age <= CLIMB_TICKS;
         let falls = def.launch == Launch::Drop && self.age <= FALL_TICKS;
@@ -336,9 +507,16 @@ impl Round {
             self.velocity.y -= FALL * DT;
         } else if !climbs {
             let speed = (self.velocity.length() + def.push.max(def.speed) * DT).min(def.speed);
-            let lead = mark
-                .as_ref()
-                .map_or(Vec3::ZERO, |m| m.velocity * (distance / def.speed).min(3.0));
+            let lead = match (&mark, prey) {
+                (Some(mark), _) => mark.velocity * (distance / def.speed).min(3.0),
+                (_, Some(prey)) => {
+                    // They fly towards each other, mostly.
+                    let way = (prey.at - self.at).normalize_or_zero();
+                    let closing = (def.speed - prey.velocity.dot(way)).max(def.speed * 0.3);
+                    prey.velocity * (distance / closing).min(3.0)
+                }
+                _ => Vec3::ZERO,
+            };
             let mut to = self.goal + lead;
             let away = self.at.xz().distance(to.xz());
             let keeps = match self.weapon {
@@ -365,7 +543,7 @@ impl Round {
             let ahead = self.velocity.normalize_or(Vec3::Y);
             let wish = (to - self.at).normalize_or(ahead);
             // Steers better the slower it is, so that it does not circle its target.
-            let most = def.turn * DT * (1.0 + 1.0 - speed / def.speed);
+            let most = def.turn * (1.0 + self.guided) * DT * (1.0 + 1.0 - speed / def.speed);
             let angle = ahead.angle_between(wish);
             let way = if angle <= most {
                 wish
@@ -377,7 +555,17 @@ impl Round {
         let from = self.at;
         let step = self.velocity * DT;
         self.at += step;
-        if let Some(mark) = mark {
+        if let Some(prey) = prey {
+            // It comes so close within this tick that its splinters reach the missile.
+            let way = step - prey.velocity * DT;
+            let gap = prey.at - from;
+            let share = (gap.dot(way) / way.length_squared().max(1e-6)).clamp(0.0, 1.0);
+            if (gap - way * share).length() < HIT * 2.0 {
+                self.at = from + step * share;
+                self.end = End::Burst;
+                return None;
+            }
+        } else if let Some(mark) = mark {
             // Its closest point to the target within this tick, as that moves on, too.
             let way = step - mark.velocity * DT;
             let gap = mark.at - from;
@@ -409,30 +597,40 @@ impl Round {
     }
 }
 
-/// Harms all `enemies` around `at`, less towards the edge.
-#[expect(clippy::too_many_arguments)]
+/// Harms all `enemies` around the round, less towards the edge.
 fn blow_up(
     sight: &Sight,
-    at: Vec3,
+    round: &Round,
     radius: f32,
-    weapon: Weapon,
     enemies: u8,
-    by: Entity,
     spared: Option<Target>,
     seen: &Seen,
 ) {
-    let def = weapon.def();
-    let p = vec2(at.x, at.z);
+    let (def, at, p) = (round.def(), round.at, round.at.xz());
+    if radius == 0.0 || def.damage == 0.0 {
+        return;
+    }
+    let full = if round.part {
+        (def.damage / PARTS as f32).max(1.0)
+    } else {
+        def.damage
+    };
+    let full = full * round.power;
     let effect = def.warhead.effect();
+    let nuclear = def.warhead == Warhead::Nuclear;
     let share = |distance: f32| {
-        if def.warhead == Warhead::Nuclear {
-            if distance > radius * 0.5 { 0.5 } else { 1.0 }
-        } else {
+        if !nuclear {
             1.0 - (1.0 - EDGE) * distance / radius
+        } else if distance > radius * 0.5 {
+            0.5
+        } else {
+            1.0
         }
     };
     let layers = if def.flight == Flight::DepthCharge {
         layer::SUBMERGED
+    } else if nuclear {
+        layer::AIR | layer::GROUND | layer::SURFACE
     } else if at.y > seen.land.terrain.top(p) + 30.0 {
         layer::AIR
     } else {
@@ -443,22 +641,36 @@ fn blow_up(
         Target::Building(_) => None,
     });
     sight.around(p, radius, enemies, layers, |spot| {
-        if spared_row == Some(spot.row as usize) {
+        let row = spot.row as usize;
+        if spared_row == Some(row) {
             return;
         }
-        let damage = def.damage * effect[spot.armor as usize] * share(spot.at.distance(p));
-        sight.damage[spot.row as usize].fetch_add((damage * HEALTH_UNIT) as i32, Relaxed);
-        sight.blame(spot.row as usize, by);
+        let mut distance = spot.at.distance(p);
+        if nuclear {
+            // It may be far above them, or they above it.
+            let y = seen.land.terrain.top(spot.at) + seen.height[row].now;
+            distance = distance.hypot(y - at.y);
+            if distance > radius {
+                return;
+            }
+        }
+        let damage = full * effect[spot.armor as usize] * share(distance);
+        sight.damage[row].fetch_add((damage * HEALTH_UNIT) as i32, Relaxed);
+        sight.blame(row, round.by);
     });
     if layers & layer::GROUND != 0 && sight.any_built(p, radius, enemies) {
-        for (b, damage) in sight.standing.iter().zip(&sight.building_damage) {
-            let distance = b.near(p).distance(p);
+        for (i, b) in sight.standing.iter().enumerate() {
+            let mut distance = b.near(p).distance(p);
+            if nuclear {
+                distance = distance.hypot(at.y - seen.land.terrain.top(b.frame.at));
+            }
             if enemies >> b.owner & 1 != 0
                 && distance < radius
                 && spared != Some(Target::Building(b.id))
             {
-                let hit = def.damage * effect[Armor::Structure as usize] * share(distance);
-                damage.fetch_add((hit * HEALTH_UNIT) as i32, Relaxed);
+                let hit = full * effect[Armor::Structure as usize] * share(distance);
+                let hit = (hit * HEALTH_UNIT) as i32;
+                sight.hit(Target::Building(b.id), i, hit, round.by);
             }
         }
     }
@@ -471,6 +683,9 @@ pub struct RoundView {
     pub at: Vec3,
     pub weapon: Weapon,
     pub owner: u8,
+    /// Where an ICBM comes down, and in how many seconds.
+    pub goal: Vec2,
+    pub left: f32,
 }
 
 impl From<&Round> for RoundView {
@@ -480,6 +695,8 @@ impl From<&Round> for RoundView {
             at: r.at,
             weapon: r.weapon,
             owner: r.owner,
+            goal: r.goal.xz(),
+            left: seconds_left(r.age, r.life),
         }
     }
 }

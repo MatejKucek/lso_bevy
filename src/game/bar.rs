@@ -1,6 +1,7 @@
 //! Buttons around the picture (`GroupBarController.cs`, `AbilityBar*.cs`): the groups above the map, the kinds
 //! of units in the selection, and the orders they can get.
 
+use super::arms::Abilities;
 use super::keys::{ORDERS, Order};
 use super::menu::Choice;
 use super::minimap::{MARGIN, SIDE};
@@ -50,6 +51,7 @@ pub struct Makeup {
     loaded: bool,
     boats: bool,
     aircraft: bool,
+    arms: Abilities,
     /// A factory of the player's.
     pub factory: bool,
 }
@@ -65,6 +67,7 @@ impl Makeup {
             Order::Dive => self.boats,
             Order::Home | Order::Altitude => self.aircraft,
             Order::Rally => self.factory || !self.any,
+            _ => self.arms.allows(order),
         }
     }
 }
@@ -168,13 +171,14 @@ pub fn setup(mut commands: Commands) {
                     ))
                     .with_children(|cell| {
                         cell.spawn((OrderName(key.order), text(key.name, 14.0, TEXT)));
-                        cell.spawn(text(key.key, 12.0, FAINT));
+                        cell.spawn(text(&key.key.replace("Ctrl ", "^"), 12.0, FAINT));
                     });
             }
         });
     commands
         .spawn(corner(Val::Auto, px(8), px(6), Val::Auto))
         .with_children(|row| {
+            super::nation::openers(row);
             let mut add = |press: Choice, words: &str, tip: &'static str| {
                 row.spawn((button(Press::Menu(press)), card(0.0, 26.0), Tip(tip.into())))
                     .with_child(text(words, 14.0, TEXT));
@@ -290,7 +294,7 @@ pub fn write(
     mut texts: ParamSet<(
         Query<(&GroupCount, &mut Text)>,
         Query<(&KindCount, &mut Text)>,
-        Query<(&OrderName, &mut TextColor)>,
+        Query<(&OrderName, &mut Text, &mut TextColor)>,
         Single<&mut Text, With<Clock>>,
     )>,
 ) {
@@ -322,6 +326,7 @@ pub fn write(
             .for_each(|id| *of.entry(*id).or_default() |= 1 << n);
     }
     let mut makeup = Makeup::default();
+    makeup.arms.icbms = state.arms.icbms[PLAYER as usize];
     if !of.is_empty() || !selection.units.is_empty() {
         for u in state.units.iter().filter(|u| u.unit.owner == PLAYER) {
             if let Some(bits) = of.get_mut(&u.id) {
@@ -340,6 +345,7 @@ pub fn write(
                 makeup.loaded |= u.aboard > 0;
                 makeup.boats |= u.unit.kind.def().domain == Domain::Deep;
                 makeup.aircraft |= u.unit.kind.flies();
+                makeup.arms.add(u);
                 match kinds.iter_mut().find(|k| k.0 == u.unit.kind) {
                     Some(kind) => kind.1 += 1,
                     None => kinds.push((u.unit.kind, 1)),
@@ -395,18 +401,23 @@ pub fn write(
     }
     show(
         &mut boxes.p3(),
-        pointer.grid.is_none() && (makeup.any || makeup.factory),
+        pointer.grid.is_none() && (makeup.any || makeup.factory || makeup.allows(Order::Launch)),
     );
     for (mut button, mut node) in &mut boxes.p4() {
         if let Press::Order(order) = button.press {
-            show(&mut node, !order.is_special() || makeup.allows(order));
+            // Without a selection there is only the button for the ICBMs.
+            let usual = !order.is_special() && (makeup.any || makeup.factory);
+            show(&mut node, usual || makeup.allows(order));
             let (off, on) = (!makeup.allows(order), pointer.armed == Some(order));
             if (button.off, button.on) != (off, on) {
                 (button.off, button.on) = (off, on);
             }
         }
     }
-    for (name, mut color) in &mut texts.p2() {
+    for (name, mut text, mut color) in &mut texts.p2() {
+        if let Some(words) = makeup.arms.label(name.0) {
+            write(&mut text, words);
+        }
         let shade = if makeup.allows(name.0) {
             TEXT
         } else {

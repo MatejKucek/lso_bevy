@@ -6,6 +6,7 @@ use super::super::{Building, OWNERS, Relations};
 use crate::nav::Nav;
 use bevy::math::{IVec2, Vec2, ivec2};
 use bevy::prelude::*;
+use rayon::prelude::*;
 
 pub const CELL: f32 = 48.0;
 pub const NOBODY: u8 = u8::MAX;
@@ -86,7 +87,8 @@ impl Territory {
 
     /// One pass over the whole map.
     pub fn update<'a>(&mut self, buildings: impl Iterator<Item = &'a Building>) {
-        self.fresh.fill([0.0; OWNERS]);
+        let fresh = self.fresh.par_iter_mut().with_min_len(8192);
+        fresh.for_each(|f| *f = [0.0; OWNERS]);
         for b in buildings.filter(|b| b.done) {
             let (radius, weight) = claim(b.kind);
             if weight == 0.0 {
@@ -104,12 +106,9 @@ impl Territory {
                 }
             }
         }
-        for ((owner, strength), fresh) in self
-            .owner
-            .iter_mut()
-            .zip(&mut self.strength)
-            .zip(&self.fresh)
-        {
+        let cells = (&mut self.owner, &mut self.strength, &self.fresh);
+        let cells = cells.into_par_iter().with_min_len(8192);
+        let changes = cells.map(|(owner, strength, fresh)| {
             let (mut best, mut most) = (NOBODY, 0.0);
             for (o, sum) in fresh.iter().enumerate() {
                 if *sum > most {
@@ -129,8 +128,9 @@ impl Territory {
             if *strength < LEAST {
                 (*owner, *strength) = (NOBODY, 0.0);
             }
-            self.changes += u32::from(*owner != before);
-        }
+            u32::from(*owner != before)
+        });
+        self.changes += changes.sum::<u32>();
     }
 }
 

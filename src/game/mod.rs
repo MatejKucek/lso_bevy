@@ -1,6 +1,7 @@
 //! What the player sees of the battle and does in it.
 
 pub mod alerts;
+pub mod arms;
 pub mod bar;
 pub mod camera;
 pub mod flight;
@@ -8,6 +9,7 @@ pub mod hud;
 pub mod keys;
 pub mod menu;
 pub mod minimap;
+pub mod nation;
 pub mod naval;
 pub mod panel;
 pub mod select;
@@ -68,6 +70,8 @@ impl Plugin for GamePlugin {
             bar::setup,
             alerts::setup,
             works::setup,
+            arms::setup,
+            nation::setup,
         );
         // Nothing gets through to the battle while a menu lies over it.
         let free = |over: Res<menu::Over>| *over == menu::Over::Nothing;
@@ -84,6 +88,7 @@ impl Plugin for GamePlugin {
             .init_resource::<alerts::Alerts>()
             .init_resource::<works::Draft>()
             .init_resource::<works::Open>()
+            .init_resource::<nation::Open>()
             .add_systems(Startup, camera::setup)
             .add_systems(OnEnter(Stage::Match), (fresh, panels).chain())
             .add_systems(OnExit(Stage::Match), menu::leave)
@@ -109,6 +114,7 @@ impl Plugin for GamePlugin {
                     (
                         panel::choose,
                         works::press,
+                        nation::press,
                         keys::read,
                         bar::block,
                         camera::steer,
@@ -117,6 +123,7 @@ impl Plugin for GamePlugin {
                         select::pick,
                         naval::command,
                         flight::command,
+                        arms::command,
                         select::command,
                         works::draw,
                         bar::act,
@@ -125,15 +132,18 @@ impl Plugin for GamePlugin {
                     )
                         .chain()
                         .run_if(free),
-                    alerts::notice,
+                    (alerts::notice, nation::tell).chain(),
                     (
                         select::show_box,
                         select::show_pings,
                         select::show_places,
                         flight::show,
+                        arms::show,
+                        arms::warn,
                         panel::write,
                         works::show,
                         works::write,
+                        nation::write,
                         hud::write,
                         minimap::draw,
                         bar::write,

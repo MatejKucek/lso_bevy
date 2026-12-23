@@ -74,6 +74,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let shore = (1.0 - dug) * (1.0 - smoothstep(1.2, 4.0, p.y + (fine - 0.5) * 2.5));
     color = mix(color, sand * 0.95, shore * (1.0 - clamp(stony, 0.0, 1.0)));
     color *= mix(1.0, 0.35, smoothstep(0.3, -2.5, p.y) * (1.0 - dug));
+    // Woods: moss and shade near by, from far away the tops of the trees.
+    let wood = clamp(-in.uv.x, 0.0, 1.0);
+    let away = distance(p, view.world_position);
+    let tops = vec3(0.030, 0.052, 0.022) * (0.55 + 0.9 * noise(p.xz / 13.0)) * (0.8 + 0.4 * wide);
+    let moss = color * vec3(0.55, 0.62, 0.50);
+    color = mix(color, mix(moss, tops, smoothstep(1800.0, 3600.0, away)), smoothstep(0.05, 0.5, wood + (fine - 0.5) * 0.3 * step(0.02, wood)));
     let layer = noise(vec2(p.y * 0.55 + (fine - 0.5) * 2.0, 4.0));
     let earth = mix(vec3(0.27, 0.19, 0.12), vec3(0.24, 0.12, 0.07), smoothstep(0.35, 0.75, layer))
         * (0.55 + 2.2 * mix(sand, rock, 0.5).r) * mix(0.8, 1.15, noise(p.xz / 3.1));

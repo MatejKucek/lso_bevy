@@ -4,7 +4,6 @@
 use super::panel::{CARD, FAINT, HOVERED, LACKING, ON, TEXT, card, text};
 use super::select::{Pointer, Selection};
 use super::{Battle, PLAYER};
-use crate::sim::Building;
 use crate::sim::buildings::BuildingKind;
 use crate::sim::orders::Command;
 use crate::sim::runner::{Runner, Snapshot};
@@ -12,6 +11,7 @@ use crate::sim::units::Good;
 use crate::sim::works::market::{LOAD, MOST_RUNS, PEOPLE, Run};
 use crate::sim::works::trench::{self, Trench};
 use crate::sim::works::{Job, level, roads, territory, walls};
+use crate::sim::{Building, HEALTH_UNIT};
 use bevy::math::vec3;
 use bevy::prelude::*;
 use bevy::ui::UiGlobalTransform;
@@ -119,6 +119,8 @@ fn check(
                         return (Err("the land of an enemy"), frames);
                     }
                     let (money, people) = walls::price(&plan);
+                    let powers = &state.nation.powers;
+                    let (money, people) = powers.price(PLAYER, money, people);
                     let steel: i32 = plan.iter().map(|t| t.kind.def().cost.goods[0]).sum();
                     let steel = match steel {
                         0 => String::new(),
@@ -634,8 +636,8 @@ fn say(
                 Words::Title => plain(format!("Site: {}", def.name)),
                 Words::State => {
                     let share = health.clamp(0.0, 1.0);
-                    let mut line =
-                        format!("{:.0} of {} health", share * def.health as f32, def.health);
+                    let full = state.nation.powers.walls(b.kind, b.owner) as f32 / HEALTH_UNIT;
+                    let mut line = format!("{:.0} of {full:.0} health", share * full);
                     if b.kind.is_post() {
                         line += &format!("   {} of 8 people inside", b.care.guests);
                     }

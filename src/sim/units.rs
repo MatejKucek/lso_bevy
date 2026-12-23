@@ -1008,6 +1008,11 @@ impl UnitKind {
         self.def().range > 0.0
     }
 
+    /// Has a weapon, if only one that is used by order, and so does no work.
+    pub fn is_soldier(self) -> bool {
+        self.def().weapons[0] != Weapon::None
+    }
+
     pub fn flies(self) -> bool {
         self.def().domain == Domain::Air
     }
@@ -1020,7 +1025,7 @@ impl UnitKind {
     /// Carries goods from one building to another when nobody tells it anything else.
     pub fn hauls(self) -> bool {
         let def = self.def();
-        def.carries > 0 && !self.fights() && (def.domain != Domain::Air || def.hovers())
+        def.carries > 0 && !self.is_soldier() && (def.domain != Domain::Air || def.hovers())
     }
 
     /// The kind with this chassis and role.

@@ -4,12 +4,14 @@
 use super::buildings::BuildingKind;
 use super::fight::Gun;
 use super::frame::Frame;
+use super::nation::powers::{Skills, luck};
 use super::rounds::Target;
 use super::units::SUBMERGED;
 use super::vision::Vision;
-use super::weapons::{Armor, Weapon};
+use super::weapons::{Armor, WeaponDef};
 use super::works::garrison::Shelter;
-use super::{Building, Health, Height, Pos, Seen, Unit};
+use super::{Building, Health, Height, OWNERS, Pos, Seen, Unit};
+use crate::nav::Nav;
 use bevy::math::{IVec2, Vec2, ivec2};
 use bevy::prelude::*;
 use rayon::prelude::*;
@@ -79,12 +81,13 @@ pub struct Sight {
     pub building_damage: Vec<AtomicI32>,
     /// Whoever has harmed each unit last, as the bits of the entity.
     pub killer: Vec<AtomicU64>,
+    pub building_killer: Vec<AtomicU64>,
 }
 
 /// What a shooter is after.
 pub struct Search<'a> {
     pub from: Vec2,
-    pub weapon: Weapon,
+    pub def: &'a WeaponDef,
     pub range: f32,
     pub enemies: u8,
     /// Whoever sees for it.
@@ -115,6 +118,7 @@ impl Sight {
             damage: Vec::new(),
             building_damage: Vec::new(),
             killer: Vec::new(),
+            building_killer: Vec::new(),
         }
     }
 
@@ -127,6 +131,7 @@ impl Sight {
             }
             Target::Building(_) => {
                 self.building_damage[index].fetch_add(damage, Relaxed);
+                self.building_killer[index].fetch_max(by.to_bits(), Relaxed);
             }
         }
     }
@@ -166,13 +171,13 @@ impl Sight {
 
     /// The best target: near, and one the weapon can hurt.
     pub fn best(&self, search: &Search) -> Option<Spot> {
-        let def = search.weapon.def();
+        let def = search.def;
         let want = spread(search.enemies, def.hits);
         let (p, range) = (search.from, search.range);
         if !self.any(&self.coarse, p, range, |o| o & want != 0) {
             return None;
         }
-        let effect = def.warhead.effect();
+        let effect = def.warhead.worth();
         let mut best = (f32::MAX, None);
         let mut lines = 0;
         let mut visit = |c: usize, best: &mut (f32, Option<Spot>)| {
@@ -304,7 +309,9 @@ fn spiral(middle: IVec2, size: IVec2, rings: i32, mut visit: impl FnMut(i32, IVe
 pub fn gather(
     mut sight: ResMut<Sight>,
     vision: Res<Vision>,
-    mut units: Query<(&Pos, &Unit, &Height, &Shelter, &mut Seen)>,
+    nav: Res<Nav>,
+    skills: Skills,
+    mut units: Query<(Entity, &Pos, &Unit, &Height, &Shelter, &Gun, &mut Seen)>,
     mut buildings: Query<(Entity, &mut Building), (With<Health>, With<Gun>, Without<Unit>)>,
 ) {
     let sight = &mut *sight;
@@ -334,10 +341,15 @@ pub fn gather(
     sight
         .building_damage
         .resize_with(sight.standing.len(), AtomicI32::default);
+    sight.building_killer.clear();
+    sight
+        .building_killer
+        .resize_with(sight.standing.len(), AtomicU64::default);
     sight.start.fill(0);
     sight.who.fill(0);
     sight.coarse.fill(0);
-    let Some((at, unit, height, shelter, mut seen)) = units.contiguous_iter_mut().unwrap().next()
+    let Some((id, at, unit, height, shelter, gun, mut seen)) =
+        units.contiguous_iter_mut().unwrap().next()
     else {
         sight.spots.clear();
         return;
@@ -347,16 +359,26 @@ pub fn gather(
     sight.killer.resize_with(at.len(), AtomicU64::default);
     let seen = seen.bypass_change_detection();
     let (size, width) = (sight.size, sight.size.x);
-    (at, unit, height, &mut *seen)
+    (id, at, unit, height, gun, &mut *seen)
         .into_par_iter()
         .with_min_len(8192)
-        .map(|(p, unit, height, seen)| {
+        .map(|(id, p, unit, height, gun, seen)| {
             // Eyes do not find what is under water.
             seen.eyes = if unit.kind.def().class.is_sub() && height.now <= SUBMERGED {
                 0
+            } else if seen.hidden {
+                vision.at(p.0) & seen.finders
             } else {
                 vision.at(p.0)
             } | 1 << unit.owner;
+            // Whoever shoots gives himself away, everybody else may be overlooked.
+            if skills.powers.stealth && gun.target().is_none() && !gun.shells {
+                for owner in (0..OWNERS as u8).filter(|o| *o != unit.owner) {
+                    if luck(*id, nav.tick) < skills.hidden(*unit, p.0, owner) {
+                        seen.eyes &= !(1 << owner);
+                    }
+                }
+            }
             let c = (p.0 / CELL).floor().as_ivec2().clamp(IVec2::ZERO, size - 1);
             (c.y * width + c.x) as u32
         })
@@ -372,12 +394,17 @@ pub fn gather(
         total += *start;
         *start = total;
     }
-    for y in 0..size.y {
-        for x in 0..width {
-            let who = sight.who[(y * width + x) as usize];
-            sight.coarse[(y / COARSE * sight.coarse_size.x + x / COARSE) as usize] |= who;
+    let rows = sight
+        .coarse
+        .par_chunks_mut(sight.coarse_size.x as usize)
+        .zip(sight.who.par_chunks((width * COARSE) as usize));
+    rows.with_min_len(16).for_each(|(coarse, who)| {
+        for row in who.chunks(width as usize) {
+            for (coarse, who) in coarse.iter_mut().zip(row.chunks(COARSE as usize)) {
+                *coarse |= who.iter().fold(0, |all, who| all | who);
+            }
         }
-    }
+    });
     let nobody = Spot {
         at: Vec2::ZERO,
         row: 0,

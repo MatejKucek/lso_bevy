@@ -2,11 +2,13 @@
 
 use super::air::{self, Flight};
 use super::airfield::{self, Airfields};
+use super::arms::{Act, Arsenal};
 use super::base::{self, Rules};
 use super::buildings::{BuildingKind, Site};
 use super::economy::Economy;
 use super::fight::Gun;
 use super::frame::Frame;
+use super::nation::{self, Nations, powers::Powers};
 use super::outcome::Outcome;
 use super::para::Jumps;
 use super::pit::{self, Pit, Pits};
@@ -17,7 +19,7 @@ use super::transport::{self, Lift};
 use super::travel::{Mode, Order, Route};
 use super::units::{Domain, UnitKind};
 use super::work::Work;
-use super::works::{self, territory::Territory};
+use super::works::{self, Job, territory::Territory};
 use super::{Building, Events, Land, Pos, Relations, Sea, Unit};
 use crate::nav::{Nav, NavMap};
 use bevy::ecs::entity::Entities;
@@ -126,6 +128,16 @@ pub enum Command {
         building: Option<Entity>,
         at: Vec2,
     },
+    /// How the units use their weapons.
+    Arms {
+        units: Vec<Entity>,
+        act: Act,
+    },
+    /// Sends an ICBM from whichever carrier has one ready.
+    Launch {
+        owner: u8,
+        at: Vec2,
+    },
     /// Metres above the ground at which aircraft are to fly.
     Altitude {
         units: Vec<Entity>,
@@ -143,6 +155,8 @@ pub enum Command {
     },
     /// Everything else about building and trade.
     Works(works::Job),
+    /// Research, war and peace, gifts.
+    Nation(nation::Job),
 }
 
 impl Command {
@@ -161,7 +175,10 @@ impl Command {
             | Command::Unload { units, .. }
             | Command::Home { units, .. }
             | Command::Drop { units, .. }
-            | Command::Attack { units, .. } => units,
+            | Command::Attack { units, .. }
+            | Command::Works(
+                Job::Enter { units, .. } | Job::Man { units, .. } | Job::Trench { units, .. },
+            ) => units,
             _ => &[],
         }
     }
@@ -209,20 +226,26 @@ pub fn obey(
     mut economy: ResMut<Economy>,
     mut pits: ResMut<Pits>,
     (mut events, mut outcome): (ResMut<Events>, ResMut<Outcome>),
-    mut rules: ResMut<Rules>,
-    (mut plans, mut lift, mut jobs): (ResMut<Plans>, ResMut<Lift>, ResMut<works::Jobs>),
+    (mut rules, nations, powers): (ResMut<Rules>, Res<Nations>, Res<Powers>),
+    (mut plans, mut lift, mut jobs, mut affairs): (
+        ResMut<Plans>,
+        ResMut<Lift>,
+        ResMut<works::Jobs>,
+        ResMut<nation::Jobs>,
+    ),
     (territory, relations): (Res<Territory>, Res<Relations>),
     mut units: Query<Ordered>,
     mut workers: Query<&mut Work>,
     mut helms: Query<&mut Helm>,
     mut buildings: Query<(Entity, &mut Building)>,
     mut flights: Query<&mut Flight>,
-    (mut fields, mut jumps): (ResMut<Airfields>, ResMut<Jumps>),
+    (mut fields, mut jumps, mut arsenal): (ResMut<Airfields>, ResMut<Jumps>, Arsenal),
 ) {
     for command in inbox.0.drain(..) {
         plans.forget(command.who());
         lift.forget(command.who());
         jumps.forget(command.who());
+        arsenal.forget(command.who());
         let maps = Maps {
             land: &nav.map,
             sea: &sea.0.map,
@@ -392,14 +415,16 @@ pub fn obey(
                 angle,
             } => {
                 let cost = &kind.def().cost;
+                let (money, people) = powers.price(owner, cost.money, cost.people);
                 let side = &mut economy.side[owner as usize];
                 let frame = base::site(kind, at, angle);
                 let flat = land.flat.iter().map(|f| f.1);
                 let paved = flat.chain(fields.ways.iter().copied());
                 let (ground, terrain) = ((&*nav.map, &*sea.0.map), &land.terrain);
-                if works::may_build(terrain, &territory, &relations, kind, owner, at)
+                if nations.lacks_to_build(owner, kind).is_none()
+                    && works::may_build(terrain, &territory, &relations, kind, owner, at)
                     && base::fits_turned(ground, terrain, &pits.0, paved, kind, frame)
-                    && side.pay(cost.money, cost.people)
+                    && side.pay(money, people)
                 {
                     let graded = if airfield::belongs(kind) {
                         airfield::level(&mut land, kind, frame)
@@ -442,6 +467,9 @@ pub fn obey(
                 }
             }
             Command::Make { owner, kind, count } => {
+                if nations.lacks_for(owner, kind).is_some() {
+                    continue;
+                }
                 let queue = &mut economy.side[owner as usize].queue;
                 let room = MOST_QUEUED.saturating_sub(queue.len());
                 queue.extend(std::iter::repeat_n(kind, room.min(count as usize)));
@@ -452,6 +480,13 @@ pub fn obey(
                     queue.remove(i);
                 }
             }
+            Command::Arms { units: who, act } => {
+                let busy = arsenal.carry_out(&who, act, &mut units);
+                plans.forget(&busy);
+                lift.forget(&busy);
+                hold(&mut workers, &busy);
+            }
+            Command::Launch { owner, at } => arsenal.launch(owner, at),
             Command::Surrender { owner } => outcome.surrender(owner),
             Command::Repeat { owner, on } => economy.side[owner as usize].repeat = on,
             Command::Rally {
@@ -506,6 +541,7 @@ pub fn obey(
                 go(maps, &mut units, &planes, at, None, Mode::Move);
             }
             Command::Works(job) => jobs.0.push(job),
+            Command::Nation(job) => affairs.0.push(job),
         }
     }
 }

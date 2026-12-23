@@ -4,6 +4,7 @@ use super::ground::building_mesh_of;
 use super::models::Model;
 use super::units::COLORS;
 use super::veil::{Veil, VeilExtension, VeiledMaterial};
+use crate::game::camera::ON_LAND;
 use crate::game::{Battle, PLAYER};
 use crate::sim::Building;
 use crate::sim::buildings::BuildingKind;
@@ -473,6 +474,7 @@ pub fn borders(
             },
             depth_bias: -0.0005,
         })
+        .insert(ON_LAND)
         .id();
     shown.borders = Some((entity, handle));
 }

@@ -2,6 +2,7 @@
 //! what it needs from a store or a producer next to it, and a producer that is full puts what is too much there.
 
 use super::super::Building;
+use super::super::nation::science;
 use super::super::units::Good;
 use crate::nav::Nav;
 use bevy::prelude::*;
@@ -35,7 +36,11 @@ pub fn exchange(nav: Res<Nav>, mut buildings: Query<&mut Building>) {
             if lacks > 0 {
                 let from = beside(&all, i, |b| {
                     let has = b.kind.stores() || b.kind.gives() == Some(good);
-                    if has { b.stock[g] } else { 0 }
+                    if has {
+                        b.stock[g] - science::kept(me.kind, good)
+                    } else {
+                        0
+                    }
                 });
                 if let Some((from, there)) = from {
                     let amount = lacks.min(there);
