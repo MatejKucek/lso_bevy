@@ -1,0 +1,7 @@
+//! LSO in Bevy: a real-time strategy game for very many units. See README.md.
+
+pub mod bench;
+pub mod game;
+pub mod nav;
+pub mod render;
+pub mod sim;

@@ -1,0 +1,355 @@
+use super::base::{self, Rules};
+use super::buildings::BuildingKind;
+use super::economy::{Economy, ORE};
+use super::orders::Command;
+use super::pit::{Pit, Pits};
+use super::scenario;
+use super::terrain::Terrain;
+use super::travel::Mode;
+use super::units::{Goods, TICKS, UnitKind};
+use super::work::{Task, Work};
+use super::*;
+use bevy::math::vec2;
+
+const CHUNKS: IVec2 = IVec2::splat(6);
+const HOME: Vec2 = vec2(384.0, 384.0);
+
+fn plain() -> Sim {
+    let land = Land::new(Arc::new(Terrain::plain(CHUNKS, 9.0)), Vec::new());
+    let settings = Settings {
+        threads: 4,
+        nav_threads: 2,
+        repeatable: true,
+        unit_limit: 500,
+    };
+    Sim::new(land, CHUNKS, settings)
+}
+
+/// Headquarters with goods, money and people, and some workers in front of it.
+fn camp(workers: usize) -> (Sim, Vec<Entity>) {
+    let mut sim = plain();
+    scenario::build(&mut sim.world, &[(BuildingKind::Headquarters, 0, HOME)]);
+    for mut b in sim.world.query::<&mut Building>().iter_mut(&mut sim.world) {
+        b.stock = [100, 50, 20];
+    }
+    let side = &mut sim.world.resource_mut::<Economy>().side[0];
+    (side.money, side.people) = (1000.0, 100.0);
+    let crew = (0..workers)
+        .map(|i| {
+            let at = HOME + vec2(-20.0 + 2.0 * i as f32, 30.0);
+            let unit = base::unit(UnitKind::WORKER, 0, at, 0.0);
+            sim.world.spawn(unit).id()
+        })
+        .collect();
+    (sim, crew)
+}
+
+fn run(sim: &mut Sim, seconds: f32) {
+    for _ in 0..(seconds * TICKS) as u32 {
+        sim.step();
+    }
+}
+
+fn buildings(sim: &mut Sim) -> Vec<(Entity, Building, i32)> {
+    let mut all = sim.world.query::<(Entity, &Building, &Health)>();
+    all.iter(&sim.world).map(|(e, b, h)| (e, *b, h.0)).collect()
+}
+
+fn the(sim: &mut Sim, kind: BuildingKind) -> Building {
+    let all = buildings(sim);
+    all.iter().find(|b| b.1.kind == kind).expect("stands").1
+}
+
+fn works(sim: &mut Sim) -> Vec<(Unit, Vec2, Work)> {
+    let mut all = sim.world.query::<(&Unit, &Pos, &Work)>();
+    all.iter(&sim.world)
+        .map(|(u, p, w)| (*u, p.0, *w))
+        .collect()
+}
+
+fn side(sim: &Sim) -> &economy::Side {
+    &sim.world.resource::<Economy>().side[0]
+}
+
+fn place(kind: BuildingKind, at: Vec2) -> Command {
+    Command::Build {
+        kind,
+        owner: 0,
+        at,
+        angle: 0.0,
+    }
+}
+
+#[test]
+fn a_site_is_finished_by_what_workers_bring() {
+    let (mut sim, _) = camp(8);
+    let kind = BuildingKind::VehicleFactory;
+    sim.send(place(kind, HOME + vec2(100.0, 0.0)));
+    run(&mut sim, 1.0);
+    let site = the(&mut sim, kind);
+    assert!(!site.done, "finished without anything brought");
+    assert!((side(&sim).money - 960.0).abs() < 1e-6, "paid at once");
+    run(&mut sim, 180.0);
+    assert!(the(&mut sim, kind).done, "{:?}", the(&mut sim, kind).stock);
+    let all = buildings(&mut sim);
+    let health = all.iter().find(|b| b.1.kind == kind).unwrap().2;
+    assert_eq!(health, kind.def().health * HEALTH_UNIT as i32);
+}
+
+#[test]
+fn nothing_is_built_without_money_or_on_a_pit() {
+    let (mut sim, _) = camp(0);
+    sim.send(Command::Pit {
+        owner: 0,
+        at: HOME + vec2(150.0, 0.0),
+        radius: 60.0,
+    });
+    sim.send(place(BuildingKind::Bunker, HOME + vec2(120.0, 0.0)));
+    run(&mut sim, 0.1);
+    assert_eq!(sim.world.resource::<Pits>().0.len(), 1);
+    assert_eq!(buildings(&mut sim).len(), 1, "a bunker stands on the pit");
+    sim.world.resource_mut::<Economy>().side[0].money = 5.0;
+    sim.send(place(BuildingKind::Bunker, HOME - vec2(120.0, 0.0)));
+    sim.send(Command::Pit {
+        owner: 0,
+        at: HOME + vec2(20.0, 20.0),
+        radius: 60.0,
+    });
+    run(&mut sim, 0.1);
+    assert_eq!(buildings(&mut sim).len(), 1, "a bunker for nothing");
+    assert_eq!(sim.world.resource::<Pits>().0.len(), 1, "pit under a house");
+}
+
+#[test]
+fn ore_from_a_pit_becomes_steel_and_the_pit_gets_deeper() {
+    let (mut sim, _) = camp(20);
+    let mill = (BuildingKind::SteelMill, 0, HOME + vec2(-70.0, 0.0));
+    scenario::build(&mut sim.world, &[mill]);
+    let at = HOME + vec2(-170.0, 0.0);
+    sim.send(Command::Pit {
+        owner: 0,
+        at,
+        radius: 60.0,
+    });
+    run(&mut sim, 300.0);
+    let made = side(&sim).made[0];
+    assert!(made > 100, "only {made} steel");
+    let pit = sim.world.resource::<Pits>().0[0];
+    assert!(pit.depth > 3.0, "{} m deep", pit.depth);
+    let terrain = sim.world.resource::<Land>().terrain.clone();
+    assert!((terrain.height(at) - (9.0 - pit.depth)).abs() < 0.05);
+    // What is missing in the land is what has been carried away.
+    let steps = terrain.steps;
+    let gone: f32 = (0..steps * steps)
+        .map(|i| terrain.dug(i % steps, i / steps) * 16.0)
+        .sum();
+    let ore = made as f32 * ORE;
+    assert!(ore > gone * 0.2 * 0.8, "{ore} of {gone}");
+    assert!(ore < gone * 0.35, "{ore} of {gone}");
+}
+
+#[test]
+fn a_pit_can_be_walked_everywhere_whatever_its_depth() {
+    let mut terrain = Terrain::plain(CHUNKS, 9.0);
+    let mut pit = Pit::new(0, HOME, 90.0);
+    let mut loads = 0;
+    while !pit.is_empty() {
+        pit.dig();
+        loads += 1;
+        if loads % 40 == 0 {
+            pit.settle();
+            terrain.lower(&pit);
+            for y in 0..CHUNKS.y {
+                for x in 0..CHUNKS.x {
+                    let blocked = terrain.ground(IVec2::new(x, y), &[]);
+                    assert!(blocked.is_none(), "blocked at {} m", pit.depth);
+                }
+            }
+        }
+    }
+    assert!((400..1200).contains(&loads), "{loads} loads");
+    assert!(terrain.height(HOME) < -20.0);
+    assert!(terrain.top(HOME) < -20.0, "the pit is full of water");
+}
+
+/// Goods in buildings and in hands.
+fn there_is(sim: &mut Sim) -> Goods {
+    let mut sum = [0; 3];
+    for (_, b, _) in buildings(sim) {
+        (0..3).for_each(|g| sum[g] += b.stock[g]);
+    }
+    for (_, _, w) in works(sim) {
+        sum[w.good as usize] += w.load;
+    }
+    sum
+}
+
+/// Goods that units and finished buildings consist of.
+fn built_in(sim: &mut Sim) -> Goods {
+    let mut sum = [0; 3];
+    let mut add = |goods: Goods| (0..3).for_each(|g| sum[g] += goods[g]);
+    for (_, b, _) in buildings(sim) {
+        if b.done {
+            add(b.kind.def().cost.goods);
+        }
+        if let Some(kind) = b.making {
+            add(kind.def().cost.goods);
+        }
+    }
+    for (unit, ..) in works(sim) {
+        add(unit.kind.def().cost.goods);
+    }
+    sum
+}
+
+#[test]
+fn no_good_is_lost_or_comes_from_nowhere() {
+    let mut sim = plain();
+    scenario::settle(&mut sim.world, 0, HOME, false);
+    sim.world.resource_mut::<Economy>().side[0].money = 5000.0;
+    let start = (there_is(&mut sim), built_in(&mut sim));
+    for kind in [UnitKind::RIFLEMAN, UnitKind::TANK, UnitKind::TRUCK] {
+        sim.send(Command::Make {
+            owner: 0,
+            kind,
+            count: 6,
+        });
+    }
+    sim.send(place(BuildingKind::Barracks, HOME + vec2(110.0, -90.0)));
+    sim.send(place(BuildingKind::Refinery, HOME + vec2(0.0, 130.0)));
+    let mut units = 0;
+    for part in 0..30 {
+        run(&mut sim, 10.0);
+        let made = side(&sim).made;
+        let (stock, inside) = (there_is(&mut sim), built_in(&mut sim));
+        for g in 0..3 {
+            let smelted = if g == 0 { made[2] } else { 0 };
+            assert_eq!(
+                stock[g] + inside[g],
+                start.0[g] + start.1[g] + made[g] - smelted,
+                "good {g} after {part}0 seconds"
+            );
+        }
+        units = works(&mut sim).len();
+    }
+    assert_eq!(units, 32 + 18, "not everything was made");
+    assert!(buildings(&mut sim).iter().all(|b| b.1.done));
+}
+
+#[test]
+fn others_take_over_when_carriers_die() {
+    let (mut sim, crew) = camp(4);
+    sim.send(place(BuildingKind::SteelMill, HOME + vec2(150.0, 0.0)));
+    run(&mut sim, 25.0);
+    assert!(works(&mut sim).iter().any(|w| w.2.task == Task::Bring));
+    for worker in crew {
+        sim.world.get_mut::<Health>(worker).unwrap().0 = 0;
+    }
+    for i in 0..4 {
+        let at = HOME + vec2(-20.0 + 2.0 * i as f32, 30.0);
+        sim.world.spawn(base::unit(UnitKind::WORKER, 0, at, 0.0));
+    }
+    run(&mut sim, 240.0);
+    assert!(the(&mut sim, BuildingKind::SteelMill).done);
+}
+
+#[test]
+fn workers_stay_where_the_player_sends_them_until_he_says_otherwise() {
+    let (mut sim, crew) = camp(4);
+    sim.send(place(BuildingKind::VehicleFactory, HOME + vec2(120.0, 0.0)));
+    run(&mut sim, 10.0);
+    let goal = HOME + vec2(0.0, 150.0);
+    sim.send(Command::Go {
+        units: crew.clone(),
+        goal,
+        mode: Mode::Move,
+    });
+    run(&mut sim, 90.0);
+    for (_, at, work) in works(&mut sim) {
+        assert!(at.distance(goal) < 6.0, "{at}");
+        assert_eq!(work.task, Task::Held);
+    }
+    sim.send(Command::Work {
+        units: crew,
+        at: None,
+    });
+    run(&mut sim, 240.0);
+    assert!(the(&mut sim, BuildingKind::VehicleFactory).done);
+}
+
+#[test]
+fn factories_wait_for_goods_and_money() {
+    let (mut sim, _) = camp(6);
+    let factory = (BuildingKind::VehicleFactory, 0, HOME + vec2(80.0, 0.0));
+    scenario::build(&mut sim.world, &[factory]);
+    let tanks = |sim: &mut Sim| {
+        let all = works(sim);
+        all.iter().filter(|w| w.0.kind == UnitKind::TANK).count()
+    };
+    sim.world.resource_mut::<Economy>().side[0].money = 70.0;
+    sim.send(Command::Make {
+        owner: 0,
+        kind: UnitKind::TANK,
+        count: 2,
+    });
+    run(&mut sim, 3.0);
+    assert_eq!(the(&mut sim, BuildingKind::VehicleFactory).making, None);
+    run(&mut sim, 120.0);
+    assert_eq!(tanks(&mut sim), 1, "there was money for one");
+    assert_eq!(side(&sim).queue.len(), 1);
+    sim.world.resource_mut::<Economy>().side[0].money = 70.0;
+    run(&mut sim, 20.0);
+    assert_eq!(tanks(&mut sim), 2);
+}
+
+#[test]
+fn the_same_economy_whatever_the_number_of_threads() {
+    let result = |threads: usize| {
+        let mut sim = Scenario::Skirmish.start(Settings {
+            threads,
+            nav_threads: threads,
+            repeatable: true,
+            unit_limit: 300,
+        });
+        sim.world.resource_mut::<Rules>().machine[0] = true;
+        run(&mut sim, 150.0);
+        let places: Vec<(u32, u32)> = works(&mut sim)
+            .iter()
+            .map(|w| (w.1.x.to_bits(), w.1.y.to_bits()))
+            .collect();
+        let stock: Vec<Goods> = buildings(&mut sim).iter().map(|b| b.1.stock).collect();
+        (places, stock)
+    };
+    let one = result(1);
+    assert!(one == result(5));
+}
+
+#[test]
+fn the_machine_builds_up_and_attacks() {
+    let mut sim = Scenario::Skirmish.start(Settings {
+        threads: 4,
+        nav_threads: 2,
+        repeatable: true,
+        unit_limit: 400,
+    });
+    let start = buildings(&mut sim).len();
+    run(&mut sim, 600.0);
+    let list = buildings(&mut sim);
+    let own = |owner: u8| list.iter().filter(|b| b.1.owner == owner).count();
+    let machine = &sim.world.resource::<Economy>().side[1];
+    let stats = sim.world.resource::<Stats>();
+    println!(
+        "buildings {} and {}, made {:?}, money {:.0}, crew {:?}, units {:?}, lost {:?}",
+        own(0),
+        own(1),
+        machine.made,
+        machine.money,
+        machine.crew,
+        &stats.units[..2],
+        &stats.lost[..2]
+    );
+    assert!(own(1) >= start / 2 + 6, "{} buildings", own(1));
+    assert!(machine.made[0] > 300, "{:?}", machine.made);
+    assert!(stats.lost[1] > 10, "nobody attacked");
+    assert!(stats.units[1] + stats.lost[1] > 250, "{:?}", stats.units);
+}

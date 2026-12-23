@@ -1,0 +1,123 @@
+//! The veil over all places the player's side does not see (`FogOfWarRenderSystem.cs`): never seen is nearly
+//! black, seen before is grey. The materials of land, water and buildings read it.
+
+use super::upload::Uploads;
+use crate::game::{Battle, PLAYER};
+use crate::sim::vision::CELL;
+use bevy::asset::RenderAssetUsages;
+use bevy::pbr::{ExtendedMaterial, MaterialExtension};
+use bevy::prelude::*;
+use bevy::render::render_resource::AsBindGroup;
+use bevy::render::storage::ShaderBuffer;
+use bevy::shader::ShaderRef;
+
+/// Brightness of a place that was never seen, was seen once, and is seen now.
+const NEVER: u8 = 46;
+const ONCE: u8 = 130;
+const NOW: u8 = 255;
+/// Most cells of a map.
+const MOST: usize = 1024 * 1024;
+
+pub type VeiledMaterial = ExtendedMaterial<StandardMaterial, VeilExtension>;
+
+#[derive(Asset, AsBindGroup, TypePath, Clone)]
+pub struct VeilExtension {
+    #[storage(120, read_only)]
+    pub veil: Handle<ShaderBuffer>,
+}
+
+impl MaterialExtension for VeilExtension {
+    fn fragment_shader() -> ShaderRef {
+        "shaders/veiled.wesl".into()
+    }
+}
+
+#[derive(Resource)]
+pub struct Veil {
+    pub buffer: Handle<ShaderBuffer>,
+    /// What each cell is on its way to, and where it is now.
+    goal: Vec<u8>,
+    now: Vec<u8>,
+    raw: Vec<u8>,
+    tick: u32,
+    pub first: bool,
+}
+
+impl FromWorld for Veil {
+    fn from_world(world: &mut World) -> Self {
+        let mut buffers = world.resource_mut::<Assets<ShaderBuffer>>();
+        // Until the first state arrives there is one bright cell.
+        let mut words = vec![0u32; 4 + MOST / 4];
+        words[..5].copy_from_slice(&[1, 1, CELL.to_bits(), 0, u32::MAX]);
+        Self {
+            buffer: buffers.add(ShaderBuffer::new(words, RenderAssetUsages::RENDER_WORLD)),
+            goal: Vec::new(),
+            now: Vec::new(),
+            raw: Vec::new(),
+            tick: 0,
+            first: true,
+        }
+    }
+}
+
+pub fn spread(battle: Res<Battle>, mut veil: ResMut<Veil>, mut uploads: ResMut<Uploads>) {
+    let state = &battle.snapshot;
+    let size = state.cells.as_uvec2();
+    let count = (size.x * size.y) as usize;
+    if count == 0 || count > MOST || state.visible.len() < count {
+        return;
+    }
+    let veil = &mut *veil;
+    if veil.tick != state.tick || veil.goal.len() != count {
+        veil.tick = state.tick;
+        let friends = state.relations.friends[PLAYER as usize];
+        veil.raw.clear();
+        let cells = state.visible[..count].iter().zip(&state.known);
+        veil.raw.extend(cells.map(|(visible, known)| {
+            if visible & friends != 0 {
+                NOW
+            } else if known & friends != 0 {
+                ONCE
+            } else {
+                NEVER
+            }
+        }));
+        soften(&veil.raw, size.x as usize, &mut veil.goal);
+    }
+    if veil.first {
+        veil.now.clone_from(&veil.goal);
+    }
+    veil.now.resize(count, NEVER);
+    if !veil.first && veil.now == veil.goal {
+        return;
+    }
+    veil.first = false;
+    for (now, goal) in veil.now.iter_mut().zip(&veil.goal) {
+        *now = if *goal > *now {
+            now.saturating_add(18).min(*goal)
+        } else {
+            now.saturating_sub(5).max(*goal)
+        };
+    }
+    let head = [size.x, size.y, CELL.to_bits(), 0];
+    // The graphics card takes whole words only.
+    let rest = &[0u8; 3][..count.next_multiple_of(4) - count];
+    let head: &[u8] = bytemuck::cast_slice(&head);
+    uploads.write(&veil.buffer, [head, &veil.now, rest]);
+}
+
+/// Mean over each cell and those around it, so that the edge is no staircase.
+fn soften(raw: &[u8], width: usize, out: &mut Vec<u8>) {
+    let height = raw.len() / width;
+    out.clear();
+    out.resize(raw.len(), 0);
+    for y in 0..height {
+        let rows = [y.saturating_sub(1), y, (y + 1).min(height - 1)];
+        let [a, b, c] = rows.map(|y| &raw[y * width..(y + 1) * width]);
+        let column = |x: usize| u32::from(a[x]) + 2 * u32::from(b[x]) + u32::from(c[x]);
+        for x in 0..width {
+            let sum = column(x.saturating_sub(1)) + 2 * column(x) + column((x + 1).min(width - 1));
+            out[y * width + x] = (sum / 16) as u8;
+        }
+    }
+}

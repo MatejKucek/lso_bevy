@@ -1,0 +1,410 @@
+//! Reads the GLB models of the C# version and prepares them for drawing in masses: animation baked to
+//! frames, coarser levels for the distance, everything in two buffers that a shader indexes.
+
+use bevy::math::{Affine3A, Quat, Vec3};
+use bevy::platform::collections::HashMap;
+use bevy::prelude::Color;
+use gltf::animation::util::ReadOutputs;
+
+pub const FOLDER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/assets");
+
+/// Colour of a vertex, and whether it is the owner's colour.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Paint {
+    pub color: Vec3,
+    pub team: bool,
+}
+
+/// Triangles whose vertices have one position and normal per frame.
+#[derive(Clone, Default)]
+pub struct Model {
+    pub frames: Vec<Vec<(Vec3, Vec3)>>,
+    pub paint: Vec<Paint>,
+    pub indices: Vec<u32>,
+}
+
+/// Colours of the palette: pure reds stand for the owner's colour, skin, cloth and leather
+/// (`PaletteSurface` in `InstancedMesh.fx`); everything else is meant as it is.
+fn paint([r, g, b]: [f32; 3]) -> Paint {
+    let (shown, team) = if g.abs() < 0.003 && b.abs() < 0.003 {
+        match r {
+            r if r <= 0.08 => ([1.0, 1.0, 1.0], true),
+            r if (r - 0.333).abs() < 0.08 => ([0.74, 0.60, 0.47], false),
+            r if (r - 0.667).abs() < 0.08 => ([0.34, 0.36, 0.21], false),
+            r if r >= 0.92 => ([0.08, 0.07, 0.055], false),
+            _ => ([r, g, b], false),
+        }
+    } else {
+        ([r, g, b], false)
+    };
+    let color = Color::srgb_from_array(shown).to_linear();
+    Paint {
+        color: Vec3::new(color.red, color.green, color.blue),
+        team,
+    }
+}
+
+/// The jets named `Air_...` come from a pack of models that is not part of this repository. Whoever does not have it
+/// sees our own planes instead.
+fn path(name: &str) -> String {
+    let path = |name: &str| format!("{FOLDER}/models/{name}.glb");
+    let own = path(name);
+    if !name.starts_with("Air_") || std::path::Path::new(&own).exists() {
+        return own;
+    }
+    path(match name {
+        "Air_b52h" => "HeavyPlane",
+        "Air_sr71" => "StealthBomber",
+        _ => "Jet",
+    })
+}
+
+fn open(name: &str) -> (gltf::Document, Vec<u8>) {
+    let path = path(name);
+    let bytes = std::fs::read(&path)
+        .unwrap_or_else(|e| panic!("{path}: {e}; tools/import_assets.sh copies the models"));
+    let file = gltf::Gltf::from_slice(&bytes).expect("a valid GLB");
+    (file.document, file.blob.expect("a GLB with embedded data"))
+}
+
+impl Model {
+    /// A model that does not move.
+    pub fn load(name: &str) -> Self {
+        let (document, blob) = open(name);
+        let mut model = Self {
+            frames: vec![Vec::new()],
+            ..Self::default()
+        };
+        for node in document.nodes() {
+            let Some(mesh) = node.mesh() else { continue };
+            for primitive in mesh.primitives() {
+                let reader = primitive.reader(|_| Some(&blob));
+                let first = model.paint.len() as u32;
+                let positions = reader.read_positions().expect("positions").map(Vec3::from);
+                let normals = reader.read_normals().expect("normals").map(Vec3::from);
+                model.frames[0].extend(positions.zip(normals));
+                match reader.read_colors(0) {
+                    Some(colors) => model.paint.extend(colors.into_rgb_f32().map(paint)),
+                    // Rounds, runways and parking places are of one colour.
+                    None => {
+                        let plain = Paint {
+                            color: Vec3::splat(0.16),
+                            team: false,
+                        };
+                        model.paint.resize(model.frames[0].len(), plain);
+                    }
+                }
+                let indices = reader.read_indices().expect("indices").into_u32();
+                model.indices.extend(indices.map(|i| i + first));
+            }
+        }
+        model
+    }
+
+    /// A model with a skeleton: `clips` names each animation and how many frames are taken from it.
+    pub fn load_animated(name: &str, clips: &[(&str, usize)]) -> Self {
+        let (document, blob) = open(name);
+        let node = document
+            .nodes()
+            .find(|n| n.mesh().is_some() && n.skin().is_some());
+        let node = node.expect("a skinned mesh");
+        let skin = node.skin().expect("a skin");
+        let mesh = node.mesh().expect("a mesh");
+        let primitive = mesh.primitives().next().expect("a primitive");
+        let reader = primitive.reader(|_| Some(&blob));
+        let positions: Vec<Vec3> = reader.read_positions().unwrap().map(Vec3::from).collect();
+        let normals: Vec<Vec3> = reader.read_normals().unwrap().map(Vec3::from).collect();
+        let joints: Vec<[u16; 4]> = reader.read_joints(0).unwrap().into_u16().collect();
+        let weights: Vec<[f32; 4]> = reader.read_weights(0).unwrap().into_f32().collect();
+        let inverse: Vec<Affine3A> = skin
+            .reader(|_| Some(&blob))
+            .read_inverse_bind_matrices()
+            .expect("bind matrices")
+            .map(|m| Affine3A::from_mat4(bevy::math::Mat4::from_cols_array_2d(&m)))
+            .collect();
+
+        let count = document.nodes().count();
+        let mut parent = vec![None; count];
+        let mut rest = Vec::with_capacity(count);
+        for node in document.nodes() {
+            for child in node.children() {
+                parent[child.index()] = Some(node.index());
+            }
+            let (t, r, s) = node.transform().decomposed();
+            rest.push((Vec3::from(t), Quat::from_array(r), Vec3::from(s)));
+        }
+
+        let mut frames = Vec::new();
+        for &(clip, samples) in clips {
+            let animation = document
+                .animations()
+                .find(|a| a.name() == Some(clip))
+                .unwrap_or_else(|| panic!("{name} has no animation {clip}"));
+            let length = animation
+                .samplers()
+                .filter_map(|s| Some(s.input().max()?.as_array()?[0].as_f64()? as f32))
+                .fold(0.0, f32::max);
+            for i in 0..samples {
+                let time = length * i as f32 / samples as f32;
+                let mut pose = rest.clone();
+                for channel in animation.channels() {
+                    let reader = channel.reader(|_| Some(&blob));
+                    let times: Vec<f32> = reader.read_inputs().unwrap().collect();
+                    let next = times.partition_point(|t| *t <= time);
+                    let (a, b) = (next.saturating_sub(1), next.min(times.len() - 1));
+                    let share = if a == b {
+                        0.0
+                    } else {
+                        (time - times[a]) / (times[b] - times[a])
+                    };
+                    let own = &mut pose[channel.target().node().index()];
+                    let blend = |v: Vec<Vec3>| v[a].lerp(v[b], share);
+                    match reader.read_outputs().unwrap() {
+                        ReadOutputs::Translations(v) => own.0 = blend(v.map(Vec3::from).collect()),
+                        ReadOutputs::Scales(v) => own.2 = blend(v.map(Vec3::from).collect()),
+                        ReadOutputs::Rotations(v) => {
+                            let v: Vec<Quat> = v.into_f32().map(Quat::from_array).collect();
+                            own.1 = v[a].slerp(v[b], share);
+                        }
+                        ReadOutputs::MorphTargetWeights(_) => {}
+                    }
+                }
+                let global = |mut node: usize| {
+                    let own = |n: usize| {
+                        let (t, r, s) = pose[n];
+                        Affine3A::from_scale_rotation_translation(s, r, t)
+                    };
+                    let mut at = own(node);
+                    while let Some(up) = parent[node] {
+                        at = own(up) * at;
+                        node = up;
+                    }
+                    at
+                };
+                let bones: Vec<Affine3A> = skin
+                    .joints()
+                    .zip(&inverse)
+                    .map(|(joint, inverse)| global(joint.index()) * *inverse)
+                    .collect();
+                frames.push(
+                    (0..positions.len())
+                        .map(|v| {
+                            let (mut p, mut n) = (Vec3::ZERO, Vec3::ZERO);
+                            for (joint, weight) in joints[v].iter().zip(weights[v]) {
+                                if weight > 0.0 {
+                                    let bone = &bones[*joint as usize];
+                                    p += bone.transform_point3(positions[v]) * weight;
+                                    n += bone.transform_vector3(normals[v]) * weight;
+                                }
+                            }
+                            (p, n.normalize_or_zero())
+                        })
+                        .collect(),
+                );
+            }
+        }
+        Self {
+            frames,
+            paint: reader
+                .read_colors(0)
+                .expect("colours")
+                .into_rgb_f32()
+                .map(paint)
+                .collect(),
+            indices: reader.read_indices().expect("indices").into_u32().collect(),
+        }
+    }
+
+    /// Half the edges of the box around the first frame, and its middle.
+    /// Makes it larger or smaller.
+    pub fn scale(&mut self, by: f32) {
+        for frame in &mut self.frames {
+            for (at, _) in frame {
+                *at *= by;
+            }
+        }
+    }
+
+    pub fn extent(&self) -> (Vec3, Vec3) {
+        let points = self.frames[0].iter().map(|p| p.0);
+        let (lo, hi) = points.fold((Vec3::MAX, Vec3::MIN), |(lo, hi), p| (lo.min(p), hi.max(p)));
+        ((hi - lo) * 0.5, (hi + lo) * 0.5)
+    }
+
+    /// Largest extent of the first frame.
+    pub fn size(&self) -> f32 {
+        self.extent().0.max_element() * 2.0
+    }
+
+    /// Melts all vertices within cubes of side `cell` together. Faces that look in different directions keep
+    /// vertices of their own, so that edges stay sharp.
+    pub fn coarser(&self, cell: f32) -> Self {
+        let mut cubes: HashMap<[i32; 3], usize> = HashMap::default();
+        let mut corners: HashMap<(usize, u8), u32> = HashMap::default();
+        let mut members: Vec<Vec<usize>> = Vec::new();
+        let mut groups: Vec<(usize, Vec<usize>)> = Vec::new();
+        let of: Vec<u32> = self.frames[0]
+            .iter()
+            .enumerate()
+            .map(|(v, (p, n))| {
+                let cube = *cubes
+                    .entry((*p / cell).round().as_ivec3().to_array())
+                    .or_insert_with(|| {
+                        members.push(Vec::new());
+                        members.len() - 1
+                    });
+                members[cube].push(v);
+                let a = n.abs();
+                let axis = if a.x > a.y && a.x > a.z {
+                    0
+                } else if a.y > a.z {
+                    1
+                } else {
+                    2
+                };
+                let side = axis * 2 + u8::from(n[axis as usize] < 0.0);
+                let corner = *corners.entry((cube, side)).or_insert_with(|| {
+                    groups.push((cube, Vec::new()));
+                    groups.len() as u32 - 1
+                });
+                groups[corner as usize].1.push(v);
+                corner
+            })
+            .collect();
+        let frames = self
+            .frames
+            .iter()
+            .map(|frame| {
+                let middle =
+                    |m: &Vec<usize>| m.iter().map(|v| frame[*v].0).sum::<Vec3>() / m.len() as f32;
+                let middles: Vec<Vec3> = members.iter().map(middle).collect();
+                groups
+                    .iter()
+                    .map(|(cube, own)| {
+                        let normal = own.iter().map(|v| frame[*v].1).sum::<Vec3>();
+                        (middles[*cube], normal.normalize_or(Vec3::Y))
+                    })
+                    .collect()
+            })
+            .collect();
+        let paint = groups
+            .iter()
+            .map(|(_, own)| {
+                let team = own.iter().filter(|v| self.paint[**v].team).count() * 2 > own.len();
+                let same = own.iter().filter(|v| self.paint[**v].team == team);
+                let sum = same.clone().map(|v| self.paint[*v].color).sum::<Vec3>();
+                Paint {
+                    color: sum / same.count().max(1) as f32,
+                    team,
+                }
+            })
+            .collect();
+        let mut seen = bevy::platform::collections::HashSet::<[usize; 3]>::default();
+        let indices = self
+            .indices
+            .chunks_exact(3)
+            .map(|t| [of[t[0] as usize], of[t[1] as usize], of[t[2] as usize]])
+            .filter(|t| {
+                let mut key = t.map(|c| groups[c as usize].0);
+                if key[0] == key[1] || key[1] == key[2] || key[2] == key[0] {
+                    return false;
+                }
+                // The same triangle from the other side stays, a second copy goes.
+                let least = (0..3).min_by_key(|i| key[*i]).unwrap();
+                key.rotate_left(least);
+                seen.insert(key)
+            })
+            .flatten()
+            .collect();
+        Self {
+            frames,
+            paint,
+            indices,
+        }
+    }
+
+    /// A box, for tracers and the like.
+    pub fn block(half: Vec3, middle: Vec3, color: Vec3, team: bool) -> Self {
+        let mut model = Self {
+            frames: vec![Vec::new()],
+            ..Self::default()
+        };
+        for axis in 0..3 {
+            for sign in [-1.0f32, 1.0] {
+                let mut normal = Vec3::ZERO;
+                normal[axis] = sign;
+                let (u, v) = (normal.zxy(), normal.yzx());
+                let first = model.paint.len() as u32;
+                for (a, b) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                    let corner = normal + (u * a + v * b) * sign;
+                    model.frames[0].push((middle + corner * half, normal));
+                    model.paint.push(Paint { color, team });
+                }
+                let order = if sign > 0.0 {
+                    [0, 1, 2, 0, 2, 3]
+                } else {
+                    [0, 2, 1, 0, 3, 2]
+                };
+                model.indices.extend(order.map(|i| i + first));
+            }
+        }
+        model
+    }
+
+    /// A flat ring on the ground.
+    pub fn ring(inner: f32, outer: f32, corners: u32) -> Self {
+        let mut model = Self {
+            frames: vec![Vec::new()],
+            ..Self::default()
+        };
+        for i in 0..corners {
+            let (s, c) = (i as f32 * std::f32::consts::TAU / corners as f32).sin_cos();
+            for r in [inner, outer] {
+                model.frames[0].push((Vec3::new(c * r, 0.0, s * r), Vec3::Y));
+                model.paint.push(Paint {
+                    color: Vec3::ONE,
+                    team: true,
+                });
+            }
+            let (a, b) = (i * 2, (i + 1) % corners * 2);
+            model.indices.extend([a, b, a + 1, a + 1, b, b + 1]);
+        }
+        model
+    }
+
+    /// A rough ball.
+    pub fn ball(rings: u32) -> Self {
+        let mut model = Self {
+            frames: vec![Vec::new()],
+            ..Self::default()
+        };
+        let around = rings * 2;
+        for r in 0..=rings {
+            let (s, c) = (r as f32 * std::f32::consts::PI / rings as f32).sin_cos();
+            for a in 0..around {
+                let (sa, ca) = (a as f32 * std::f32::consts::TAU / around as f32).sin_cos();
+                let p = Vec3::new(s * ca, c, s * sa);
+                model.frames[0].push((p, p));
+                model.paint.push(Paint {
+                    color: Vec3::ONE,
+                    team: true,
+                });
+                if r < rings {
+                    let (b, down) = ((a + 1) % around, around);
+                    let row = r * around;
+                    model.indices.extend([
+                        row + a,
+                        row + b,
+                        row + down + a,
+                        row + b,
+                        row + down + b,
+                        row + down + a,
+                    ]);
+                }
+            }
+        }
+        model
+    }
+}
+
+use bevy::math::Vec3Swizzles;

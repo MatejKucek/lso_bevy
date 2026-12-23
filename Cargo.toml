@@ -1,0 +1,32 @@
+[package]
+name = "lso_bevy"
+version = "0.1.0"
+edition = "2024"
+default-run = "lso_bevy"
+
+[dependencies]
+bevy = { version = "0.20.1", features = ["jpeg"] }
+# Already part of Bevy; used directly to bake models and to fill GPU buffers.
+bytemuck = { version = "1", features = ["derive"] }
+gltf = { version = "1.4", default-features = false, features = ["names", "utils"] }
+# The simulation has its own thread pool, so a long tick never holds up Bevy's render tasks.
+rayon = "1"
+
+# Bevy hands systems their data as arguments, so they have many, with long types.
+[lints.clippy]
+too_many_arguments = "allow"
+type_complexity = "allow"
+
+# Light optimisation for our code, full for dependencies: fast rebuilds, playable speed.
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 3
+debug = false
+
+[profile.release]
+codegen-units = 16
+incremental = true
+debug = false

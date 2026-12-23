@@ -1,0 +1,701 @@
+//! Roads, walls, trenches and level land, which are drawn with the mouse; the market (M); and the card of the
+//! chosen building.
+
+use super::panel::{CARD, FAINT, HOVERED, LACKING, ON, TEXT, card, text};
+use super::select::{Pointer, Selection};
+use super::{Battle, PLAYER};
+use crate::sim::Building;
+use crate::sim::buildings::BuildingKind;
+use crate::sim::orders::Command;
+use crate::sim::runner::{Runner, Snapshot};
+use crate::sim::units::Good;
+use crate::sim::works::market::{LOAD, MOST_RUNS, PEOPLE, Run};
+use crate::sim::works::trench::{self, Trench};
+use crate::sim::works::{Job, level, roads, territory, walls};
+use bevy::math::vec3;
+use bevy::prelude::*;
+use bevy::ui::UiGlobalTransform;
+use bevy::window::PrimaryWindow;
+
+/// Things that are drawn from one place to another.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tool {
+    Road,
+    Trench,
+    Level,
+    Wall(BuildingKind),
+}
+
+impl Tool {
+    pub fn name(self) -> &'static str {
+        match self {
+            Tool::Road => "Road",
+            Tool::Trench => "Trench",
+            Tool::Level => "Level ground",
+            Tool::Wall(kind) => kind.def().name,
+        }
+    }
+
+    pub fn about(self) -> &'static str {
+        match self {
+            Tool::Road => "$8 per 100 m",
+            Tool::Trench => "dug by the chosen infantry",
+            Tool::Level => "done by workers",
+            Tool::Wall(_) => "",
+        }
+    }
+
+    /// The next piece begins where this one ends.
+    fn goes_on(self) -> bool {
+        matches!(self, Tool::Road) || matches!(self, Tool::Wall(kind) if !kind.is_gate())
+    }
+}
+
+/// What is being drawn, and what there is to say about it.
+#[derive(Resource, Default)]
+pub struct Draft {
+    tool: Option<Tool>,
+    from: Option<Vec2>,
+    /// The mouse button is still down since it began.
+    dragged: bool,
+    pub words: String,
+    fits: bool,
+    frames: Vec<[Vec2; 4]>,
+}
+
+const FITS: Color = Color::linear_rgb(0.2, 3.0, 0.5);
+const REFUSED: Color = Color::linear_rgb(4.0, 0.4, 0.2);
+const WORK: Color = Color::linear_rgb(3.0, 2.0, 0.3);
+
+fn band(a: Vec2, b: Vec2, half: f32) -> [Vec2; 4] {
+    let side = (b - a).normalize_or(Vec2::X).perp() * half;
+    [a - side, b - side, b + side, a + side]
+}
+
+/// Whether it can be there and what it costs, or why it cannot.
+fn check(
+    state: &Snapshot,
+    tool: Tool,
+    from: Vec2,
+    to: Vec2,
+) -> (Result<String, &'static str>, Vec<[Vec2; 4]>) {
+    let (Some(map), Some(terrain)) = (state.map.as_deref(), state.terrain.as_deref()) else {
+        return (Err(""), Vec::new());
+    };
+    let standing = || state.buildings.iter().map(|b| &b.1);
+    let side = &state.economy.side[PLAYER as usize];
+    let length = from.distance(to);
+    let paid = |words: String, money: i32, people: i32| {
+        if side.can_pay(money, people) {
+            Ok(words)
+        } else {
+            Err("not enough money or people")
+        }
+    };
+    match tool {
+        Tool::Road => {
+            let plan = roads::plan(&state.works.roads, terrain, map, &[from, to]);
+            match plan {
+                Ok(plan) => {
+                    let price = roads::price(&plan);
+                    let frames = plan.iter().map(|r| band(r.a, r.b, roads::HALF)).collect();
+                    (paid(format!("{length:.0} m, ${price}"), price, 0), frames)
+                }
+                Err(why) => (Err(why), vec![band(from, to, roads::HALF)]),
+            }
+        }
+        Tool::Wall(kind) => {
+            let roads = &state.works.roads;
+            match walls::plan(map, terrain, roads, standing, (kind, PLAYER), from, to) {
+                Ok(plan) => {
+                    let frame = |t: &walls::Tile| {
+                        let half = t.kind.def().half;
+                        let out = Vec2::from_angle(t.yaw) * half.x;
+                        band(t.at - out, t.at + out, half.y)
+                    };
+                    let frames = plan.iter().map(frame).collect();
+                    let foreign = |at| is_foreign(state, at);
+                    if plan.iter().any(|t| foreign(t.at)) {
+                        return (Err("the land of an enemy"), frames);
+                    }
+                    let (money, people) = walls::price(&plan);
+                    let steel: i32 = plan.iter().map(|t| t.kind.def().cost.goods[0]).sum();
+                    let steel = match steel {
+                        0 => String::new(),
+                        n => format!(", {n} steel"),
+                    };
+                    (
+                        paid(format!("{length:.0} m, ${money}{steel}"), money, people),
+                        frames,
+                    )
+                }
+                Err(why) => (Err(why), vec![band(from, to, 1.0)]),
+            }
+        }
+        Tool::Trench => {
+            let line = Trench::new(PLAYER, from, to);
+            let fits = trench::fits(map, &state.works.trenches, &line);
+            let words = fits.map(|()| format!("{length:.0} m"));
+            (words, vec![band(from, to, 2.0)])
+        }
+        Tool::Level => {
+            let area = level::area(PLAYER, from, to);
+            let others = state.works.levels.iter().copied();
+            let fits = level::fits(terrain, &state.pits, others, standing(), &area);
+            let (lo, hi) = (area.min, area.max);
+            let size = hi - lo;
+            let words = fits.map(|()| {
+                format!(
+                    "{:.0} x {:.0} m, as high as at its beginning",
+                    size.x, size.y
+                )
+            });
+            let frame = [lo, Vec2::new(hi.x, lo.y), hi, Vec2::new(lo.x, hi.y)];
+            (words, vec![frame])
+        }
+    }
+}
+
+/// The land there belongs to an enemy.
+pub fn is_foreign(state: &Snapshot, at: Vec2) -> bool {
+    let works = &state.works;
+    let owner = works.claims.get(territory::cell(works.claimed, at));
+    owner.is_some_and(|o| territory::is_hostile(*o, &state.relations, PLAYER))
+}
+
+/// Drag from one end to the other, or click both. Roads and walls go on from there until a right click.
+pub fn draw(
+    buttons: Res<ButtonInput<MouseButton>>,
+    keys: Res<ButtonInput<KeyCode>>,
+    battle: Res<Battle>,
+    runner: Res<Runner>,
+    selection: Res<Selection>,
+    mut pointer: ResMut<Pointer>,
+    mut draft: ResMut<Draft>,
+) {
+    let Some(tool) = pointer.drawing else {
+        if draft.tool.is_some() {
+            *draft = Draft::default();
+        }
+        return;
+    };
+    if draft.tool != Some(tool) {
+        *draft = Draft {
+            tool: Some(tool),
+            ..default()
+        };
+    }
+    let state = &battle.snapshot;
+    let free = !pointer.on_panel;
+    if buttons.just_pressed(MouseButton::Right) && free && draft.from.take().is_none() {
+        pointer.disarm();
+        return;
+    }
+    let (Some(from), Some(at)) = (draft.from.or(pointer.ground), pointer.ground) else {
+        return;
+    };
+    let mut ends = false;
+    if buttons.just_pressed(MouseButton::Left) && free {
+        ends = draft.from.is_some();
+        if !ends {
+            (draft.from, draft.dragged) = (Some(at), true);
+        }
+    }
+    if buttons.just_released(MouseButton::Left) && std::mem::take(&mut draft.dragged) {
+        ends = from.distance(at) > 8.0;
+    }
+    if draft.from.is_none() {
+        draft.frames.clear();
+        draft.words = format!("{}: drag it from one end to the other", tool.name());
+        return;
+    }
+    let (words, frames) = check(state, tool, from, at);
+    draft.frames = frames;
+    draft.fits = words.is_ok();
+    let words = words.unwrap_or_else(str::to_owned);
+    draft.words = format!("{}: {words}", tool.name());
+    if !ends || !draft.fits {
+        return;
+    }
+    let owner = PLAYER;
+    runner.send(Command::Works(match tool {
+        Tool::Road => Job::Road {
+            owner,
+            through: vec![from, at],
+        },
+        Tool::Wall(kind) => Job::Wall {
+            owner,
+            kind,
+            from,
+            to: at,
+        },
+        Tool::Trench => Job::Trench {
+            owner,
+            units: selection.units.iter().copied().collect(),
+            from,
+            to: at,
+        },
+        Tool::Level => Job::Level {
+            owner,
+            from,
+            to: at,
+        },
+    }));
+    draft.from = tool.goes_on().then_some(at);
+    if !tool.goes_on() && !keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) {
+        pointer.disarm();
+    }
+}
+
+/// Outlines of what is drawn, and of what is being dug.
+pub fn show(battle: Res<Battle>, draft: Res<Draft>, mut gizmos: Gizmos) {
+    let state = &battle.snapshot;
+    let flat = |p: Vec2| vec3(p.x, battle.terrain.top(p) + 0.5, p.y);
+    let mut frame = |corners: &[Vec2; 4], color: Color| {
+        for i in 0..4 {
+            let (a, b) = (corners[i], corners[(i + 1) % 4]);
+            let steps = (a.distance(b) / 6.0).ceil().max(1.0) as i32;
+            let line = (0..=steps).map(|i| flat(a.lerp(b, i as f32 / steps as f32)));
+            gizmos.linestrip(line, color);
+        }
+    };
+    let color = if draft.fits { FITS } else { REFUSED };
+    draft.frames.iter().for_each(|f| frame(f, color));
+    for area in state.works.levels.iter().filter(|a| a.owner == PLAYER) {
+        let (lo, hi) = (area.min, area.max);
+        let corners = [lo, Vec2::new(hi.x, lo.y), hi, Vec2::new(lo.x, hi.y)];
+        frame(&corners, WORK);
+    }
+    let trenches = state.works.trenches.iter();
+    for t in trenches.filter(|t| t.owner == PLAYER && !t.is_done()) {
+        frame(&band(t.a, t.b, 2.0), WORK);
+    }
+}
+
+/// Infantry that is sent to an own bunker goes in, and lines up in a trench. Says whether there was one.
+pub fn send_in(
+    runner: &Runner,
+    state: &Snapshot,
+    over: Option<(Entity, Building)>,
+    goal: Vec2,
+    units: &[Entity],
+) -> bool {
+    if let Some((building, b)) = over {
+        if b.owner == PLAYER && b.done && b.kind.is_post() {
+            runner.send(Command::Works(Job::Enter {
+                units: units.to_vec(),
+                building,
+            }));
+            return true;
+        }
+        return false;
+    }
+    let mut trenches = state.works.trenches.iter();
+    let there = trenches.any(|t| t.owner == PLAYER && t.distance(goal) < trench::WIDE);
+    if there {
+        runner.send(Command::Works(Job::Man {
+            units: units.to_vec(),
+            at: goal,
+        }));
+    }
+    there
+}
+
+#[derive(Component, Clone, Copy, PartialEq, Debug)]
+pub enum Press {
+    /// One load of the good with this number, or people.
+    Trade(usize, bool),
+    Demolish,
+    WholeWall,
+    Mend,
+    First,
+    Leave,
+    /// Changes the level at which a store buys or sells.
+    Limit(usize, bool, i32),
+}
+
+/// When a part of the sheets is shown.
+#[derive(Component, Clone, Copy)]
+pub enum When {
+    Market,
+    Own,
+    Done,
+    Store,
+    Wall,
+    Post,
+}
+
+#[derive(Component, Clone, Copy)]
+pub enum Words {
+    Price(usize),
+    Stock(usize),
+    Offer(usize, bool),
+    Runs,
+    Title,
+    State,
+    Goods(usize),
+    Level(usize, bool),
+}
+
+#[derive(Component)]
+pub struct Sheet;
+
+/// The market sheet is open.
+#[derive(Resource, Default)]
+pub struct Open(pub bool);
+
+const NAMES: [&str; 4] = ["Steel", "Oil", "Chips", "Men"];
+/// People that are hired or let go at a time, and by how much levels change.
+const HEADS: i32 = 10;
+const NOTCH: i32 = 20;
+
+pub fn setup(mut commands: Commands) {
+    commands.insert_resource(Open::default());
+    let column = Node {
+        position_type: PositionType::Absolute,
+        right: px(12),
+        top: px(56),
+        flex_direction: FlexDirection::Column,
+        align_items: AlignItems::FlexEnd,
+        row_gap: px(8),
+        ..default()
+    };
+    let sheet = |when: When| {
+        let node = Node {
+            flex_direction: FlexDirection::Column,
+            padding: UiRect::all(px(8)),
+            border_radius: BorderRadius::all(px(6)),
+            display: Display::None,
+            ..default()
+        };
+        let shade = BackgroundColor(Color::srgba(0.02, 0.03, 0.04, 0.80));
+        (Sheet, when, node, shade)
+    };
+    let line = || Node {
+        align_items: AlignItems::Center,
+        ..default()
+    };
+    // A field of fixed width, so that columns stand below each other.
+    let field = |width: f32| card(width, 24.0);
+    commands.spawn(column).with_children(|column| {
+        column.spawn(sheet(When::Market)).with_children(|sheet| {
+            sheet.spawn(card(464.0, 24.0)).with_child(text(
+                "Market   (M closes it)".into(),
+                15.0,
+                TEXT,
+            ));
+            for (g, name) in NAMES.iter().enumerate() {
+                sheet.spawn(line()).with_children(|row| {
+                    row.spawn(field(54.0))
+                        .with_child(text((*name).into(), 13.0, TEXT));
+                    row.spawn(field(48.0))
+                        .with_child((Words::Price(g), text(String::new(), 13.0, FAINT)));
+                    row.spawn(field(84.0))
+                        .with_child((Words::Stock(g), text(String::new(), 13.0, FAINT)));
+                    for buy in [true, false] {
+                        row.spawn((Press::Trade(g, buy), field(128.0), BackgroundColor(CARD)))
+                            .with_child((Words::Offer(g, buy), text(String::new(), 13.0, TEXT)));
+                    }
+                });
+            }
+            sheet
+                .spawn(card(464.0, 22.0))
+                .with_child((Words::Runs, text(String::new(), 12.0, FAINT)));
+            let hint = "Trucks carry it to and from the edge of the map. Shift: five";
+            sheet
+                .spawn(card(464.0, 20.0))
+                .with_child(text(hint.into(), 12.0, FAINT));
+        });
+        column.spawn(sheet(When::Own)).with_children(|sheet| {
+            sheet
+                .spawn(card(464.0, 24.0))
+                .with_child((Words::Title, text(String::new(), 15.0, TEXT)));
+            sheet
+                .spawn(card(464.0, 22.0))
+                .with_child((Words::State, text(String::new(), 13.0, FAINT)));
+            for g in 0..PEOPLE {
+                sheet.spawn((When::Store, line())).with_children(|row| {
+                    row.spawn(field(108.0))
+                        .with_child((Words::Goods(g), text(String::new(), 13.0, TEXT)));
+                    for sell in [false, true] {
+                        for by in [-NOTCH, NOTCH] {
+                            if by > 0 {
+                                row.spawn(field(100.0)).with_child((
+                                    Words::Level(g, sell),
+                                    text(String::new(), 12.0, FAINT),
+                                ));
+                            }
+                            let words = if by < 0 { "-" } else { "+" };
+                            row.spawn((
+                                Press::Limit(g, sell, by),
+                                field(22.0),
+                                BackgroundColor(CARD),
+                            ))
+                            .with_child(text(
+                                words.into(),
+                                13.0,
+                                TEXT,
+                            ));
+                        }
+                    }
+                });
+            }
+            let mut buttons = |list: &[(Press, When, &str)]| {
+                sheet.spawn(line()).with_children(|row| {
+                    for (press, when, words) in list {
+                        row.spawn((*press, *when, field(150.0), BackgroundColor(CARD)))
+                            .with_child(text((*words).into(), 13.0, TEXT));
+                    }
+                });
+            };
+            buttons(&[
+                (Press::Demolish, When::Own, "Demolish   Del"),
+                (Press::Mend, When::Done, "Repair"),
+                (Press::First, When::Own, "Deliver first"),
+            ]);
+            buttons(&[
+                (Press::WholeWall, When::Wall, "Whole wall   Shift+Del"),
+                (Press::Leave, When::Post, "Everybody out"),
+            ]);
+        });
+    });
+}
+
+fn chosen(state: &Snapshot, selection: &Selection) -> Option<(Entity, Building, f32)> {
+    let id = selection.building?;
+    let mut all = state.buildings.iter();
+    all.find(|b| b.0 == id && b.1.owner == PLAYER).copied()
+}
+
+/// Mouse and keys on the sheets. The rest of the game does not see clicks on them.
+pub fn press(
+    keys: Res<ButtonInput<KeyCode>>,
+    buttons: Res<ButtonInput<MouseButton>>,
+    window: Option<Single<&Window, With<PrimaryWindow>>>,
+    battle: Res<Battle>,
+    runner: Res<Runner>,
+    selection: Res<Selection>,
+    mut pointer: ResMut<Pointer>,
+    mut open: ResMut<Open>,
+    sheets: Query<(&ComputedNode, &UiGlobalTransform), With<Sheet>>,
+    mut parts: Query<(
+        &Press,
+        &ComputedNode,
+        &UiGlobalTransform,
+        &mut BackgroundColor,
+    )>,
+) {
+    if keys.just_pressed(KeyCode::KeyM) {
+        open.0 = !open.0;
+    }
+    if keys.just_pressed(KeyCode::Escape) {
+        open.0 = false;
+    }
+    let state = &battle.snapshot;
+    let building = chosen(state, &selection);
+    if !open.0 && building.is_none() {
+        return;
+    }
+    let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    let at = window.and_then(|w| w.physical_cursor_position());
+    let hit = |node: &ComputedNode, place: &UiGlobalTransform| {
+        node.size().min_element() > 0.0 && at.is_some_and(|at| node.contains_point(*place, at))
+    };
+    pointer.on_panel |= sheets.iter().any(|(node, place)| hit(node, place));
+    let mut pressed = None;
+    for (press, node, place, mut color) in &mut parts {
+        let over = hit(node, place);
+        if over && buttons.just_pressed(MouseButton::Left) {
+            pressed = Some(*press);
+        }
+        let on = building.is_some_and(|(_, b, _)| match press {
+            Press::Mend => b.care.mend,
+            Press::First => b.care.first,
+            _ => false,
+        });
+        let shade = if on {
+            ON
+        } else if over {
+            HOVERED
+        } else {
+            CARD
+        };
+        color.set_if_neq(BackgroundColor(shade));
+    }
+    if keys.just_pressed(KeyCode::Delete) {
+        pressed = Some(if shift {
+            Press::WholeWall
+        } else {
+            Press::Demolish
+        });
+    }
+    let owner = PLAYER;
+    let job = match (pressed, building) {
+        (Some(Press::Trade(PEOPLE, buy)), _) => Job::People {
+            owner,
+            buy,
+            count: HEADS,
+        },
+        (Some(Press::Trade(g, buy)), _) => Job::Trade {
+            owner,
+            building: building.filter(|(_, b, _)| b.kind.stores()).map(|b| b.0),
+            good: Good::ALL[g],
+            buy,
+        },
+        (Some(press), Some((building, b, _))) => match press {
+            Press::Demolish | Press::WholeWall => Job::Demolish {
+                owner,
+                building,
+                line: press == Press::WholeWall,
+            },
+            Press::Mend => Job::Mend {
+                owner,
+                building,
+                on: !b.care.mend,
+            },
+            Press::First => Job::First {
+                owner,
+                building,
+                on: !b.care.first,
+            },
+            Press::Limit(g, sell, by) => {
+                let change = |level: i32, on: bool| level + if on { by } else { 0 };
+                Job::Limits {
+                    owner,
+                    building,
+                    good: Good::ALL[g],
+                    buy: change(b.care.buy[g], !sell),
+                    sell: change(b.care.sell[g], sell),
+                }
+            }
+            _ => Job::Leave { owner, building },
+        },
+        _ => return,
+    };
+    let trades = matches!(job, Job::Trade { .. } | Job::People { .. });
+    for _ in 0..if shift && trades { 5 } else { 1 } {
+        runner.send(Command::Works(job.clone()));
+    }
+}
+
+fn say(
+    words: Words,
+    state: &Snapshot,
+    building: Option<&(Entity, Building, f32)>,
+) -> (String, bool) {
+    let market = &state.works.market;
+    let side = &state.economy.side[PLAYER as usize];
+    let plain = |words: String| (words, false);
+    // At a trade depot it is cheaper.
+    let depot = match building {
+        Some((_, b, _)) if b.kind.stores() => b.kind == BuildingKind::TradeDepot,
+        _ => state
+            .buildings
+            .iter()
+            .any(|(_, b, _)| b.owner == PLAYER && b.done && b.kind == BuildingKind::TradeDepot),
+    };
+    match words {
+        Words::Price(g) => plain(format!("${}", market.price[g])),
+        Words::Stock(PEOPLE) => plain(format!("have {:.0}", side.people.floor())),
+        Words::Stock(g) => plain(format!("have {}", side.stock[g])),
+        Words::Offer(PEOPLE, buy) => {
+            let sum = market.price[PEOPLE] * HEADS;
+            if buy {
+                let short = side.money < f64::from(market.price[PEOPLE]);
+                (format!("hire {HEADS}  ${sum}"), short)
+            } else {
+                (format!("let go {HEADS}  ${sum}"), side.people < 1.0)
+            }
+        }
+        Words::Offer(g, buy) => {
+            let sum = market.with_fee(Good::ALL[g], buy, depot) * LOAD;
+            if buy {
+                (format!("buy {LOAD}  ${sum}"), side.money < f64::from(sum))
+            } else {
+                (format!("sell {LOAD}  ${sum}"), side.stock[g] < LOAD)
+            }
+        }
+        Words::Runs => {
+            let own = market.runs.iter().filter(|r| r.owner == PLAYER);
+            let (buy, sell): (Vec<&Run>, Vec<&Run>) = own.partition(|r| r.buy);
+            plain(format!(
+                "On the way: {} trucks bring goods, {} fetch some (most {MOST_RUNS})",
+                buy.iter().filter(|r| !r.back).count(),
+                sell.len()
+            ))
+        }
+        _ => {
+            let Some((_, b, health)) = building else {
+                return plain(String::new());
+            };
+            let def = b.kind.def();
+            match words {
+                Words::Title if b.done => plain(def.name.into()),
+                Words::Title => plain(format!("Site: {}", def.name)),
+                Words::State => {
+                    let share = health.clamp(0.0, 1.0);
+                    let mut line =
+                        format!("{:.0} of {} health", share * def.health as f32, def.health);
+                    if b.kind.is_post() {
+                        line += &format!("   {} of 8 people inside", b.care.guests);
+                    }
+                    let limits = if b.done { def.room } else { def.cost.goods };
+                    if !b.kind.stores() || !b.done {
+                        for g in (0..3).filter(|g| limits[*g] > 0) {
+                            line += &format!("   {} {}/{}", NAMES[g], b.stock[g], limits[g]);
+                        }
+                    }
+                    (line, share < 0.5 && b.done)
+                }
+                Words::Goods(g) => plain(format!("{} {}/{}", NAMES[g], b.stock[g], def.room[g])),
+                Words::Level(g, sell) => plain(match (sell, b.care.buy[g], b.care.sell[g]) {
+                    (false, 0, _) => "never buy".into(),
+                    (false, n, _) => format!("buy to {n}"),
+                    (true, _, 0) => "never sell".into(),
+                    (true, _, n) => format!("sell over {n}"),
+                }),
+                _ => plain(String::new()),
+            }
+        }
+    }
+}
+
+pub fn write(
+    battle: Res<Battle>,
+    selection: Res<Selection>,
+    open: Res<Open>,
+    mut parts: Query<(&When, &mut Node)>,
+    mut words: Query<(&Words, &mut Text, &mut TextColor)>,
+) {
+    let state = &battle.snapshot;
+    let building = chosen(state, &selection);
+    for (when, mut node) in &mut parts {
+        let b = building.map(|b| b.1);
+        let on = match when {
+            When::Market => open.0,
+            When::Own => b.is_some(),
+            When::Done => b.is_some_and(|b| b.done),
+            When::Store => b.is_some_and(|b| b.done && b.kind.stores()),
+            When::Wall => b.is_some_and(|b| b.kind.is_wall()),
+            When::Post => b.is_some_and(|b| b.done && b.kind.is_post()),
+        };
+        let display = if on { Display::Flex } else { Display::None };
+        if node.display != display {
+            node.display = display;
+        }
+    }
+    if !open.0 && building.is_none() {
+        return;
+    }
+    for (what, mut text, mut color) in &mut words {
+        let (new, lacking) = say(*what, state, building.as_ref());
+        if text.0 != new {
+            text.0 = new;
+        }
+        let usual = match what {
+            Words::Offer(..) | Words::Title | Words::Goods(_) => TEXT,
+            _ => FAINT,
+        };
+        color.set_if_neq(TextColor(if lacking { LACKING } else { usual }));
+    }
+}

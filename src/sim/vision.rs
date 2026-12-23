@@ -1,0 +1,382 @@
+//! What each side sees: fog of war with hills in the way, radar, sonar and their jamming. Ports the rules of
+//! `FogOfWarSystem` and `RadarSystem`.
+
+use super::buildings::VISION;
+use super::units::Domain;
+use super::weapons::layer;
+use super::{Building, Height, Land, OWNERS, Pos, Seen, Unit};
+use crate::nav::Nav;
+use bevy::math::{IVec2, Vec2, ivec2};
+use bevy::prelude::*;
+use rayon::prelude::*;
+use std::sync::atomic::{AtomicU8, AtomicU32, Ordering::Relaxed};
+
+/// Side of a cell in metres.
+pub const CELL: f32 = 32.0;
+/// Eyes above the ground: people, vehicles and buildings; and what of a target sticks out.
+const EYES: f32 = 2.0;
+const ROOF: f32 = 14.0;
+const BODY: f32 = 2.0;
+/// Every side's view is worked out anew this often.
+const EVERY: u32 = 8;
+/// Ticks between two sweeps of a radar.
+const SWEEP: u32 = 8;
+/// How far a building site sees.
+const SITE_VISION: f32 = 100.0;
+
+#[derive(Resource)]
+pub struct Vision {
+    pub size: IVec2,
+    /// Bits of the owners who see each cell now, and of those who have ever seen it.
+    pub visible: Vec<u8>,
+    pub known: Vec<u8>,
+    /// Everybody sees everything.
+    pub open: bool,
+    /// Height of the ground in the middle of each cell.
+    ground: Vec<f32>,
+    /// The farthest that anybody sees from each cell, in eighths of a metre, and the height of those eyes.
+    eyes: Vec<AtomicU32>,
+    mark: Vec<AtomicU8>,
+    viewers: Vec<(u32, f32, f32)>,
+    disc: Vec<Ray>,
+}
+
+/// A cell of the disc around a viewer, nearest first.
+#[derive(Clone, Copy)]
+struct Ray {
+    at: IVec2,
+    distance: f32,
+    /// The cell in front of it as seen from the middle.
+    before: u32,
+}
+
+/// Longest view the disc is made for.
+const FARTHEST: f32 = 2000.0;
+
+impl Vision {
+    pub fn new(land: &Land, map: Vec2) -> Self {
+        let size = (map / CELL).ceil().as_ivec2();
+        let count = (size.x * size.y) as usize;
+        let mut vision = Self {
+            size,
+            visible: vec![0; count],
+            known: vec![0; count],
+            open: false,
+            ground: vec![0.0; count],
+            eyes: (0..count).map(|_| AtomicU32::new(0)).collect(),
+            mark: (0..count).map(|_| AtomicU8::new(0)).collect(),
+            viewers: Vec::new(),
+            disc: disc((FARTHEST / CELL) as i32),
+        };
+        vision.survey(land, Vec2::ZERO, map);
+        vision
+    }
+
+    /// Lets everybody see everything.
+    pub fn show_all(&mut self) {
+        self.open = true;
+        self.visible.fill(u8::MAX);
+        self.known.fill(u8::MAX);
+    }
+
+    /// Takes over the heights of the land.
+    pub fn survey(&mut self, land: &Land, min: Vec2, max: Vec2) {
+        let lo = (min / CELL).floor().as_ivec2().max(IVec2::ZERO);
+        let hi = (max / CELL).floor().as_ivec2().min(self.size - 1);
+        for y in lo.y..=hi.y {
+            for x in lo.x..=hi.x {
+                let middle = (ivec2(x, y).as_vec2() + 0.5) * CELL;
+                self.ground[(y * self.size.x + x) as usize] = land.terrain.top(middle);
+            }
+        }
+    }
+
+    fn index(&self, p: Vec2) -> usize {
+        let c = (p / CELL)
+            .floor()
+            .as_ivec2()
+            .clamp(IVec2::ZERO, self.size - 1);
+        (c.y * self.size.x + c.x) as usize
+    }
+
+    /// Owners who see this place.
+    pub fn at(&self, p: Vec2) -> u8 {
+        if self.open {
+            return u8::MAX;
+        }
+        self.visible[self.index(p)]
+    }
+
+    /// Owners who have ever seen it.
+    pub fn known_at(&self, p: Vec2) -> u8 {
+        if self.open {
+            return u8::MAX;
+        }
+        self.known[self.index(p)]
+    }
+
+    fn note(&self, p: Vec2, reach: f32, height: f32) {
+        let value = ((reach.min(FARTHEST - CELL) * 8.0) as u32) << 12 | (height as u32).min(4095);
+        self.eyes[self.index(p)].fetch_max(value, Relaxed);
+    }
+
+    /// Marks what is seen from the middle of a cell: a cell is hidden if one in front of it stands higher
+    /// in the view.
+    fn sweep(&self, from: u32, reach: f32, eyes: f32, slope: &mut Vec<f32>) {
+        let middle = ivec2(from as i32 % self.size.x, from as i32 / self.size.x);
+        let eyes = self.ground[from as usize] + eyes;
+        slope.clear();
+        for ray in &self.disc {
+            if ray.distance > reach {
+                break;
+            }
+            let c = middle + ray.at;
+            let before = slope.get(ray.before as usize).copied().unwrap_or(f32::MIN);
+            if c.cmplt(IVec2::ZERO).any() || c.cmpge(self.size).any() {
+                slope.push(before);
+                continue;
+            }
+            let i = (c.y * self.size.x + c.x) as usize;
+            let ground = self.ground[i] - eyes;
+            let away = ray.distance.max(CELL * 0.5);
+            if (ground + BODY) / away >= before || ray.distance < CELL * 1.5 {
+                self.mark[i].store(1, Relaxed);
+            }
+            slope.push(before.max(ground / away));
+        }
+    }
+}
+
+fn disc(radius: i32) -> Vec<Ray> {
+    let mut cells: Vec<IVec2> = (-radius..=radius)
+        .flat_map(|y| (-radius..=radius).map(move |x| ivec2(x, y)))
+        .filter(|c| c.length_squared() <= radius * radius)
+        .collect();
+    cells.sort_by_key(|c| (c.length_squared(), c.y, c.x));
+    let place: std::collections::HashMap<IVec2, u32> =
+        cells.iter().zip(0..).map(|(c, i)| (*c, i)).collect();
+    cells
+        .iter()
+        .map(|c| {
+            let far = c.as_vec2().length();
+            let before = if far < 1.5 {
+                u32::MAX
+            } else {
+                let inner = (c.as_vec2() * ((far - 1.0) / far)).round().as_ivec2();
+                place[&inner]
+            };
+            Ray {
+                at: *c,
+                distance: far * CELL,
+                before,
+            }
+        })
+        .collect()
+}
+
+/// Works out what one side sees, another one each tick.
+pub fn look(
+    nav: Res<Nav>,
+    land: Res<Land>,
+    mut vision: ResMut<Vision>,
+    units: Query<(&Pos, &Unit, &Height)>,
+    buildings: Query<&Building>,
+    events: Res<super::Events>,
+) {
+    let vision = &mut *vision;
+    for (min, max) in &events.dug {
+        vision.survey(&land, *min, *max);
+    }
+    if vision.open {
+        return;
+    }
+    // In the first tick everybody opens their eyes.
+    let owners = if nav.tick <= 1 {
+        0..OWNERS as u8
+    } else {
+        let owner = (nav.tick % EVERY) as u8;
+        owner..owner + 1
+    };
+    for owner in owners {
+        vision.eyes.par_iter_mut().with_min_len(8192).for_each(|e| {
+            *e.get_mut() = 0;
+        });
+        let mut nobody = true;
+        {
+            let vision = &*vision;
+            if let Some((at, unit, height)) = units.contiguous_iter().unwrap().next() {
+                nobody = !(at, unit, height)
+                    .into_par_iter()
+                    .with_min_len(4096)
+                    .map(|(at, unit, height)| {
+                        if unit.owner != owner {
+                            return false;
+                        }
+                        let def = unit.kind.def();
+                        // A diver sees nothing above him, and an aircraft on the ground no more than a car.
+                        let reach = match def.domain {
+                            Domain::Air if height.now < 2.0 => 300.0,
+                            _ => def.vision,
+                        };
+                        vision.note(at.0, reach, EYES + height.now.max(0.0));
+                        true
+                    })
+                    .reduce(|| false, |a, b| a | b);
+            }
+            for b in buildings.iter().filter(|b| b.owner == owner) {
+                let (reach, eyes) = if b.done {
+                    (VISION, ROOF)
+                } else {
+                    (SITE_VISION, EYES)
+                };
+                vision.note(b.at, reach, eyes);
+                nobody = false;
+            }
+        }
+        let bit = 1 << owner;
+        if nobody && !vision.visible.iter().any(|v| v & bit != 0) {
+            continue;
+        }
+        let mut viewers = std::mem::take(&mut vision.viewers);
+        viewers.clear();
+        viewers.extend(vision.eyes.iter_mut().zip(0..).filter_map(|(e, i)| {
+            let value = *e.get_mut();
+            (value > 0).then(|| (i, (value >> 12) as f32 / 8.0, (value & 4095) as f32))
+        }));
+        let view = &*vision;
+        viewers
+            .par_iter()
+            .with_min_len(16)
+            .for_each_init(Vec::new, |slope, (cell, reach, eyes)| {
+                view.sweep(*cell, *reach, *eyes, slope)
+            });
+        viewers.clear();
+        vision.viewers = viewers;
+        (&mut vision.visible, &mut vision.known, &mut vision.mark)
+            .into_par_iter()
+            .with_min_len(8192)
+            .for_each(|(visible, known, mark)| {
+                if std::mem::take(mark.get_mut()) != 0 {
+                    *visible |= bit;
+                    *known |= bit;
+                } else {
+                    *visible &= !bit;
+                }
+            });
+    }
+}
+
+/// A radar, sonar or jammer.
+#[derive(Clone, Copy)]
+struct Mast {
+    at: Vec2,
+    owner: u8,
+    reach: f32,
+}
+
+#[derive(Default)]
+pub struct Masts {
+    radars: Vec<Mast>,
+    sonars: Vec<Mast>,
+    jammers: Vec<Mast>,
+}
+
+/// Radars find everything but people, sonars what is in the water. A jammer blinds the radars of others for all
+/// that lies behind or within its circle.
+pub fn scan(
+    nav: Res<Nav>,
+    relations: Res<super::Relations>,
+    mut masts: Local<Masts>,
+    mut units: Query<(&Pos, &Unit, &Height, &mut Seen)>,
+    buildings: Query<&Building>,
+) {
+    let Some((at, unit, height, mut seen)) = units.contiguous_iter_mut().unwrap().next() else {
+        return;
+    };
+    let seen = seen.bypass_change_detection();
+    let masts = &mut *masts;
+    masts.radars.clear();
+    masts.sonars.clear();
+    masts.jammers.clear();
+    let mut add = |at: Vec2, owner: u8, radar: f32, sonar: f32, jams: f32| {
+        let lists = [
+            (&mut masts.radars, radar),
+            (&mut masts.sonars, sonar),
+            (&mut masts.jammers, jams),
+        ];
+        for (list, reach) in lists {
+            if reach > 0.0 {
+                list.push(Mast { at, owner, reach });
+            }
+        }
+    };
+    for b in buildings.iter().filter(|b| b.done) {
+        let def = b.kind.def();
+        add(b.at, b.owner, def.radar, def.sonar, def.jams);
+    }
+    for (row, unit) in unit.iter().enumerate() {
+        let def = unit.kind.def();
+        if def.radar + def.sonar + def.jams == 0.0 {
+            continue;
+        }
+        let flies = def.domain == Domain::Air;
+        // On the ground an aircraft keeps its radar off.
+        if flies && height[row].now < 2.0 {
+            continue;
+        }
+        let mut radar = def.radar;
+        if radar == super::units::AWACS_RADAR && flies {
+            radar = (radar + 5.0 * height[row].now).min(5000.0);
+        }
+        add(at[row].0, unit.owner, radar, def.sonar, def.jams);
+    }
+    let masts = &*masts;
+    let tick = nav.tick % SWEEP;
+    (at, unit, height, seen)
+        .into_par_iter()
+        .with_min_len(1024)
+        .enumerate()
+        .filter(|(row, _)| *row as u32 % SWEEP == tick)
+        .for_each(|(_, (at, unit, height, seen))| {
+            seen.found = 0;
+            let def = unit.kind.def();
+            if unit.kind.is_person() || (masts.radars.is_empty() && masts.sonars.is_empty()) {
+                return;
+            }
+            let layer = unit.kind.layer_at(height.now);
+            if layer != layer::SUBMERGED {
+                for radar in &masts.radars {
+                    if seen.found >> radar.owner & 1 != 0 || radar.owner == unit.owner {
+                        continue;
+                    }
+                    // Low flyers are found late.
+                    let low = def.domain == Domain::Air && height.now < 60.0;
+                    let reach = radar.reach * def.echo * if low { 0.5 } else { 1.0 };
+                    if at.0.distance_squared(radar.at) > reach * reach {
+                        continue;
+                    }
+                    let friends = relations.friends[radar.owner as usize];
+                    let jammed = masts.jammers.iter().any(|j| {
+                        friends >> j.owner & 1 == 0 && from_line(j.at, radar.at, at.0) < j.reach
+                    });
+                    if !jammed {
+                        seen.found |= 1 << radar.owner;
+                    }
+                }
+            }
+            if layer & (layer::SUBMERGED | layer::SURFACE) != 0 {
+                for sonar in &masts.sonars {
+                    if at.0.distance_squared(sonar.at) < (sonar.reach * def.echo).powi(2) {
+                        seen.found |= 1 << sonar.owner;
+                    }
+                }
+            }
+        });
+}
+
+/// Distance of `p` from the line between `a` and `b`.
+fn from_line(p: Vec2, a: Vec2, b: Vec2) -> f32 {
+    let way = b - a;
+    let share = ((p - a).dot(way) / way.length_squared().max(1e-6)).clamp(0.0, 1.0);
+    p.distance(a + way * share)
+}

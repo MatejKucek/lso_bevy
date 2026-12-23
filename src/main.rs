@@ -1,0 +1,436 @@
+//! `lso_bevy` starts a match against the machine; `lso_bevy clash [units]` lets two armies march into each
+//! other. `lso_bevy bench ...` measures the simulation, `lso_bevy shot ...` the picture, both without a window.
+
+use bevy::app::{AppExit, ScheduleRunnerPlugin};
+use bevy::camera::RenderTarget;
+use bevy::diagnostic::DiagnosticsStore;
+use bevy::prelude::*;
+use bevy::render::diagnostic::RenderDiagnosticsPlugin;
+use bevy::render::render_resource::TextureFormat;
+use bevy::render::view::window::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
+use bevy::window::{ExitCondition, PresentMode, WindowResolution};
+use bevy::winit::WinitPlugin;
+use lso_bevy::game::camera::{Above, Rig, Start};
+use lso_bevy::game::menu::Over;
+use lso_bevy::game::panel::Grid;
+use lso_bevy::game::select::{Pointer, Selection};
+use lso_bevy::game::{Battle, GamePlugin, PLAYER, Stage};
+use lso_bevy::render::{PicturePlugin, mass::Mass, models::FOLDER, plugin};
+use lso_bevy::sim::base::Rules;
+use lso_bevy::sim::buildings::BuildingKind;
+use lso_bevy::sim::runner::{self, Runner};
+use lso_bevy::sim::scenario::{BASES, SHORES};
+use lso_bevy::sim::units::TICKS;
+use lso_bevy::sim::{Scenario, Settings};
+use std::time::Duration;
+
+mod controls;
+
+const USAGE: &str = "lso_bevy                                        play a match
+lso_bevy strait                                 play a match with the sea between the bases
+lso_bevy clash [units]                          watch two armies
+lso_bevy air [aircraft]                         two airfields fight each other
+lso_bevy bench [spiral|goals|clash|war|sea|air] [units ...] [repeatable]
+lso_bevy bench match [minutes]                  two machines against each other
+lso_bevy controls [sea]                         tries keys and mouse, without a window
+lso_bevy shot <view> <file.png> [seconds] [units] [minutes before]
+    views: base, pit, build, units, army, front, clash, map, works, gate, bridge, borders, sheets,
+    strait, harbour, sea, air, raid, drop, menu, escape, settings, end";
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    match args.as_slice() {
+        ["bench", rest @ ..] => lso_bevy::bench::run(rest),
+        ["shot", view, file, rest @ ..] => shot(view, file, rest),
+        ["controls"] => shot("controls", "", &[]),
+        ["controls", "sea"] => shot("controls sea", "", &[]),
+        [] => play(None),
+        ["strait"] => play(Some(Scenario::Strait)),
+        ["clash", rest @ ..] => {
+            let units = rest.first().and_then(|n| n.parse().ok()).unwrap_or(20_000);
+            play(Some(Scenario::Clash(units / 2)));
+        }
+        ["air", rest @ ..] => {
+            let units = rest.first().and_then(|n| n.parse().ok()).unwrap_or(80);
+            play(Some(Scenario::Air(units)));
+        }
+        _ => println!("{USAGE}"),
+    }
+}
+
+fn assets() -> AssetPlugin {
+    AssetPlugin {
+        file_path: FOLDER.into(),
+        ..default()
+    }
+}
+
+/// Goes straight into this battle.
+fn stage(app: &mut App, scenario: Scenario, start: Rig, minutes: f32) {
+    let mut sim = scenario.start(Settings::default());
+    if minutes > 0.0 {
+        let world = &mut sim.world;
+        // Who watches the airfields wants to see only those.
+        let alone = !matches!(scenario, Scenario::Air(_));
+        world.resource_mut::<Rules>().machine[PLAYER as usize] = alone;
+        (0..(minutes * 60.0 * TICKS) as u32).for_each(|_| sim.step());
+    }
+    app.insert_resource(Battle::new(runner::terrain(&sim)))
+        .insert_resource(Runner::start(sim))
+        .insert_resource(Start(start))
+        .add_systems(Startup, |mut stage: ResMut<NextState<Stage>>| {
+            stage.set(Stage::Match);
+        });
+}
+
+/// Opens the window: with the first screen, or at once with a battle.
+fn play(scenario: Option<Scenario>) {
+    let mut app = App::new();
+    let window = Window {
+        title: "LSO".into(),
+        resolution: WindowResolution::new(1920, 1080),
+        present_mode: PresentMode::AutoVsync,
+        ..default()
+    };
+    app.add_plugins(
+        DefaultPlugins
+            .set(WindowPlugin {
+                primary_window: Some(window),
+                ..default()
+            })
+            .set(assets())
+            .set(plugin()),
+    );
+    app.add_plugins((GamePlugin, PicturePlugin))
+        .add_systems(Last, quit);
+    if let Some(scenario) = scenario {
+        let start = match scenario {
+            Scenario::Strait => Rig::new(SHORES[0] + Vec2::new(200.0, 0.0), 520.0, 0.0, 48.0),
+            Scenario::Air(_) => Rig::new(BASES[0] + Vec2::new(40.0, 280.0), 420.0, -20.0, 48.0),
+            _ => Rig::new((BASES[0] + BASES[1]) * 0.5, 1500.0, 45.0, 50.0),
+        };
+        stage(&mut app, scenario, start, 0.0);
+    }
+    app.run();
+}
+
+/// Offscreen run: how long it lasts and where the picture goes.
+#[derive(Resource)]
+struct Shot {
+    file: String,
+    target: Handle<Image>,
+    seconds: f32,
+    since: f32,
+    frames: Vec<f32>,
+    ticks: Vec<f32>,
+    lists: Vec<f32>,
+    last_tick: u32,
+    done: bool,
+}
+
+fn shot(view: &str, file: &str, rest: &[&str]) {
+    let number = |i: usize, or: f32| rest.get(i).and_then(|n| n.parse().ok()).unwrap_or(or);
+    let some = if matches!(view, "air" | "raid" | "drop") {
+        80.0
+    } else {
+        20_000.0
+    };
+    let units = number(1, some) as usize;
+    let middle = (BASES[0] + BASES[1]) * 0.5;
+    let front = (BASES[1] - BASES[0]).normalize();
+    let (scenario, start) = match view {
+        "base" | "menu" | "escape" | "settings" | "end" => (
+            Scenario::Skirmish,
+            Rig::new(BASES[0] + Vec2::new(20.0, -30.0), 330.0, -25.0, 42.0),
+        ),
+        "controls" => (
+            Scenario::Skirmish,
+            Rig::new(BASES[0] + Vec2::new(40.0, 20.0), 420.0, 0.0, 60.0),
+        ),
+        "controls sea" => (
+            Scenario::Strait,
+            Rig::new(SHORES[0] + Vec2::new(460.0, 0.0), 760.0, 0.0, 62.0),
+        ),
+        "build" | "units" => (
+            Scenario::Skirmish,
+            Rig::new(BASES[0] + Vec2::new(-10.0, 20.0), 230.0, 10.0, 48.0),
+        ),
+        "pit" => (
+            Scenario::Skirmish,
+            Rig::new(BASES[0] + Vec2::new(-150.0, 15.0), 190.0, -35.0, 38.0),
+        ),
+        "army" => (
+            Scenario::Skirmish,
+            Rig::new(BASES[0] + front * 235.0, 75.0, -70.0, 30.0),
+        ),
+        "front" => (
+            Scenario::Clash(units / 2),
+            Rig::new(middle, 330.0, 30.0, 27.0),
+        ),
+        "works" | "sheets" => (
+            Scenario::Works,
+            Rig::new(BASES[0] + Vec2::new(30.0, -110.0), 260.0, -15.0, 40.0),
+        ),
+        "borders" => (
+            Scenario::Works,
+            Rig::new(BASES[0] + Vec2::new(250.0, -350.0), 2600.0, -20.0, 60.0),
+        ),
+        "bridge" => (
+            Scenario::Works,
+            Rig::new(BASES[0] + Vec2::new(576.0, 288.0), 220.0, 30.0, 25.0),
+        ),
+        "gate" => (
+            Scenario::Works,
+            Rig::new(BASES[0] + Vec2::new(-20.0, -160.0), 90.0, -35.0, 30.0),
+        ),
+        "clash" => (
+            Scenario::Clash(units / 2),
+            Rig::new(middle, 1700.0, 45.0, 48.0),
+        ),
+        "strait" => (
+            Scenario::Strait,
+            Rig::new(Vec2::splat(2048.0), 3300.0, 0.0, 55.0),
+        ),
+        "harbour" => (
+            Scenario::Strait,
+            Rig::new(SHORES[0] + Vec2::new(560.0, -20.0), 330.0, 40.0, 33.0),
+        ),
+        "sea" => (
+            Scenario::Fleets(number(1, 200.0) as usize / 2),
+            Rig::new(Vec2::splat(2048.0), 620.0, 25.0, 32.0),
+        ),
+        "map" => (
+            Scenario::Clash(units / 2),
+            Rig::new(Vec2::splat(2048.0), 4300.0, 0.0, 62.0),
+        ),
+        "air" => (
+            Scenario::Air(units),
+            Rig::new(BASES[0] + Vec2::new(10.0, 280.0), 230.0, -25.0, 35.0),
+        ),
+        "drop" => (
+            Scenario::Air(units),
+            Rig::new(BASES[1].lerp(BASES[0], 0.12), 260.0, 15.0, 30.0),
+        ),
+        "raid" => (
+            Scenario::Air(units),
+            Rig::new(BASES[1] + Vec2::new(-20.0, 60.0), 520.0, 15.0, 40.0),
+        ),
+        _ => {
+            println!("{USAGE}");
+            return;
+        }
+    };
+    let mut app = App::new();
+    let controls = view.starts_with("controls");
+    // A window that is never opened, only there to have a mouse pointer.
+    let pretended = Window {
+        resolution: WindowResolution::new(1920, 1080),
+        ..default()
+    };
+    let window = WindowPlugin {
+        primary_window: controls.then_some(pretended),
+        exit_condition: ExitCondition::DontExit,
+        ..default()
+    };
+    app.add_plugins(
+        DefaultPlugins
+            .set(window)
+            .set(assets())
+            .set(plugin())
+            .disable::<WinitPlugin>(),
+    )
+    .add_plugins((
+        ScheduleRunnerPlugin::run_loop(Duration::ZERO),
+        RenderDiagnosticsPlugin,
+    ));
+    let target = Image::new_target_texture(1920, 1080, TextureFormat::Rgba8UnormSrgb, None);
+    let target = app.world_mut().resource_mut::<Assets<Image>>().add(target);
+    app.insert_resource(Shot {
+        file: file.into(),
+        target,
+        seconds: number(0, 6.0),
+        since: 0.0,
+        frames: Vec::new(),
+        ticks: Vec::new(),
+        lists: Vec::new(),
+        last_tick: 0,
+        done: false,
+    });
+    app.add_plugins((GamePlugin, PicturePlugin))
+        .add_systems(Last, quit);
+    if view != "menu" {
+        stage(&mut app, scenario, start, number(2, 0.0));
+    }
+    let grid = match view {
+        "build" => Some(Grid::Buildings),
+        "units" => Some(Grid::Units),
+        _ => None,
+    };
+    app.world_mut().resource_mut::<Pointer>().grid = grid;
+    app.add_systems(PostStartup, aim_at_image);
+    if controls {
+        controls::add(&mut app, view.ends_with("sea"));
+    } else {
+        app.add_systems(Last, take);
+    }
+    app.insert_resource(View(view.into()))
+        .add_systems(Update, open_screen);
+    if matches!(view, "army" | "air") {
+        app.add_systems(Update, select_some);
+    }
+    if view == "sheets" {
+        app.add_systems(Update, open_sheets);
+    }
+    app.run();
+}
+
+fn aim_at_image(
+    mut commands: Commands,
+    shot: Res<Shot>,
+    cameras: Query<Entity, Or<(With<Rig>, With<Above>)>>,
+) {
+    for camera in &cameras {
+        commands
+            .entity(camera)
+            .insert(RenderTarget::Image(shot.target.clone().into()));
+    }
+}
+
+/// Shows what a selection looks like.
+fn select_some(battle: Res<Battle>, mut selection: ResMut<Selection>) {
+    if selection.units.is_empty() {
+        let own = battle
+            .snapshot
+            .units
+            .iter()
+            .filter(|u| u.unit.owner == PLAYER);
+        selection.units.extend(own.step_by(3).map(|u| u.id));
+    }
+}
+
+/// Opens the screen over the match that is to be seen.
+fn open_screen(view: Res<View>, time: Res<Time<Real>>, mut over: ResMut<Over>) {
+    let wanted = match view.0.as_str() {
+        "escape" => Over::Menu,
+        "settings" => Over::Settings,
+        "end" => Over::End,
+        _ => return,
+    };
+    if time.elapsed_secs() > 2.0 {
+        over.set_if_neq(wanted);
+    }
+}
+
+#[derive(Resource)]
+struct View(String);
+
+/// The market, and the card of a store.
+fn open_sheets(
+    battle: Res<Battle>,
+    mut selection: ResMut<Selection>,
+    mut open: ResMut<lso_bevy::game::works::Open>,
+) {
+    open.0 = true;
+    let mut all = battle.snapshot.buildings.iter();
+    selection.building = all
+        .find(|(_, b, _)| b.owner == PLAYER && b.kind == BuildingKind::Storage)
+        .map(|b| b.0);
+}
+
+fn take(
+    mut commands: Commands,
+    time: Res<Time<Real>>,
+    battle: Option<Res<Battle>>,
+    mass: Res<Mass>,
+    passes: Res<DiagnosticsStore>,
+    mut shot: ResMut<Shot>,
+) {
+    shot.since += time.delta_secs();
+    // The first seconds go to compiling shaders.
+    let warm = (shot.seconds * 0.5).min(4.0);
+    if shot.since > warm && !shot.done {
+        shot.frames.push(time.delta_secs() * 1000.0);
+        shot.lists.push(mass.took);
+        if let Some(battle) = &battle
+            && battle.snapshot.tick != shot.last_tick
+        {
+            shot.last_tick = battle.snapshot.tick;
+            shot.ticks.push(battle.snapshot.timing.total());
+        }
+    }
+    // On a busy computer a few seconds are not enough to get everything into the picture.
+    const FRAMES: usize = 40;
+    let ready = shot.frames.len() >= FRAMES || shot.since > shot.seconds + 60.0;
+    if shot.done || shot.since < shot.seconds || !ready {
+        return;
+    }
+    shot.done = true;
+    let list = |mut v: Vec<f32>| {
+        v.sort_by(f32::total_cmp);
+        let at = |share: f32| {
+            v.get(((v.len().max(1) - 1) as f32 * share) as usize)
+                .copied()
+                .unwrap_or(0.0)
+        };
+        format!(
+            "p50 {:.2}  p95 {:.2}  p99 {:.2}  max {:.2} ms",
+            at(0.5),
+            at(0.95),
+            at(0.99),
+            at(1.0)
+        )
+    };
+    let stats = battle.map_or_else(default, |b| b.snapshot.stats.clone());
+    println!(
+        "{} frames: {}\n{} ticks: {}\nunits {:?}  lost {:?}",
+        shot.frames.len(),
+        list(std::mem::take(&mut shot.frames)),
+        shot.ticks.len(),
+        list(std::mem::take(&mut shot.ticks)),
+        &stats.units[..2],
+        &stats.lost[..2],
+    );
+    println!(
+        "lists: {}  drawn {}",
+        list(std::mem::take(&mut shot.lists)),
+        mass.drawn
+    );
+    let mut passes: Vec<(f64, &str)> = passes
+        .iter()
+        .filter_map(|d| {
+            Some((
+                d.average()?,
+                d.path().as_str().strip_suffix("/elapsed_gpu")?,
+            ))
+        })
+        .collect();
+    passes.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let all: f64 = passes.iter().map(|p| p.0).sum();
+    print!("GPU {all:.2} ms:");
+    for (ms, name) in passes.iter().take(9) {
+        print!("  {} {ms:.2}", name.strip_prefix("render/").unwrap_or(name));
+    }
+    println!();
+    commands
+        .spawn(Screenshot::image(shot.target.clone()))
+        .observe(save_to_disk(shot.file.clone()))
+        .observe(
+            |_: On<ScreenshotCaptured>, mut exit: MessageWriter<AppExit>| {
+                exit.write(AppExit::Success);
+            },
+        );
+}
+
+/// Ends the process as soon as the game wants to quit: taking the renderer apart in order can wait for the
+/// graphics driver without end, and the system frees everything anyway.
+fn quit(mut exits: MessageReader<AppExit>) {
+    if let Some(exit) = exits.read().next() {
+        use std::io::Write;
+        std::io::stdout().flush().ok();
+        std::process::exit(match exit {
+            AppExit::Success => 0,
+            AppExit::Error(code) => i32::from(code.get()),
+        });
+    }
+}

@@ -1,0 +1,369 @@
+//! Runs the simulation on a thread of its own, 20 ticks a second, and hands its state to the picture. The two
+//! never wait for each other: the picture blends between the two newest ticks, however long the next one takes.
+
+use super::air::{Duty, Flight, Phase};
+use super::airfield::Airfields;
+use super::economy::Economy;
+use super::fight::Gun;
+use super::frame::Frame;
+use super::outcome::Outcome;
+use super::pit::{Pit, Pits};
+use super::plans::Plans;
+use super::rounds::{RoundView, Rounds};
+use super::terrain::Terrain;
+use super::transport::Lift;
+use super::units::DT;
+use super::vision::{self, Vision};
+use super::work::{Task, Work};
+use super::works;
+use super::{
+    Building, Burst, Command, Death, Events, Facing, HEALTH_UNIT, Health, Height, Land, Pos, Prev,
+    Relations, Sea, Seen, Shot, Sim, Stats, Timing, Unit,
+};
+use crate::nav::{Nav, NavMap};
+use bevy::math::{IVec2, Vec2, Vec3, Vec3Swizzles};
+use bevy::prelude::*;
+use rayon::prelude::*;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy)]
+pub struct UnitView {
+    pub id: Entity,
+    pub last: Vec2,
+    pub at: Vec2,
+    pub height: Height,
+    pub facing: Facing,
+    pub unit: Unit,
+    /// Share of health left, 255 for all.
+    pub health: u8,
+    pub moving: bool,
+    /// Has a target, or digs.
+    pub aims: bool,
+    /// What it carries: nothing, one of the goods from 1 on, or ore.
+    pub cargo: u8,
+    /// Heads aboard.
+    pub aboard: u16,
+    pub seen: Seen,
+    pub air: AirView,
+}
+
+/// What there is to know of an aircraft.
+#[derive(Clone, Copy)]
+pub struct AirView {
+    pub phase: Phase,
+    pub duty: Duty,
+    pub rounds: [u8; 4],
+    pub altitude: u16,
+    /// Lean to the side and up in 1/`TILT` radians, before and now.
+    tilt: [[i16; 2]; 2],
+}
+
+const TILT: f32 = 1e4;
+
+impl UnitView {
+    /// Where it is to be seen, and clicked on.
+    pub fn place(&self, terrain: &Terrain) -> Vec3 {
+        let ground = if self.unit.kind.walks() {
+            terrain.height(self.at)
+        } else {
+            terrain.top(self.at)
+        };
+        self.at.extend(ground + self.height.now + 0.8).xzy()
+    }
+}
+
+impl AirView {
+    pub fn tilt(&self, share: f32) -> Vec2 {
+        let [last, now] = self.tilt.map(|t| Vec2::from(t.map(f32::from)) / TILT);
+        last.lerp(now, share)
+    }
+}
+
+pub const ORE: u8 = 4;
+
+/// State after a tick.
+#[derive(Default)]
+pub struct Snapshot {
+    pub tick: u32,
+    pub units: Vec<UnitView>,
+    pub rounds: Vec<RoundView>,
+    /// Bits of the owners who see each cell of `vision::CELL` metres, and of those who ever have.
+    pub visible: Vec<u8>,
+    pub known: Vec<u8>,
+    pub cells: IVec2,
+    pub relations: Relations,
+    pub buildings: Vec<(Entity, Building, f32)>,
+    pub stats: Stats,
+    pub timing: Timing,
+    pub nav_waiting: u32,
+    pub map: Option<Arc<NavMap>>,
+    pub sea: Option<Arc<NavMap>>,
+    pub terrain: Option<Arc<Terrain>>,
+    pub economy: Economy,
+    pub outcome: Outcome,
+    pub plans: Plans,
+    pub pits: Vec<Pit>,
+    pub works: works::View,
+    /// Taxiways.
+    pub ways: Arc<Vec<Frame>>,
+}
+
+impl Snapshot {
+    pub fn building(&self, id: Entity) -> Option<&Building> {
+        self.buildings.iter().find(|b| b.0 == id).map(|b| &b.1)
+    }
+
+    /// Ground on which nothing may be built although one can walk there.
+    pub fn paved(&self) -> impl Iterator<Item = Frame> {
+        let flat = self.buildings.iter().filter(|b| b.1.kind.is_flat());
+        flat.map(|b| b.1.frame()).chain(self.ways.iter().copied())
+    }
+
+    /// Any of these owners sees this place.
+    pub fn visible_to(&self, owners: u8, p: Vec2) -> bool {
+        let c = (p / vision::CELL).floor().as_ivec2();
+        let c = c.clamp(IVec2::ZERO, self.cells - 1);
+        let i = (c.y * self.cells.x + c.x) as usize;
+        self.visible.get(i).is_none_or(|v| v & owners != 0)
+    }
+}
+
+/// Things that happened since they were last taken.
+#[derive(Default)]
+pub struct Happened {
+    pub shots: Vec<Shot>,
+    pub bursts: Vec<Burst>,
+    pub deaths: Vec<Death>,
+    pub collapses: Vec<Building>,
+    pub dug: Vec<(Vec2, Vec2)>,
+}
+
+#[derive(Default)]
+struct Shared {
+    newest: Option<Snapshot>,
+    /// Memory of older snapshots, used again.
+    spare: Vec<Snapshot>,
+    happened: Happened,
+}
+
+#[derive(Resource)]
+pub struct Runner {
+    shared: Arc<Mutex<Shared>>,
+    commands: Mutex<Sender<Command>>,
+    pace: Arc<Pace>,
+}
+
+/// How fast time goes on.
+struct Pace {
+    paused: AtomicBool,
+    /// Place on the ladder of speeds.
+    speed: AtomicUsize,
+}
+
+/// Speeds of a match (`GameSpeed.cs`).
+pub const SPEEDS: [f32; 8] = [0.1, 0.25, 0.5, 1.0, 2.0, 3.0, 5.0, 10.0];
+const USUAL: usize = 3;
+
+/// Shots kept for the picture if it falls behind.
+const MOST_SHOTS: usize = 20_000;
+
+impl Runner {
+    pub fn start(mut sim: Sim) -> Self {
+        let shared = Arc::new(Mutex::new(Shared::default()));
+        let pace = Arc::new(Pace {
+            paused: AtomicBool::new(false),
+            speed: AtomicUsize::new(USUAL),
+        });
+        let (commands, inbox) = channel();
+        publish(&mut sim, &shared);
+        let (theirs, stop) = (shared.clone(), pace.clone());
+        std::thread::Builder::new()
+            .name("simulation".into())
+            .spawn(move || run(sim, &theirs, &inbox, &stop))
+            .expect("simulation thread");
+        Self {
+            shared,
+            commands: Mutex::new(commands),
+            pace,
+        }
+    }
+
+    pub fn send(&self, command: Command) {
+        self.commands.lock().unwrap().send(command).ok();
+    }
+
+    pub fn pause(&self, on: bool) {
+        self.pace.paused.store(on, Relaxed);
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.pace.paused.load(Relaxed)
+    }
+
+    /// How many times faster than the clock time goes.
+    pub fn speed(&self) -> f32 {
+        SPEEDS[self.pace.speed.load(Relaxed)]
+    }
+
+    pub fn set_speed(&self, speed: f32) {
+        let nearest = SPEEDS.iter().position(|s| *s >= speed);
+        let last = SPEEDS.len() - 1;
+        self.pace.speed.store(nearest.unwrap_or(last), Relaxed);
+    }
+
+    /// The next speed up or down.
+    pub fn faster(&self, up: bool) {
+        let now = self.pace.speed.load(Relaxed);
+        let next = if up { now + 1 } else { now.saturating_sub(1) };
+        self.pace.speed.store(next.min(SPEEDS.len() - 1), Relaxed);
+    }
+
+    /// Exchanges `old` for a newer state, if there is one.
+    pub fn newer(&self, old: &mut Snapshot, happened: &mut Happened) -> bool {
+        let mut shared = self.shared.lock().unwrap();
+        let Some(newest) = shared.newest.take() else {
+            return false;
+        };
+        shared.spare.push(std::mem::replace(old, newest));
+        std::mem::swap(&mut shared.happened, happened);
+        true
+    }
+}
+
+fn run(mut sim: Sim, shared: &Mutex<Shared>, inbox: &Receiver<Command>, pace: &Pace) {
+    let mut due = Instant::now();
+    loop {
+        std::thread::sleep(due.saturating_duration_since(Instant::now()));
+        let step = Duration::from_secs_f32(DT / SPEEDS[pace.speed.load(Relaxed)]);
+        // After a slow tick the next one starts at once, but lost time is not made up for.
+        due = (due + step).max(Instant::now());
+        loop {
+            match inbox.try_recv() {
+                Ok(command) => sim.send(command),
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => return,
+            }
+        }
+        if !pace.paused.load(Relaxed) {
+            sim.step();
+            publish(&mut sim, shared);
+        }
+    }
+}
+
+fn publish(sim: &mut Sim, shared: &Mutex<Shared>) {
+    let mut next = shared.lock().unwrap().spare.pop().unwrap_or_default();
+    next.tick = sim.tick;
+    sim.install(|world| fill(&mut next, world));
+    let mut shared = shared.lock().unwrap();
+    let mut events = sim.world.resource_mut::<Events>();
+    if shared.happened.shots.len() < MOST_SHOTS {
+        shared.happened.shots.append(&mut events.shots);
+    }
+    shared.happened.bursts.append(&mut events.bursts);
+    shared.happened.deaths.append(&mut events.deaths);
+    shared.happened.collapses.append(&mut events.collapses);
+    shared.happened.dug.append(&mut events.dug);
+    if let Some(unseen) = shared.newest.replace(next) {
+        shared.spare.push(unseen);
+    }
+}
+
+fn fill(next: &mut Snapshot, world: &mut World) {
+    let mut units = world.query::<(
+        Entity,
+        &Prev,
+        &Pos,
+        &Height,
+        &Facing,
+        &Unit,
+        &Health,
+        &Gun,
+        &Work,
+        &Seen,
+        &Flight,
+    )>();
+    next.units.clear();
+    if let Some(columns) = units.query(world).contiguous_iter().unwrap().next() {
+        columns
+            .into_par_iter()
+            .with_min_len(4096)
+            .map(
+                |(id, last, at, height, facing, unit, health, gun, work, seen, flight)| {
+                    let full = unit.kind.def().health as f32 * HEALTH_UNIT;
+                    UnitView {
+                        id: *id,
+                        last: last.0,
+                        at: at.0,
+                        height: flight.lifted(*height),
+                        facing: *facing,
+                        seen: *seen,
+                        unit: *unit,
+                        health: (health.0 as f32 / full * 255.0).clamp(1.0, 255.0) as u8,
+                        moving: last.0.distance_squared(at.0) > 1e-4,
+                        aims: gun.target().is_some()
+                            || matches!(work.task, Task::Dig | Task::Grade),
+                        cargo: match (work.load, work.ore) {
+                            (0, 0.0) => 0,
+                            (0, _) => ORE,
+                            _ => 1 + work.good as u8,
+                        },
+                        aboard: 0,
+                        air: AirView {
+                            phase: flight.phase,
+                            duty: flight.duty,
+                            rounds: gun.rounds,
+                            altitude: flight.altitude as u16,
+                            tilt: [flight.last_tilt, flight.tilt]
+                                .map(|t| (t * TILT).to_array().map(|v| v as i16)),
+                        },
+                    }
+                },
+            )
+            .collect_into_vec(&mut next.units);
+    }
+    for load in &world.resource::<Lift>().loads {
+        if let Ok(place) = world.entities().get_spawned(load.carrier) {
+            let unit = next.units.get_mut(place.table_row.index());
+            if let Some(unit) = unit.filter(|u| u.id == load.carrier) {
+                unit.aboard = load.heads;
+            }
+        }
+    }
+    next.rounds.clear();
+    let rounds = &world.resource::<Rounds>().all;
+    next.rounds.extend(rounds.iter().map(RoundView::from));
+    let vision = world.resource::<Vision>();
+    next.visible.clone_from(&vision.visible);
+    next.known.clone_from(&vision.known);
+    next.cells = vision.size;
+    next.relations = *world.resource::<Relations>();
+    let mut buildings = world.query::<(Entity, &Building, &Health)>();
+    next.buildings.clear();
+    next.buildings
+        .extend(buildings.iter(world).map(|(id, building, health)| {
+            let full = building.kind.def().health as f32 * HEALTH_UNIT;
+            (id, *building, health.0 as f32 / full)
+        }));
+    next.stats = world.resource::<Stats>().clone();
+    next.timing = world.resource::<Timing>().clone();
+    let nav = world.resource::<Nav>();
+    next.nav_waiting = nav.waiting();
+    next.map = Some(nav.map.clone());
+    next.sea = Some(world.resource::<Sea>().0.map.clone());
+    next.terrain = Some(world.resource::<Land>().terrain.clone());
+    next.economy.clone_from(world.resource::<Economy>());
+    next.outcome = *world.resource::<Outcome>();
+    next.plans.clone_from(world.resource::<Plans>());
+    next.pits.clone_from(&world.resource::<Pits>().0);
+    works::show(world, &mut next.works);
+    next.ways = world.resource::<Airfields>().ways.clone();
+}
+
+/// The land, for whoever draws it.
+pub fn terrain(sim: &Sim) -> Arc<super::terrain::Terrain> {
+    sim.world.resource::<Land>().terrain.clone()
+}

@@ -1,0 +1,632 @@
+//! `lso_bevy controls`: plays through the controls with made-up key and mouse messages, offscreen, and says what
+//! did not work. It takes the way real input takes, except for the window system.
+
+use bevy::app::AppExit;
+use bevy::input::ButtonState;
+use bevy::input::keyboard::{Key, KeyboardInput};
+use bevy::input::mouse::{MouseButtonInput, MouseScrollUnit, MouseWheel};
+use bevy::input::touch::TouchPhase;
+use bevy::math::{vec2, vec3};
+use bevy::prelude::*;
+use bevy::ui::UiGlobalTransform;
+use bevy::window::PrimaryWindow;
+use lso_bevy::game::camera::Rig;
+use lso_bevy::game::keys::Order;
+use lso_bevy::game::menu::{Choice, Over};
+use lso_bevy::game::minimap::{MARGIN, SIDE};
+use lso_bevy::game::panel::{Act, Cell, Grid};
+use lso_bevy::game::select::{Pointer, Selection};
+use lso_bevy::game::ui::{Button, Press as Named};
+use lso_bevy::game::works::{self, Open, Tool};
+use lso_bevy::game::{Battle, PLAYER};
+use lso_bevy::sim::buildings::BuildingKind;
+use lso_bevy::sim::plans::Aim;
+use lso_bevy::sim::runner::UnitView;
+use lso_bevy::sim::scenario::{BASES, SHORES};
+use lso_bevy::sim::terrain::STEP;
+use lso_bevy::sim::units::{Chassis, Domain, UnitKind};
+
+enum Do {
+    Down(KeyCode),
+    Up(KeyCode),
+    Tap(KeyCode),
+    /// Mouse to a place in the world, or on a cell of a grid.
+    Point(Vec2),
+    PointAt(Act),
+    /// On a button.
+    PointOn(Named),
+    /// The same place, but on the map in the corner.
+    PointMap(Vec2),
+    PointIn(works::Press),
+    /// On the first own unit like this.
+    PointUnit(fn(&UnitView) -> bool),
+    Press(MouseButton),
+    Release(MouseButton),
+    Wheel(f32),
+    /// Until this is so; walking takes longer.
+    See(&'static str, fn(&World, &mut Memory) -> bool),
+    Await(&'static str, fn(&World, &mut Memory) -> bool),
+}
+
+#[derive(Default)]
+pub struct Memory {
+    number: f32,
+    count: usize,
+}
+
+#[derive(Resource)]
+pub struct Script {
+    steps: Vec<Do>,
+    at: usize,
+    since: f32,
+    memory: Memory,
+    failed: u32,
+}
+
+fn battle(world: &World) -> &Battle {
+    world.resource::<Battle>()
+}
+
+fn pointer(world: &World) -> &Pointer {
+    world.resource::<Pointer>()
+}
+
+fn chosen(world: &World) -> Vec<(UnitKind, Vec2)> {
+    let selection = world.resource::<Selection>();
+    let units = battle(world).snapshot.units.iter();
+    units
+        .filter(|u| selection.units.contains(&u.id))
+        .map(|u| (u.unit.kind, u.at))
+        .collect()
+}
+
+fn rig(world: &World) -> Rig {
+    let mut query = world.try_query::<&Rig>().unwrap();
+    *query.single(world).unwrap()
+}
+
+// All of them above the grids at the bottom.
+const STORE: Vec2 = vec2(-90.0, -80.0);
+const FACTORY: Vec2 = vec2(80.0, -15.0);
+const RALLY: Vec2 = vec2(120.0, 30.0);
+const PIT: [Vec2; 2] = [vec2(-70.0, -185.0), vec2(50.0, -185.0)];
+const MEETING: Vec2 = vec2(20.0, 45.0);
+const ARMY: Vec2 = vec2(170.0, -90.0);
+const CORNER: Vec2 = vec2(190.0, 20.0);
+const LINE: [Vec2; 2] = [vec2(110.0, 60.0), vec2(210.0, 60.0)];
+const ROAD: [Vec2; 2] = [vec2(150.0, -230.0), vec2(270.0, -230.0)];
+const WALL: [Vec2; 2] = [vec2(150.0, -270.0), vec2(230.0, -270.0)];
+const RUNWAY: Vec2 = vec2(-180.0, -170.0);
+
+fn script() -> Vec<Do> {
+    use Do::*;
+    use MouseButton::{Left, Right};
+    let home = BASES[0];
+    let front = (BASES[1] - BASES[0]).normalize();
+    let army = home + front * 240.0;
+    let click = |button| [Press(button), Release(button)];
+    let mut s = vec![See("the first state", |w, _| {
+        !battle(w).snapshot.units.is_empty()
+    })];
+    // Building with the mouse on the grid.
+    s.push(Tap(KeyCode::Space));
+    s.push(See("Space opens the grid of buildings", |w, _| {
+        pointer(w).grid == Some(Grid::Buildings)
+    }));
+    s.push(PointAt(Act::Place(BuildingKind::Storage)));
+    s.extend(click(Left));
+    s.push(See("a click on a cell chooses the building", |w, _| {
+        pointer(w).building == Some(BuildingKind::Storage)
+    }));
+    s.push(Point(home + STORE));
+    s.extend(click(Left));
+    s.push(See("a click on the ground builds it", |w, _| {
+        let mut all = battle(w).snapshot.buildings.iter();
+        all.any(|b| b.1.owner == PLAYER && b.1.at.distance(BASES[0] + STORE) < 2.0)
+    }));
+    s.push(See("nothing is placed any more", |w, _| {
+        pointer(w).building.is_none()
+    }));
+    // A pit by key and drag.
+    s.push(Tap(KeyCode::KeyT));
+    s.push(Point(home + PIT[0]));
+    s.push(Press(Left));
+    s.push(Point(home + PIT[1]));
+    s.push(Release(Left));
+    s.push(See("a drag stakes a pit of that width", |w, _| {
+        let middle = BASES[0] + (PIT[0] + PIT[1]) * 0.5;
+        let mut pits = battle(w).snapshot.pits.iter();
+        pits.any(|p| p.at.distance(middle) < 3.0 && (p.radius - 60.0).abs() < 3.0)
+    }));
+    // The letters move the camera only while no grid is open.
+    s.push(See("remember the camera", |w, m| {
+        m.number = rig(w).focus.x;
+        true
+    }));
+    s.extend([
+        Down(KeyCode::KeyD),
+        Point(home),
+        Point(home),
+        Up(KeyCode::KeyD),
+    ]);
+    s.push(See("D chooses a trade depot, the camera stays", |w, m| {
+        pointer(w).building == Some(BuildingKind::TradeDepot) && rig(w).focus.x == m.number
+    }));
+    s.push(Tap(KeyCode::Escape));
+    s.push(See("Escape closes everything", |w, _| {
+        pointer(w).grid.is_none() && pointer(w).building.is_none()
+    }));
+    // Orders for the factories.
+    s.push(Tap(KeyCode::Tab));
+    s.extend([
+        Tap(KeyCode::KeyW),
+        Down(KeyCode::ShiftLeft),
+        Tap(KeyCode::KeyS),
+        Up(KeyCode::ShiftLeft),
+    ]);
+    s.push(See("W, then Shift and S order five riflemen", |w, _| {
+        ordered(w, UnitKind::RIFLEMAN) == 5
+    }));
+    s.push(PointAt(Act::Make(UnitKind::RIFLEMAN)));
+    s.extend(click(Right));
+    s.push(See("a right click takes one back", |w, _| {
+        ordered(w, UnitKind::RIFLEMAN) == 4
+    }));
+    s.push(Tap(KeyCode::KeyZ));
+    s.push(See("Z switches repeating on", |w, _| {
+        battle(w).snapshot.economy.side[PLAYER as usize].repeat
+    }));
+    s.push(Tap(KeyCode::Tab));
+    // A factory and its rally point.
+    s.push(Point(home + FACTORY));
+    s.extend(click(Left));
+    s.push(See("a click selects the factory", |w, _| {
+        let id = world_building(w);
+        id.is_some_and(|b| b.kind == BuildingKind::VehicleFactory)
+    }));
+    s.push(Point(home + RALLY));
+    s.extend(click(Right));
+    s.push(See("a right click moves its rally point", |w, _| {
+        world_building(w).is_some_and(|b| b.rally.distance(BASES[0] + RALLY) < 3.0)
+    }));
+    // Workers.
+    s.push(Point(home + vec2(-30.0, 14.0)));
+    s.push(Press(Left));
+    s.push(Point(home + vec2(38.0, 48.0)));
+    s.push(Release(Left));
+    s.push(See("a box selects workers", |w, m| {
+        m.count = chosen(w).len();
+        m.count > 0 && chosen(w).iter().all(|u| !u.0.fights())
+    }));
+    s.push(Point(home + MEETING));
+    s.extend(click(Right));
+    s.push(See("they stop working when they are sent away", |w, m| {
+        battle(w).snapshot.economy.side[PLAYER as usize].crew.held as usize == m.count
+    }));
+    s.push(Await("and get there", |w, _| {
+        let all = chosen(w);
+        all.iter().all(|u| u.1.distance(BASES[0] + MEETING) < 25.0)
+    }));
+    s.push(Tap(KeyCode::KeyG));
+    s.push(See("G sends them back to work", |w, _| {
+        battle(w).snapshot.economy.side[PLAYER as usize].crew.held == 0
+    }));
+    // The army.
+    s.push(Wheel(-2.0));
+    s.push(See("the wheel zooms out", |w, _| rig(w).distance > 500.0));
+    s.push(Point(army - vec2(75.0, 75.0)));
+    s.push(Press(Left));
+    s.push(Point(army + vec2(75.0, 75.0)));
+    s.push(Release(Left));
+    s.push(See("a box selects the army", |w, m| {
+        m.count = chosen(w).len();
+        m.count >= 70 && chosen(w).iter().all(|u| u.0.fights())
+    }));
+    s.extend([
+        Down(KeyCode::ControlLeft),
+        Tap(KeyCode::Digit1),
+        Up(KeyCode::ControlLeft),
+    ]);
+    s.push(Tap(KeyCode::KeyQ));
+    s.push(Point(home + ARMY));
+    s.extend(click(Left));
+    s.push(Await("Q and a click send it there", |w, _| {
+        let all = chosen(w);
+        let near = |u: &&(UnitKind, Vec2)| u.1.distance(BASES[0] + ARMY) < 45.0;
+        !all.is_empty() && all.iter().filter(near).count() * 10 > all.len() * 9
+    }));
+    s.push(Point(home + vec2(-20.0, 180.0)));
+    s.extend(click(Left));
+    s.push(See("a click on empty ground selects nobody", |w, _| {
+        chosen(w).is_empty()
+    }));
+    s.push(Tap(KeyCode::Digit1));
+    s.push(See("1 brings the group back", |w, m| {
+        chosen(w).len() == m.count
+    }));
+    // The map in the corner.
+    s.push(PointMap(home + CORNER));
+    s.extend(click(Right));
+    s.push(Await("a right click on the map sends it there", |w, _| {
+        let all = chosen(w);
+        let near = |u: &&(UnitKind, Vec2)| u.1.distance(BASES[0] + CORNER) < 60.0;
+        !all.is_empty() && all.iter().filter(near).count() * 10 > all.len() * 9
+    }));
+    s.push(PointMap(BASES[1]));
+    s.extend(click(Left));
+    s.push(See("a click on the map moves the camera", |w, _| {
+        rig(w).focus.distance(BASES[1]) < 20.0
+    }));
+    // Buttons and orders that take longer.
+    s.push(Tap(KeyCode::Home));
+    s.push(See("Home shows the base", |w, _| {
+        rig(w).focus.distance(BASES[0]) < 60.0
+    }));
+    s.push(PointOn(Named::Order(Order::Stop)));
+    s.extend(click(Left));
+    s.push(PointOn(Named::Order(Order::Patrol)));
+    s.extend(click(Left));
+    s.push(See("a click on Patrol waits for a place", |w, _| {
+        pointer(w).armed == Some(Order::Patrol)
+    }));
+    s.push(Point(home + ARMY));
+    s.extend(click(Left));
+    s.push(See("they patrol", |w, m| {
+        let plans = &battle(w).snapshot.plans.all;
+        plans.len() == 1 && plans[0].units.len() == m.count
+    }));
+    s.push(Point(home + MEETING));
+    s.extend(click(Right));
+    s.push(See("another order ends the patrol", |w, _| {
+        battle(w).snapshot.plans.all.is_empty()
+    }));
+    s.push(Down(KeyCode::ShiftLeft));
+    for place in [RALLY, STORE] {
+        s.push(Point(home + place));
+        s.extend(click(Right));
+    }
+    s.push(Up(KeyCode::ShiftLeft));
+    s.push(See("Shift adds two places to the way", |w, _| {
+        let plans = &battle(w).snapshot.plans.all;
+        plans.len() == 1 && matches!(&plans[0].aim, Aim::Way { stops, .. } if stops.len() == 3)
+    }));
+    s.push(Point(home + LINE[0]));
+    s.push(Press(Right));
+    s.push(Point(home + LINE[1]));
+    s.push(Release(Right));
+    s.push(Await("they form the line that was drawn", |w, _| {
+        let all = chosen(w);
+        let middle = BASES[0] + (LINE[0] + LINE[1]) * 0.5;
+        let near = |u: &&(UnitKind, Vec2)| u.1.distance(middle) < 75.0;
+        !all.is_empty() && all.iter().filter(near).count() * 10 > all.len() * 9
+    }));
+    s.push(PointOn(Named::Kind(UnitKind::TANK)));
+    s.extend(click(Left));
+    s.push(See("a click on the tanks leaves only tanks", |w, _| {
+        let all = chosen(w);
+        !all.is_empty() && all.iter().all(|u| u.0 == UnitKind::TANK)
+    }));
+    s.push(PointOn(Named::Group(1)));
+    s.extend(click(Left));
+    s.push(See("a click on the group selects all", |w, m| {
+        chosen(w).len() == m.count
+    }));
+    s.push(Tap(KeyCode::F2));
+    s.push(See("F2 selects the whole army", |w, _| {
+        let units = battle(w).snapshot.units.iter();
+        let army = units.filter(|u| u.unit.owner == PLAYER && u.unit.kind.fights());
+        chosen(w).len() == army.count()
+    }));
+    s.push(Tap(KeyCode::Escape));
+    s.push(See("Escape opens the menu", |w, _| {
+        *w.resource::<Over>() == Over::Menu
+    }));
+    s.push(PointOn(Named::Menu(Choice::Resume)));
+    s.extend(click(Left));
+    s.push(See("and a click goes on", |w, _| {
+        *w.resource::<Over>() == Over::Nothing
+    }));
+    // The market, roads and walls.
+    s.push(Tap(KeyCode::KeyM));
+    s.push(See("M opens the market", |w, _| w.resource::<Open>().0));
+    s.push(PointIn(works::Press::Trade(0, true)));
+    s.extend(click(Left));
+    s.push(See("a click there orders a truck of steel", |w, _| {
+        let runs = &battle(w).snapshot.works.market.runs;
+        runs.iter().any(|r| r.owner == PLAYER && r.buy)
+    }));
+    s.push(Tap(KeyCode::KeyM));
+    s.extend([
+        Tap(KeyCode::Space),
+        Tap(KeyCode::Digit4),
+        Tap(KeyCode::KeyT),
+    ]);
+    s.push(See("Space, 4 and T draw a road", |w, _| {
+        pointer(w).drawing == Some(Tool::Road)
+    }));
+    s.push(Point(home + ROAD[0]));
+    s.push(Press(Left));
+    s.push(Point(home + ROAD[1]));
+    s.push(Release(Left));
+    s.push(See("a drag builds it", |w, _| {
+        let middle = BASES[0] + (ROAD[0] + ROAD[1]) * 0.5;
+        let mut roads = battle(w).snapshot.works.roads.iter();
+        roads.any(|r| r.distance(middle) < 2.0)
+    }));
+    s.push(Tap(KeyCode::KeyW));
+    s.push(Point(home + WALL[0]));
+    s.extend(click(Left));
+    s.push(Point(home + WALL[1]));
+    s.extend(click(Left));
+    s.push(See("two clicks set a concrete wall", |w, _| {
+        walls(w) == 10 && pointer(w).drawing.is_some()
+    }));
+    s.extend(click(Right));
+    s.push(Point(home + WALL[1]));
+    s.extend(click(Right));
+    s.push(See("two right clicks put the tool away", |w, _| {
+        pointer(w).drawing.is_none()
+    }));
+    s.push(Tap(KeyCode::Space));
+    s.push(Point(home + WALL[0] + vec2(20.0, 0.0)));
+    s.extend(click(Left));
+    s.push(See("a click selects a piece of it", |w, _| {
+        world_building(w).is_some_and(|b| b.kind == BuildingKind::ConcreteWall)
+    }));
+    s.push(Tap(KeyCode::Delete));
+    s.push(See("Delete takes the piece away", |w, _| walls(w) == 9));
+    // A runway that lies across.
+    s.push(Tap(KeyCode::Space));
+    s.push(Tap(KeyCode::Digit2));
+    s.push(See("remember the zoom", |w, m| {
+        m.number = rig(w).wanted;
+        true
+    }));
+    s.push(PointAt(Act::Place(BuildingKind::Runway)));
+    s.extend(click(Left));
+    s.push(Point(home + RUNWAY));
+    s.extend([
+        Down(KeyCode::ControlLeft),
+        Wheel(1.0),
+        Up(KeyCode::ControlLeft),
+    ]);
+    s.push(See("Ctrl and the wheel turn a building", |w, m| {
+        (pointer(w).angle.to_degrees() - 15.0).abs() < 0.1 && rig(w).wanted == m.number
+    }));
+    s.push(Press(Left));
+    s.push(Point(home + RUNWAY + vec2(60.0, 60.0)));
+    s.push(Release(Left));
+    s.push(See("a drag builds it in that direction", |w, _| {
+        let mut all = battle(w).snapshot.buildings.iter();
+        all.any(|b| {
+            let there = b.1.at.distance(BASES[0] + RUNWAY) < 3.0;
+            b.1.kind == BuildingKind::Runway && there && (b.1.angle.to_degrees() - 45.0).abs() < 6.0
+        })
+    }));
+    s
+}
+
+fn walls(world: &World) -> usize {
+    let all = battle(world).snapshot.buildings.iter();
+    all.filter(|b| b.1.owner == PLAYER && b.1.kind.is_wall())
+        .count()
+}
+
+/// Ships and transports.
+fn naval() -> Vec<Do> {
+    use Do::*;
+    use MouseButton::{Left, Right};
+    let click = |button| [Press(button), Release(button)];
+    fn boat(u: &UnitView) -> bool {
+        u.unit.kind.def().domain == Domain::Deep
+    }
+    fn freighter(u: &UnitView) -> bool {
+        u.unit.kind.def().chassis == Chassis::CargoShip
+    }
+    fn freight(w: &World) -> Option<&UnitView> {
+        let mut units = battle(w).snapshot.units.iter();
+        units.find(|u| u.unit.owner == PLAYER && u.aboard > 0)
+    }
+    /// Of the one that is selected.
+    fn depth(w: &World) -> f32 {
+        let selection = w.resource::<Selection>();
+        let mut units = battle(w).snapshot.units.iter();
+        units
+            .find(|u| selection.units.contains(&u.id))
+            .map_or(9.0, |u| u.height.now)
+    }
+    let army = SHORES[0] + vec2(230.0, 0.0);
+    let mut s = vec![See("the first state", |w, _| {
+        !battle(w).snapshot.units.is_empty()
+    })];
+    s.push(PointUnit(boat));
+    s.extend(click(Left));
+    s.push(See("a click selects a submarine under water", |w, _| {
+        chosen(w).len() == 1 && chosen(w)[0].0.def().domain == Domain::Deep
+    }));
+    s.push(Tap(KeyCode::KeyJ));
+    s.push(See("J brings it up", |w, _| depth(w) == 0.0));
+    s.push(Tap(KeyCode::KeyJ));
+    s.push(See("J sends it down again", |w, _| depth(w) < -3.0));
+    s.push(Point(army - vec2(40.0, 40.0)));
+    s.push(Press(Left));
+    s.push(Point(army + vec2(40.0, 40.0)));
+    s.push(Release(Left));
+    s.push(See("a box selects the army", |w, _| chosen(w).len() > 20));
+    s.push(PointUnit(freighter));
+    s.extend(click(Right));
+    s.push(Await(
+        "a right click on a cargo ship gets them in",
+        |w, m| {
+            m.count = freight(w).map_or(0, |u| u.aboard.into());
+            m.count > 4
+        },
+    ));
+    s.push(PointUnit(|u| u.aboard > 0));
+    s.extend(click(Left));
+    s.push(See("a click selects the ship", |w, _| {
+        chosen(w).len() == 1 && chosen(w)[0].0.def().chassis == Chassis::CargoShip
+    }));
+    s.push(Tap(KeyCode::KeyB));
+    s.push(Point(army));
+    s.extend(click(Left));
+    s.push(Await("B lets everybody out", |w, _| freight(w).is_none()));
+    s
+}
+
+fn ordered(world: &World, kind: UnitKind) -> usize {
+    let state = &battle(world).snapshot;
+    let queue = &state.economy.side[PLAYER as usize].queue;
+    let making = state.buildings.iter();
+    queue.iter().filter(|k| **k == kind).count()
+        + making
+            .filter(|b| b.1.owner == PLAYER && b.1.making == Some(kind))
+            .count()
+}
+
+fn world_building(world: &World) -> Option<lso_bevy::sim::Building> {
+    let id = world.resource::<Selection>().building?;
+    let mut all = battle(world).snapshot.buildings.iter();
+    all.find(|b| b.0 == id).map(|b| b.1)
+}
+
+pub fn add(app: &mut App, at_sea: bool) {
+    app.insert_resource(Script {
+        steps: if at_sea { naval() } else { script() },
+        at: 0,
+        since: 0.0,
+        memory: Memory::default(),
+        failed: 0,
+    })
+    .add_systems(First, play);
+}
+
+/// One step per frame.
+fn play(world: &mut World) {
+    let dt = world.resource::<Time<Real>>().delta_secs();
+    // Shaders and the first layout need some frames.
+    if world.resource::<Time<Real>>().elapsed_secs() < 3.0 {
+        return;
+    }
+    world.resource_scope(|world, mut script: Mut<Script>| {
+        let script = &mut *script;
+        let Some(step) = script.steps.get(script.at) else {
+            println!("{} of the controls failed", script.failed);
+            world.write_message(if script.failed == 0 {
+                AppExit::Success
+            } else {
+                AppExit::error()
+            });
+            return;
+        };
+        script.since += dt;
+        let mut windows = world.query_filtered::<Entity, With<PrimaryWindow>>();
+        let window = windows.single(world).unwrap();
+        let mut key = |code: KeyCode, state: ButtonState| {
+            world.write_message(KeyboardInput {
+                key_code: code,
+                logical_key: Key::Dead(None),
+                state,
+                text: None,
+                repeat: false,
+                window,
+            });
+        };
+        match step {
+            Do::Down(code) => key(*code, ButtonState::Pressed),
+            Do::Up(code) => key(*code, ButtonState::Released),
+            Do::Tap(code) => {
+                key(*code, ButtonState::Pressed);
+                key(*code, ButtonState::Released);
+            }
+            Do::Point(at) => {
+                let height = battle(world).terrain.top(*at);
+                let mut cameras = world.query_filtered::<(&Camera, &GlobalTransform), With<Rig>>();
+                let (camera, place) = cameras.single(world).unwrap();
+                let seen = camera.world_to_viewport(place, vec3(at.x, height, at.y));
+                let mut window = world.get_mut::<Window>(window).unwrap();
+                window.set_cursor_position(Some(seen.expect("in the picture")));
+            }
+            Do::PointMap(at) => {
+                let side = battle(world).terrain.steps as f32 * STEP as f32;
+                let mut window = world.get_mut::<Window>(window).unwrap();
+                let corner = vec2(MARGIN, window.height() - MARGIN - SIDE as f32);
+                window.set_cursor_position(Some(corner + *at / side * SIDE as f32));
+            }
+            Do::PointUnit(like) => {
+                let battle = battle(world);
+                let mut units = battle.snapshot.units.iter();
+                let unit = units.find(|u| u.unit.owner == PLAYER && like(u));
+                let at = unit.expect("such a unit").at;
+                let at = vec3(at.x, battle.terrain.top(at), at.y);
+                let mut cameras = world.query_filtered::<(&Camera, &GlobalTransform), With<Rig>>();
+                let (camera, place) = cameras.single(world).unwrap();
+                let seen = camera.world_to_viewport(place, at);
+                let mut window = world.get_mut::<Window>(window).unwrap();
+                window.set_cursor_position(Some(seen.expect("in the picture")));
+            }
+            Do::PointAt(act) => {
+                let mut cells = world.query::<(&Cell, &UiGlobalTransform)>();
+                let place = cells.iter(world).find(|c| c.0.0 == *act).unwrap().1;
+                let at = place.translation;
+                let mut window = world.get_mut::<Window>(window).unwrap();
+                window.set_cursor_position(Some(at));
+            }
+            Do::PointOn(press) => {
+                let mut buttons = world.query::<(&Button, &ComputedNode, &UiGlobalTransform)>();
+                let mut shown = buttons.iter(world);
+                let place = shown
+                    .find(|b| b.0.press == *press && b.1.size().x > 0.0)
+                    .map(|b| b.2.translation);
+                if place.is_none() && script.since < 5.0 {
+                    return;
+                }
+                let mut window = world.get_mut::<Window>(window).unwrap();
+                window.set_cursor_position(place);
+            }
+            Do::PointIn(press) => {
+                let mut parts = world.query::<(&works::Press, &UiGlobalTransform)>();
+                let at = parts.iter(world).find(|c| c.0 == press).unwrap().1;
+                let at = at.translation;
+                let mut window = world.get_mut::<Window>(window).unwrap();
+                window.set_cursor_position(Some(at));
+            }
+            Do::Press(button) | Do::Release(button) => {
+                let state = if matches!(step, Do::Press(_)) {
+                    ButtonState::Pressed
+                } else {
+                    ButtonState::Released
+                };
+                world.write_message(MouseButtonInput {
+                    button: *button,
+                    state,
+                    window,
+                });
+            }
+            Do::Wheel(notches) => {
+                world.write_message(MouseWheel {
+                    unit: MouseScrollUnit::Line,
+                    x: 0.0,
+                    y: *notches,
+                    window,
+                    phase: TouchPhase::Moved,
+                });
+            }
+            Do::See(what, check) | Do::Await(what, check) => {
+                let seen = check(world, &mut script.memory);
+                let patience = if matches!(step, Do::See(..)) {
+                    5.0
+                } else {
+                    120.0
+                };
+                if !seen && script.since < patience {
+                    return;
+                }
+                println!("{} {what}", if seen { "ok    " } else { "FAILED" });
+                script.failed += u32::from(!seen);
+            }
+        }
+        script.at += 1;
+        script.since = 0.0;
+    });
+}

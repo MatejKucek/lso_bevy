@@ -1,0 +1,100 @@
+// Surface of the land: grass, rock where it is steep or high, sand along the water (`render/ground.rs`).
+
+import bevy_pbr::render::{
+    forward_io::{VertexOutput, FragmentOutput},
+    pbr_fragment::pbr_input_from_standard_material,
+    pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
+    mesh_view_bindings::view,
+};
+import super::veil::veiled;
+
+@group(constants::MATERIAL_BIND_GROUP) @binding(100) var textures: texture_2d_array<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(101) var repeating: sampler;
+
+const GRASS: i32 = 0;
+const ROCK: i32 = 1;
+const SAND: i32 = 2;
+
+// In whole numbers: the same corner of the grid must give the same value in every cell around it.
+fn hash(p: vec2<f32>) -> f32 {
+    let q = vec2<u32>(vec2<i32>(p));
+    var h = (q.x * 0x9E3779B1u) ^ (q.y * 0x85EBCA77u);
+    h = (h ^ (h >> 15u)) * 0x2C1B3C6Du;
+    return f32((h ^ (h >> 13u)) & 0xffffu) / 65535.0;
+}
+
+fn noise(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    return mix(
+        mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+        mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+        u.y,
+    );
+}
+
+fn layers(p: vec2<f32>) -> f32 {
+    return noise(p) * 0.5 + noise(p * 2.13 + 7.7) * 0.3 + noise(p * 4.7 + 3.1) * 0.2;
+}
+
+// Two sizes of the same picture hide that it repeats.
+fn ground(uv: vec2<f32>, layer: i32) -> vec3<f32> {
+    let near = textureSample(textures, repeating, uv / 23.0, layer).rgb;
+    let far = textureSample(textures, repeating, uv.yx / 141.0 + 0.37, layer).rgb;
+    return sqrt(near * far);
+}
+
+@fragment
+fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
+    var pbr_input = pbr_input_from_standard_material(in, is_front);
+    let p = in.world_position.xyz;
+    let n = normalize(in.world_normal);
+    let wide = layers(p.xz / 210.0);
+    let fine = layers(p.xz / 19.0);
+
+    let grass = ground(p.xz, GRASS);
+    let sand = ground(p.xz, SAND);
+    let wall = ground(vec2(p.x + p.z, p.y * 1.3), ROCK);
+    let top = ground(p.xz, ROCK);
+    let steep = 1.0 - n.y;
+    let rock = mix(top, wall, smoothstep(0.25, 0.5, steep));
+
+    // Dry and lush meadows, and bare earth between them.
+    let dry = grass * vec3(1.45, 1.3, 1.05) + vec3(0.012, 0.010, 0.0);
+    let lush = grass * vec3(0.95, 0.95, 0.8);
+    var color = mix(lush, dry, smoothstep(0.35, 0.65, wide));
+    color = mix(color, sand * vec3(0.72, 0.62, 0.48), smoothstep(0.60, 0.75, fine * 0.6 + wide * 0.45));
+    let stony = smoothstep(0.16, 0.30, steep + (fine - 0.5) * 0.18)
+        + smoothstep(120.0, 230.0, p.y + (fine - 0.5) * 90.0) * 0.8;
+    color = mix(color, rock * vec3(0.62, 0.58, 0.54), clamp(stony, 0.0, 1.0));
+    color = mix(color, vec3(0.62, 0.65, 0.70), smoothstep(235.0, 290.0, p.y + (fine - 0.5) * 80.0) * smoothstep(0.42, 0.25, steep));
+    // Dug ground: brown earth in layers, of which the pale ones hold little and the red ones much ore.
+    let dug = smoothstep(0.02, 0.8, in.uv.x);
+    let shore = (1.0 - dug) * (1.0 - smoothstep(1.2, 4.0, p.y + (fine - 0.5) * 2.5));
+    color = mix(color, sand * 0.95, shore * (1.0 - clamp(stony, 0.0, 1.0)));
+    color *= mix(1.0, 0.35, smoothstep(0.3, -2.5, p.y) * (1.0 - dug));
+    let layer = noise(vec2(p.y * 0.55 + (fine - 0.5) * 2.0, 4.0));
+    let earth = mix(vec3(0.27, 0.19, 0.12), vec3(0.24, 0.12, 0.07), smoothstep(0.35, 0.75, layer))
+        * (0.55 + 2.2 * mix(sand, rock, 0.5).r) * mix(0.8, 1.15, noise(p.xz / 3.1));
+    color = mix(color, earth, dug);
+    // Roads: tar with worn tracks, a pale line at each side, and dust that has blown over the edge.
+    let road = in.uv.y;
+    let edge = fwidth(road) * 0.7 + 0.05;
+    let grain = noise(p.xz * 3.7) * 0.5 + noise(p.xz / 5.3) * 0.5;
+    let tar = vec3(0.060, 0.061, 0.064) * (0.75 + 0.5 * grain)
+        * (1.0 + 0.25 * smoothstep(1.3, 0.2, abs(abs(road - 4.6) - 1.4)));
+    let paved = 1.0 - smoothstep(10.0 - edge, 10.0 + edge, road);
+    color = mix(color, sand * vec3(0.62, 0.55, 0.45), (1.0 - smoothstep(9.5, 12.0, road + fine * 2.0)) * 0.8);
+    color = mix(color, tar, paved);
+    color = mix(color, vec3(0.42, 0.41, 0.37), (1.0 - smoothstep(0.12, 0.12 + edge, abs(road - 9.1))) * 0.8);
+    color *= 0.82 + 0.36 * fine;
+
+    pbr_input.material.base_color = vec4(color, 1.0);
+    pbr_input.material.perceptual_roughness = 0.95;
+    var out: FragmentOutput;
+    out.color = apply_pbr_lighting(pbr_input);
+    out.color = main_pass_post_lighting_processing(pbr_input, out.color);
+    out.color = vec4(veiled(out.color.rgb, p.xz), 1.0);
+    return out;
+}

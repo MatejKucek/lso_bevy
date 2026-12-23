@@ -1,0 +1,165 @@
+//! Who is still in the match (`Surrender.cs`): a side without buildings is out, and who gives up loses all he has.
+
+use super::{Building, Health, OWNERS, Relations, Unit};
+use crate::nav::Nav;
+use bevy::prelude::*;
+
+#[derive(Resource, Clone, Copy, Default, Debug)]
+pub struct Outcome {
+    /// Somebody can win; not so in battles that only show armies.
+    pub counts: bool,
+    /// Bits of the owners that have ever had a building or a unit, and of those that are out.
+    pub played: u8,
+    pub out: u8,
+    /// Owners that have given up and whose things still have to go.
+    leaving: u8,
+    /// Owners that have had a building.
+    based: u8,
+    /// Owners who have won, once nobody is left to fight.
+    pub winners: u8,
+}
+
+impl Outcome {
+    pub fn surrender(&mut self, owner: u8) {
+        self.leaving |= 1 << owner & !self.out;
+        self.out |= 1 << owner;
+    }
+
+    pub fn is_out(&self, owner: u8) -> bool {
+        self.out >> owner & 1 != 0
+    }
+}
+
+/// Units and buildings that blow up in a tick when their owner gives up.
+const UNITS: usize = 128;
+const BUILDINGS: usize = 2;
+
+pub fn judge(
+    nav: Res<Nav>,
+    relations: Res<Relations>,
+    mut outcome: ResMut<Outcome>,
+    mut units: Query<(&Unit, &mut Health), Without<Building>>,
+    mut buildings: Query<(&Building, &mut Health), Without<Unit>>,
+) {
+    if outcome.leaving != 0 {
+        let gone = |owner: u8| outcome.leaving >> owner & 1 != 0;
+        let end = |health: &mut Health| health.0 = 0;
+        let mut left = 0;
+        let mine = units.iter_mut().filter(|(u, _)| gone(u.owner));
+        for (i, (_, mut health)) in mine.enumerate() {
+            left += 1;
+            if i < UNITS {
+                end(&mut health);
+            }
+        }
+        let mine = buildings.iter_mut().filter(|(b, _)| gone(b.owner));
+        for (i, (_, mut health)) in mine.enumerate() {
+            left += 1;
+            if i < BUILDINGS {
+                end(&mut health);
+            }
+        }
+        if left == 0 {
+            outcome.leaving = 0;
+        }
+    }
+    if !outcome.counts || !nav.tick.is_multiple_of(20) {
+        return;
+    }
+    let mut housed = 0;
+    let standing = buildings.iter().filter(|(b, _)| !b.kind.is_wall());
+    standing.for_each(|(b, _)| housed |= 1 << b.owner);
+    let mut there = housed;
+    if there | outcome.out != outcome.played {
+        units.iter().for_each(|(u, _)| there |= 1 << u.owner);
+    }
+    let homeless = outcome.played & !outcome.out & !housed;
+    outcome.played |= there;
+    for owner in (0..OWNERS as u8).filter(|o| homeless >> o & 1 != 0) {
+        // Armies that never had a base fight on to the last man.
+        if there >> owner & 1 == 0 || outcome.based >> owner & 1 != 0 {
+            outcome.surrender(owner);
+        }
+    }
+    outcome.based |= housed;
+    let left = outcome.played & !outcome.out;
+    let enemies = |owner: u8| relations.enemies(owner) & left != 0;
+    let fight = (0..OWNERS as u8).any(|o| left >> o & 1 != 0 && enemies(o));
+    if !fight && outcome.winners == 0 && outcome.played.count_ones() > 1 {
+        outcome.winners = left;
+    }
+}
+
+/// A side of the match before it begins.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum Seat {
+    #[default]
+    Empty,
+    Player,
+    Machine(Level),
+}
+
+#[derive(Clone, Copy, PartialEq, PartialOrd, Debug, Default)]
+pub enum Level {
+    Easy,
+    #[default]
+    Medium,
+    Hard,
+    Brutal,
+}
+
+impl Level {
+    pub const ALL: [Self; 4] = [Self::Easy, Self::Medium, Self::Hard, Self::Brutal];
+}
+
+/// What a match is to be like.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Setup {
+    pub seats: [Seat; OWNERS],
+    /// Owners with the same number above 0 are allies.
+    pub teams: [u8; OWNERS],
+    pub seed: u32,
+    pub money: f32,
+    /// How many times the income of the C# version.
+    pub pace: f32,
+}
+
+impl Default for Setup {
+    fn default() -> Self {
+        let mut seats = [Seat::Empty; OWNERS];
+        seats[0] = Seat::Player;
+        seats[1] = Seat::Machine(Level::Medium);
+        Self {
+            seats,
+            teams: [0; OWNERS],
+            seed: 7,
+            money: 300.0,
+            pace: 4.0,
+        }
+    }
+}
+
+impl Setup {
+    pub fn relations(&self) -> Relations {
+        let mut relations = Relations::default();
+        for a in 0..OWNERS {
+            for b in 0..OWNERS {
+                if self.teams[a] > 0 && self.teams[a] == self.teams[b] {
+                    relations.friends[a] |= 1 << b;
+                }
+            }
+        }
+        relations
+    }
+
+    pub fn owners(&self) -> impl Iterator<Item = usize> {
+        (0..OWNERS).filter(|o| self.seats[*o] != Seat::Empty)
+    }
+
+    /// Somebody plays, and not everybody is on the same side.
+    pub fn can_start(&self) -> bool {
+        let all = self.owners().fold(0, |bits, o| bits | 1u8 << o);
+        let relations = self.relations();
+        self.owners().any(|o| relations.enemies(o as u8) & all != 0)
+    }
+}

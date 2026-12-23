@@ -1,0 +1,626 @@
+//! The battle: an ECS world of its own, advanced 20 times a second on its own thread (`runner`). Drawing
+//! only ever sees the `Snapshot` it leaves behind, and input reaches it as `Command`s.
+//!
+//! All units have the same components and therefore lie in one table. Systems take that table's columns as
+//! slices, so a row number means the same unit everywhere within a tick; units come and go only at its end.
+
+pub mod air;
+pub mod airfield;
+pub mod base;
+pub mod buildings;
+pub mod course;
+pub mod economy;
+pub mod fight;
+pub mod frame;
+pub mod orders;
+pub mod outcome;
+pub mod para;
+pub mod pit;
+pub mod plans;
+pub mod push;
+pub mod rounds;
+pub mod runner;
+pub mod scenario;
+pub mod ships;
+pub mod sight;
+pub mod terrain;
+pub mod transport;
+pub mod travel;
+pub mod units;
+pub mod vision;
+pub mod weapons;
+pub mod work;
+pub mod works;
+
+#[cfg(test)]
+mod air_tests;
+#[cfg(test)]
+mod combat_tests;
+#[cfg(test)]
+mod economy_tests;
+#[cfg(test)]
+mod naval_tests;
+#[cfg(test)]
+mod plan_tests;
+#[cfg(test)]
+mod tests;
+
+use crate::nav::{Nav, NavMap, Shape};
+use bevy::ecs::schedule::{Schedule, SingleThreadedExecutor};
+use bevy::math::{IVec2, Vec2, Vec3, Vec3Swizzles, ivec2};
+use bevy::prelude::*;
+use buildings::BuildingKind;
+use frame::Frame;
+use std::sync::Arc;
+use std::time::Instant;
+use terrain::{STEP, Terrain};
+use units::{Goods, UnitKind};
+use weapons::Weapon;
+
+pub use orders::Command;
+pub use scenario::Scenario;
+
+/// Sides a match can have; an owner is a number below it.
+pub const OWNERS: usize = 8;
+
+#[derive(Component, Clone, Copy)]
+pub struct Unit {
+    pub kind: UnitKind,
+    pub owner: u8,
+}
+
+#[derive(Component, Clone, Copy)]
+pub struct Pos(pub Vec2);
+
+/// Position at the start of the tick.
+#[derive(Component, Clone, Copy)]
+pub struct Prev(pub Vec2);
+
+/// Metres above the ground or the sea, now and at the start of the tick; below 0 for divers.
+#[derive(Component, Clone, Copy, Default)]
+pub struct Height {
+    pub now: f32,
+    pub last: f32,
+}
+
+/// Bits of the owners who see the unit with their eyes, and with radar or sonar.
+#[derive(Component, Clone, Copy, Default)]
+pub struct Seen {
+    pub eyes: u8,
+    pub found: u8,
+}
+
+/// Velocity the unit wants, without the pushing of others.
+#[derive(Component, Clone, Copy)]
+pub struct Vel(pub Vec2);
+
+#[derive(Component, Clone, Copy)]
+pub struct Radius(pub f32);
+
+/// Nothing touches the unit and it does not move.
+#[derive(Component, Clone, Copy)]
+pub struct Asleep(pub bool);
+
+/// Who the unit bumped into in the last tick (flags of `push`).
+#[derive(Component, Clone, Copy)]
+pub struct Contact(pub u8);
+
+/// Angles of body and turret, now and at the start of the tick.
+#[derive(Component, Clone, Copy, Default)]
+pub struct Facing {
+    pub body: f32,
+    pub turret: f32,
+    pub last_body: f32,
+    pub last_turret: f32,
+}
+
+/// Health in sixteenths, so that adding up damage in any order gives the same sum.
+#[derive(Component, Clone, Copy)]
+pub struct Health(pub i32);
+
+pub const HEALTH_UNIT: f32 = 16.0;
+
+#[derive(Component, Clone, Copy)]
+pub struct Building {
+    pub kind: BuildingKind,
+    pub owner: u8,
+    pub at: Vec2,
+    /// Which way it is turned.
+    pub angle: f32,
+    pub rally: Vec2,
+    /// All it costs has been brought; before that it is a building site and does nothing.
+    pub done: bool,
+    /// Goods in it. For a site: what has been brought.
+    pub stock: Goods,
+    /// Ore waiting to be smelted, in m³.
+    pub ore: f32,
+    /// The unit it works on, seconds of work done, and how many it has made.
+    pub making: Option<UnitKind>,
+    pub progress: f32,
+    pub made: u32,
+    /// Owners who have seen it.
+    pub noticed: u8,
+    pub care: works::Care,
+    /// Its roof is in the way of views and shots.
+    roofed: bool,
+}
+
+impl Building {
+    /// The ground it stands on.
+    pub fn frame(&self) -> Frame {
+        Frame {
+            at: self.at,
+            half: self.kind.def().half,
+            angle: self.angle,
+        }
+    }
+}
+
+/// Who is with whom, as bits of owners. Everybody else is an enemy.
+#[derive(Resource, Clone, Copy)]
+pub struct Relations {
+    /// Itself and its allies: they share what they see.
+    pub friends: [u8; OWNERS],
+    /// Those it leaves alone.
+    pub peace: [u8; OWNERS],
+}
+
+impl Default for Relations {
+    fn default() -> Self {
+        Self {
+            friends: std::array::from_fn(|i| 1 << i),
+            peace: [0; OWNERS],
+        }
+    }
+}
+
+impl Relations {
+    pub fn enemies(&self, owner: u8) -> u8 {
+        !(self.friends[owner as usize] | self.peace[owner as usize])
+    }
+}
+
+/// The ground and everything that stands on it.
+#[derive(Resource)]
+pub struct Land {
+    pub terrain: Arc<Terrain>,
+    /// Obstacles that are always there.
+    pub fixed: Vec<Shape>,
+    /// Footprints of the buildings.
+    pub built: Vec<(Entity, Shape)>,
+    /// Those of gates, with their owners; they do not block the ground.
+    pub gates: Vec<(Entity, Shape, u8)>,
+    pub roads: Arc<Vec<works::roads::Road>>,
+    /// The same of those that nobody has to walk around.
+    pub flat: Vec<(Entity, Frame)>,
+    /// Heights of the roofs above the sea on the corners of the terrain, and how many buildings have one.
+    roofs: Vec<f32>,
+    houses: u32,
+}
+
+impl Land {
+    pub fn new(terrain: Arc<Terrain>, fixed: Vec<Shape>) -> Self {
+        let side = terrain.steps + 1;
+        Self {
+            terrain,
+            fixed,
+            built: Vec::new(),
+            gates: Vec::new(),
+            roads: Arc::default(),
+            flat: Vec::new(),
+            roofs: vec![f32::MIN; (side * side) as usize],
+            houses: 0,
+        }
+    }
+
+    /// Puts a roof on a finished building, or takes it off.
+    pub fn roof(&mut self, b: &Building, on: bool) {
+        let (frame, def) = (b.frame(), b.kind.def());
+        if def.roof <= 0.0 {
+            return;
+        }
+        let top = self.terrain.top(frame.at) + def.roof;
+        let step = STEP as f32;
+        let (min, max) = frame.bounds();
+        let lo = (min / step).round().as_ivec2().max(IVec2::ZERO);
+        let hi = (max / step).round().as_ivec2();
+        let hi = hi.min(IVec2::splat(self.terrain.steps));
+        let reach = frame.half + step * 0.5;
+        for y in lo.y..=hi.y {
+            for x in lo.x..=hi.x {
+                let p = frame.inner(ivec2(x, y).as_vec2() * step);
+                if frame.angle != 0.0 && p.abs().cmpgt(reach).any() {
+                    continue;
+                }
+                let roof = &mut self.roofs[(y * (self.terrain.steps + 1) + x) as usize];
+                *roof = if on { top } else { f32::MIN };
+            }
+        }
+        self.houses = if on {
+            self.houses + 1
+        } else {
+            self.houses.saturating_sub(1)
+        };
+    }
+
+    /// Nothing stands between the two places: neither ground nor a roof. What is close to either end, such as
+    /// the wall of the target itself, does not count.
+    pub fn clear(&self, from: Vec3, to: Vec3) -> bool {
+        const STRIDE: f32 = 8.0;
+        const FREE: f32 = 7.0;
+        if self.terrain.is_level() && self.houses == 0 {
+            return true;
+        }
+        let way = to - from;
+        let length = way.xz().length();
+        // The ends of a building are its own walls, of which only the nearest is aimed at.
+        let mut far = FREE;
+        while far < length - FREE {
+            let p = from + way * (far / length);
+            let q = p.xz();
+            if self.terrain.height(q) > p.y {
+                return false;
+            }
+            if self.houses > 0 {
+                let c = (q / STEP as f32).round().as_ivec2();
+                let side = self.terrain.steps;
+                let c = c.clamp(IVec2::ZERO, ivec2(side, side));
+                if self.roofs[(c.y * (side + 1) + c.x) as usize] > p.y {
+                    return false;
+                }
+            }
+            far += STRIDE;
+        }
+        true
+    }
+
+    fn shapes(&self) -> Vec<Shape> {
+        self.fixed
+            .iter()
+            .chain(self.built.iter().map(|b| &b.1))
+            .cloned()
+            .collect()
+    }
+
+    pub fn map(&self, chunks: IVec2) -> NavMap {
+        let shapes = self.shapes();
+        NavMap::build(chunks, |at| self.cells(at, &shapes))
+    }
+
+    /// The water as ships use it; closed on a map without any.
+    pub fn sea_map(&self, chunks: IVec2) -> NavMap {
+        let shapes = self.shapes();
+        NavMap::build(chunks, |at| self.terrain.sea(at, &shapes))
+    }
+
+    /// Updates the sea map after something has been built in the water or fallen into it.
+    pub fn sea_changed(&self, sea: &mut Sea, min: Vec2, max: Vec2) {
+        if sea.0.map.is_closed() {
+            return;
+        }
+        let shapes = self.shapes();
+        let map = sea
+            .0
+            .map
+            .edited(min, max, |at| self.terrain.sea(at, &shapes));
+        if let Some(map) = map {
+            sea.0.replace_map(map, min, max);
+        }
+    }
+
+    /// Updates navigation where the ground between `min` and `max` has changed.
+    pub fn changed(&self, nav: &mut Nav, min: Vec2, max: Vec2) {
+        let shapes = self.shapes();
+        let map = nav.map.edited(min, max, |at| self.cells(at, &shapes));
+        if let Some(map) = map {
+            nav.replace_map(map, min, max);
+        }
+    }
+}
+
+/// Ways over the water. It is a map of its own, because ships can go exactly where land units cannot.
+#[derive(Resource)]
+pub struct Sea(pub Nav);
+
+/// A shot. Heights are those above the sea.
+#[derive(Clone, Copy)]
+pub struct Shot {
+    pub from: Vec3,
+    pub to: Vec3,
+    pub weapon: Weapon,
+    /// The unit it comes from, if not from a building, and which of its weapons.
+    pub kind: Option<UnitKind>,
+    pub slot: u8,
+    pub owner: u8,
+}
+
+/// An explosion.
+#[derive(Clone, Copy)]
+pub struct Burst {
+    pub at: Vec3,
+    pub weapon: Weapon,
+}
+
+#[derive(Clone, Copy)]
+pub struct Death {
+    pub at: Vec2,
+    pub height: f32,
+    pub yaw: f32,
+    pub kind: UnitKind,
+    pub owner: u8,
+}
+
+/// What happened in this tick that a picture shows.
+#[derive(Resource, Default)]
+pub struct Events {
+    pub shots: Vec<Shot>,
+    pub bursts: Vec<Burst>,
+    pub deaths: Vec<Death>,
+    pub collapses: Vec<Building>,
+    /// Where the ground has changed.
+    pub dug: Vec<(Vec2, Vec2)>,
+}
+
+#[derive(Resource, Default, Clone)]
+pub struct Stats {
+    pub units: [u32; OWNERS],
+    pub lost: [u32; OWNERS],
+    pub moving: u32,
+    pub awake: u32,
+}
+
+/// Milliseconds of each part of the last tick.
+#[derive(Resource, Default, Clone)]
+pub struct Timing {
+    pub parts: Vec<(&'static str, f32)>,
+    mark: Option<Instant>,
+}
+
+impl Timing {
+    fn begin(&mut self) {
+        self.parts.clear();
+        self.mark = Some(Instant::now());
+    }
+
+    fn end(&mut self, part: &'static str) {
+        let now = Instant::now();
+        if let Some(mark) = self.mark.replace(now) {
+            self.parts.push((part, (now - mark).as_secs_f32() * 1000.0));
+        }
+    }
+
+    pub fn total(&self) -> f32 {
+        self.parts.iter().map(|p| p.1).sum()
+    }
+}
+
+fn timed(part: &'static str) -> impl FnMut(ResMut<Timing>) {
+    move |mut timing: ResMut<Timing>| timing.end(part)
+}
+
+#[derive(Clone, Copy)]
+pub struct Settings {
+    /// Threads for the tick itself and for finding ways.
+    pub threads: usize,
+    pub nav_threads: usize,
+    /// The same input always gives the same battle; finding ways then counts towards the tick.
+    pub repeatable: bool,
+    /// Units a side can have before its factories stop.
+    pub unit_limit: u32,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        let cores = std::thread::available_parallelism().map_or(8, |n| n.get());
+        Self {
+            threads: (cores - 2).max(1),
+            nav_threads: (cores / 4).max(1),
+            repeatable: false,
+            unit_limit: 2000,
+        }
+    }
+}
+
+pub struct Sim {
+    pub world: World,
+    schedule: Schedule,
+    pool: rayon::ThreadPool,
+    pub tick: u32,
+}
+
+impl Sim {
+    pub fn new(land: Land, chunks: IVec2, settings: Settings) -> Self {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(settings.threads)
+            .thread_name(|i| format!("sim {i}"))
+            .build()
+            .expect("sim threads");
+        let nav =
+            pool.install(|| Nav::new(land.map(chunks), settings.nav_threads, settings.repeatable));
+        let sea = pool.install(|| {
+            let threads = (settings.nav_threads / 2).max(1);
+            Nav::new(land.sea_map(chunks), threads, settings.repeatable)
+        });
+        let mut world = World::new();
+        world.insert_resource(sight::Sight::new(nav.map.size()));
+        world.insert_resource(vision::Vision::new(&land, nav.map.size()));
+        world.init_resource::<rounds::Rounds>();
+        world.init_resource::<Relations>();
+        world.insert_resource(nav);
+        world.insert_resource(Sea(sea));
+        world.insert_resource(land);
+        world.insert_resource(base::Rules {
+            unit_limit: settings.unit_limit,
+            ..default()
+        });
+        world.init_resource::<Solver>();
+        world.init_resource::<Events>();
+        world.init_resource::<Stats>();
+        world.init_resource::<Timing>();
+        world.init_resource::<orders::Inbox>();
+        world.init_resource::<economy::Economy>();
+        world.init_resource::<pit::Pits>();
+        world.init_resource::<outcome::Outcome>();
+        world.init_resource::<plans::Plans>();
+        works::prepare(&mut world);
+        world.init_resource::<ships::Fleet>();
+        world.init_resource::<transport::Lift>();
+        world.init_resource::<airfield::Airfields>();
+        world.init_resource::<air::Sky>();
+        world.init_resource::<para::Jumps>();
+
+        let mut schedule = Schedule::default();
+        // The systems depend on each other in turn; each spreads its own work over all threads.
+        schedule.set_executor(SingleThreadedExecutor::new());
+        schedule.add_systems(
+            (
+                (
+                    begin,
+                    orders::obey,
+                    works::carry_out,
+                    plans::follow,
+                    fight::chase,
+                    timed("orders"),
+                )
+                    .chain(),
+                (travel::navigate, timed("navigate")).chain(),
+                (travel::advance, timed("move")).chain(),
+                (ships::sail, timed("ships")).chain(),
+                (airfield::survey, air::fly, para::drop, timed("air")).chain(),
+                (separate, works::gates::hold_back, timed("push")).chain(),
+                (
+                    sight::gather,
+                    air::pick,
+                    timed("sight"),
+                    works::around(),
+                    timed("works"),
+                )
+                    .chain(),
+                (fight::aim_and_fire, rounds::fly, timed("fight")).chain(),
+                (
+                    outcome::judge,
+                    fight::bury,
+                    transport::lift,
+                    economy::bring_forth,
+                    economy::produce,
+                    work::carry,
+                    work::plan,
+                    pit::sink,
+                    roofs,
+                    timed("economy"),
+                )
+                    .chain(),
+                (works::systems(), timed("trade")).chain(),
+                (vision::look, vision::scan, timed("vision")).chain(),
+                (base::think, base::attack, timed("machine")).chain(),
+            )
+                .chain(),
+        );
+        Self {
+            world,
+            schedule,
+            pool,
+            tick: 0,
+        }
+    }
+
+    pub fn step(&mut self) {
+        self.tick += 1;
+        let Self {
+            world,
+            schedule,
+            pool,
+            ..
+        } = self;
+        pool.install(|| schedule.run(world));
+    }
+
+    /// Runs `job` on the simulation's threads.
+    pub fn install<R: Send>(&mut self, job: impl FnOnce(&mut World) -> R + Send) -> R {
+        let world = &mut self.world;
+        self.pool.install(|| job(world))
+    }
+
+    pub fn send(&mut self, command: Command) {
+        self.world.resource_mut::<orders::Inbox>().0.push(command);
+    }
+}
+
+/// Start of a tick: remembers where everything was.
+fn begin(
+    mut timing: ResMut<Timing>,
+    mut nav: ResMut<Nav>,
+    mut events: ResMut<Events>,
+    mut units: Query<(&Pos, &mut Prev, &mut Facing, &mut Height), With<Unit>>,
+) {
+    use rayon::prelude::*;
+    timing.begin();
+    nav.begin_tick();
+    events.shots.clear();
+    events.bursts.clear();
+    events.deaths.clear();
+    events.collapses.clear();
+    events.dug.clear();
+    for (at, mut prev, mut facing, mut height) in units.contiguous_iter_mut().unwrap() {
+        (
+            at,
+            prev.bypass_change_detection(),
+            facing.bypass_change_detection(),
+            height.bypass_change_detection(),
+        )
+            .into_par_iter()
+            .with_min_len(4096)
+            .for_each(|(at, prev, facing, height)| {
+                prev.0 = at.0;
+                facing.last_body = facing.body;
+                facing.last_turret = facing.turret;
+                height.last = height.now;
+            });
+    }
+}
+
+/// Buildings that have been finished get their roofs.
+fn roofs(mut land: ResMut<Land>, mut buildings: Query<&mut Building>) {
+    for mut b in &mut buildings {
+        if b.done && !b.roofed {
+            b.roofed = true;
+            land.roof(&b, true);
+        }
+    }
+}
+
+#[derive(Resource, Default)]
+pub struct Solver(pub push::Push);
+
+fn separate(
+    nav: Res<Nav>,
+    mut solver: ResMut<Solver>,
+    mut stats: ResMut<Stats>,
+    mut units: Query<(
+        &Unit,
+        &Height,
+        &mut Pos,
+        &Vel,
+        &Radius,
+        &mut Asleep,
+        &mut Contact,
+    )>,
+) {
+    let columns = units.contiguous_iter_mut().unwrap();
+    for (unit, height, mut at, velocity, radius, mut asleep, mut contact) in columns {
+        solver.0.step(
+            &nav.map,
+            push::Input {
+                unit,
+                height,
+                at: at.bypass_change_detection(),
+                velocity,
+                radius,
+                asleep: asleep.bypass_change_detection(),
+                contact: contact.bypass_change_detection(),
+                dt: units::DT,
+            },
+        );
+    }
+    stats.awake = solver.0.awake_count as u32;
+}

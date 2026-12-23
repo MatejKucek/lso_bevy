@@ -1,0 +1,4 @@
+/target
+/shots
+# Models of a pack that is not ours to publish; the game has stand-ins for them.
+/assets/models/Air_*.glb

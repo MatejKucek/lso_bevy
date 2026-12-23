@@ -1,0 +1,798 @@
+//! Shows the state of the battle: units, wrecks, shots. Everything is worked out anew each frame from the two
+//! newest ticks.
+
+use super::icons::{self, Heap, Icon, Icons, flag};
+use super::looks::{Look, Looks, is_animated};
+use super::mass::{Builder, Copy, Lists, Mass, MassMaterial, Tint};
+use super::models::Model;
+use super::upload::Uploads;
+use crate::game::camera::Rig;
+use crate::game::select::Selection;
+use crate::game::{Battle, PLAYER};
+use crate::sim::rounds::RoundView;
+use crate::sim::runner::ORE;
+use crate::sim::units::{Domain, UnitKind};
+use crate::sim::weapons::{Flight, Warhead, Weapon};
+use crate::sim::works::roads;
+use bevy::math::{Vec3Swizzles, vec2, vec3};
+use bevy::prelude::*;
+use bevy::render::storage::ShaderBuffer;
+use bevy::tasks::ComputeTaskPool;
+use std::f32::consts::{PI, TAU};
+use std::time::Instant;
+
+/// Colours of the owners.
+pub const COLORS: [Vec3; 8] = [
+    Vec3::new(0.05, 0.22, 0.85),
+    Vec3::new(0.78, 0.05, 0.03),
+    Vec3::new(0.05, 0.55, 0.12),
+    Vec3::new(0.85, 0.50, 0.02),
+    Vec3::new(0.42, 0.08, 0.65),
+    Vec3::new(0.02, 0.55, 0.60),
+    Vec3::new(0.75, 0.75, 0.75),
+    Vec3::new(0.75, 0.12, 0.40),
+];
+
+/// The last level is a box, without a turret of its own and without animation.
+const LEVELS: usize = 5;
+const BOX: usize = LEVELS - 1;
+/// Pixels below which a building gets its sign.
+const BUILDING_FROM: f32 = 26.0;
+/// A model of this many pixels, from its middle to its edge, is drawn at the level.
+const LEVEL_PIXELS: [f32; LEVELS - 1] = [42.0, 15.0, 5.5, 3.2];
+/// From afar units are drawn larger than they are, so that one still sees them.
+const LEAST_PIXELS: f32 = 2.6;
+
+/// Frames of the soldier.
+struct Clip {
+    first: u32,
+    count: u32,
+    length: f32,
+}
+
+const CLIPS: [(&str, usize); 5] = [
+    ("Idle", 8),
+    ("Walk", 16),
+    ("Aim", 6),
+    ("Attack", 6),
+    ("Death", 12),
+];
+const IDLE: Clip = Clip {
+    first: 0,
+    count: 8,
+    length: 2.04,
+};
+const WALK: Clip = Clip {
+    first: 8,
+    count: 16,
+    length: 1.04,
+};
+const AIM: Clip = Clip {
+    first: 24,
+    count: 6,
+    length: 0.71,
+};
+/// Workers swing their tools with it.
+const STRIKE: Clip = Clip {
+    first: 30,
+    count: 6,
+    length: 1.1,
+};
+const DEATH: Clip = Clip {
+    first: 36,
+    count: 12,
+    length: 1.04,
+};
+
+impl Clip {
+    fn at(&self, seconds: f32) -> (u32, u32, f32) {
+        let f = (seconds / self.length).rem_euclid(1.0) * self.count as f32;
+        let a = f as u32 % self.count;
+        (self.first + a, self.first + (a + 1) % self.count, f.fract())
+    }
+
+    fn once(&self, seconds: f32) -> (u32, u32, f32) {
+        let last = self.count - 1;
+        let f = (seconds / self.length * self.count as f32).min(last as f32);
+        (
+            self.first + f as u32,
+            self.first + (f as u32 + 1).min(last),
+            f.fract(),
+        )
+    }
+}
+
+/// Numbers of the models in `Mass`.
+#[derive(Resource)]
+pub struct Shapes {
+    /// How each kind of unit is put together, and the levels of each model it names.
+    looks: Vec<Look>,
+    levels: Vec<[usize; LEVELS]>,
+    rounds: [[usize; LEVELS]; ROUNDS.len()],
+    /// What workers and trucks carry.
+    cargo: usize,
+    ring: usize,
+    streak: usize,
+    ball: usize,
+    canopy: usize,
+}
+
+/// Models of what flies, and half their length in metres as drawn, larger than they are.
+const ROUNDS: [(&str, f32); 9] = [
+    ("Shell", 1.2),
+    ("Rocket", 2.0),
+    ("AA", 2.6),
+    ("ATG", 1.8),
+    ("AGM", 2.4),
+    ("Cruise", 3.6),
+    ("GBU", 2.0),
+    ("Torpedo", 3.4),
+    ("ICBM", 9.0),
+];
+
+fn round_model(weapon: Weapon) -> usize {
+    use Weapon::*;
+    match weapon {
+        RocketPods | RocketArtillery | StrafeRockets => 1,
+        AntiAir | Manpads | AirToAir => 2,
+        AntiTank => 3,
+        AirToGround | AntiRadar => 4,
+        Cruise | AntiShip | StrikeDrone => 5,
+        Bombs | GlideBomb => 6,
+        Torpedo | DepthCharge => 7,
+        Icbm => 8,
+        _ => 0,
+    }
+}
+
+/// Colours of steel, oil, chips and ore.
+const CARGO: [Vec3; 4] = [
+    Vec3::new(0.42, 0.48, 0.55),
+    Vec3::new(0.02, 0.02, 0.025),
+    Vec3::new(0.05, 0.45, 0.16),
+    Vec3::new(0.30, 0.15, 0.07),
+];
+
+/// Of a parachute.
+const CANOPY: Vec3 = Vec3::new(0.86, 0.80, 0.61);
+
+/// The model itself, three coarser ones and a box.
+fn coarser(model: Model) -> [Model; LEVELS] {
+    let size = model.size();
+    let (half, middle) = model.extent();
+    let [a, b, c] = [26.0, 12.0, 5.0].map(|parts| model.coarser(size / parts));
+    let block = Model::block(half * 0.9, middle, Vec3::ONE, true);
+    [model, a, b, c, block]
+}
+
+pub fn setup(
+    mut commands: Commands,
+    mut buffers: ResMut<Assets<ShaderBuffer>>,
+    mut materials: ResMut<Assets<MassMaterial>>,
+) {
+    let mut builder = Builder::default();
+    let looks = Looks::new();
+    // Coarser levels take a while, so all models are made at the same time.
+    let made: Vec<[Model; LEVELS]> = ComputeTaskPool::get().scope(|scope| {
+        for name in &looks.models {
+            scope.spawn(async move {
+                coarser(if is_animated(name) {
+                    Model::load_animated(name, &CLIPS)
+                } else {
+                    Model::load(name)
+                })
+            });
+        }
+        for (name, half) in ROUNDS {
+            scope.spawn(async move {
+                let mut model = Model::load(name);
+                model.scale(half / (model.size() * 0.5));
+                coarser(model)
+            });
+        }
+    });
+    let mut models: Vec<[usize; LEVELS]> = made
+        .iter()
+        .map(|levels| {
+            std::array::from_fn(|i| {
+                let near = i < 3;
+                builder.add(&levels[i], near, false)
+            })
+        })
+        .collect();
+    let rounds = models.split_off(looks.models.len());
+    let rounds = std::array::from_fn(|i| rounds[i]);
+    let ring = builder.add(&Model::ring(0.91, 1.0, 36), false, false);
+    let bolt = Model::block(vec3(0.5, 1.0, 1.0), vec3(0.5, 0.0, 0.0), Vec3::ONE, true);
+    let streak = builder.add(&bolt, false, true);
+    let ball = builder.add(&Model::ball(6), false, false);
+    let mut canopy = Model::ball(6);
+    for (p, _) in &mut canopy.frames[0] {
+        p.y = p.y.max(0.0) * 0.6;
+    }
+    let canopy = builder.add(&canopy, true, false);
+    let crate_ = Model::block(Vec3::ONE, Vec3::ZERO, Vec3::ONE, true);
+    let cargo = builder.add(&crate_, true, false);
+    commands.insert_resource(builder.finish(&mut buffers, &mut materials));
+    commands.insert_resource(Shapes {
+        looks: looks.looks,
+        levels: models,
+        rounds,
+        cargo,
+        ring,
+        streak,
+        ball,
+        canopy,
+    });
+}
+
+/// Things that are over for the simulation but still to be seen.
+#[derive(Resource, Default)]
+pub struct Traces {
+    shots: Vec<Trace>,
+    puffs: Vec<Puff>,
+    wrecks: Vec<Wreck>,
+}
+
+struct Trace {
+    from: Vec3,
+    to: Vec3,
+    age: f32,
+    weapon: Weapon,
+}
+
+/// A ball of fire or smoke that grows and fades.
+struct Puff {
+    at: Vec3,
+    age: f32,
+    /// Seconds it lasts, and its radius at the end.
+    lasts: f32,
+    size: f32,
+    fire: bool,
+}
+
+const MOST_PUFFS: usize = 12_000;
+
+struct Wreck {
+    at: Vec3,
+    yaw: f32,
+    kind: UnitKind,
+    owner: u8,
+    age: f32,
+}
+
+const MOST_TRACES: usize = 12_000;
+const MOST_WRECKS: usize = 12_000;
+/// Seconds a wreck stays, and a shell flies per metre.
+const WRECK_STAYS: f32 = 25.0;
+const BOLT_SPEED: f32 = 900.0;
+
+/// What the camera sees.
+struct Eye {
+    at: Vec3,
+    clip: Mat4,
+    /// Pixels one metre covers in one metre distance.
+    focal: f32,
+    /// Of the picture, in pixels.
+    size: Vec2,
+}
+
+impl Eye {
+    /// Pixels a ball of this radius covers from its middle to its edge, if it is in the picture or close to it.
+    fn pixels(&self, at: Vec3, radius: f32) -> Option<f32> {
+        let p = self.clip * at.extend(1.0);
+        // Something just outside may still throw its shadow into the picture.
+        let edge = p.w.abs() * 1.06 + radius * 2.0 + 12.0;
+        if p.w < -radius - 12.0 || p.x.abs() > edge || p.y.abs() > edge {
+            return None;
+        }
+        Some(radius * self.focal / at.distance(self.at).max(0.5))
+    }
+
+    /// Where it is in the picture, in pixels from the upper left corner.
+    fn spot(&self, at: Vec3) -> Option<Vec2> {
+        let p = self.clip * at.extend(1.0);
+        if p.w <= 0.1 {
+            return None;
+        }
+        let share = vec2(p.x / p.w, -p.y / p.w) * 0.5 + 0.5;
+        let margin = 0.03;
+        if share.min_element() < -margin || share.max_element() > 1.0 + margin {
+            return None;
+        }
+        Some(share * self.size)
+    }
+}
+
+pub fn draw(
+    time: Res<Time>,
+    shapes: Res<Shapes>,
+    mut battle: ResMut<Battle>,
+    selection: Res<Selection>,
+    camera: Single<(&Camera, &GlobalTransform, &Projection), With<Rig>>,
+    mut mass: ResMut<Mass>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut signs: ResMut<Icons>,
+    mut traces: ResMut<Traces>,
+    mut uploads: ResMut<Uploads>,
+    mut commands: Commands,
+    mut visibility: Query<&mut Visibility>,
+) {
+    let begun = Instant::now();
+    let (camera, place, projection) = *camera;
+    let Projection::Perspective(lens) = projection else {
+        return;
+    };
+    let size = camera
+        .physical_viewport_size()
+        .map_or(vec2(1920.0, 1080.0), |s| s.as_vec2());
+    let eye = Eye {
+        at: place.translation(),
+        clip: camera.clip_from_view() * place.to_matrix().inverse(),
+        focal: size.y * 0.5 / (lens.fov * 0.5).tan(),
+        size,
+    };
+    let battle = &mut *battle;
+    remember(battle, &mut traces, &shapes);
+    let now = time.elapsed_secs();
+    let terrain = &*battle.terrain;
+    let map = battle.snapshot.map.as_deref();
+    let share = battle.share;
+    let units = &battle.snapshot.units;
+    let friends = battle.snapshot.relations.friends[PLAYER as usize];
+
+    let (shapes, eye_ref, empty) = (&*shapes, &eye, mass.lists());
+    let (empty, chosen) = (&empty, &selection.units);
+    let made: Vec<(Lists, Heap)> = ComputeTaskPool::get().scope(|scope| {
+        for chunk in units.chunks(2048) {
+            scope.spawn(async move {
+                let mut lists = empty.clone();
+                let mut heap = Heap::default();
+                for unit in chunk {
+                    let flat = unit.last + (unit.at - unit.last) * share;
+                    if (unit.seen.eyes | unit.seen.found) & friends == 0 {
+                        continue;
+                    }
+                    let h = &unit.height;
+                    let height = h.last + (h.now - h.last) * share;
+                    let def = unit.unit.kind.def();
+                    let ground = if def.domain == Domain::Land {
+                        roads::footing(terrain, map, flat)
+                    } else {
+                        terrain.top(flat)
+                    };
+                    let at = vec3(flat.x, ground + height, flat.y);
+                    let look = &shapes.looks[unit.unit.kind.index()];
+                    let Some(pixels) = eye_ref.pixels(at, look.size) else {
+                        continue;
+                    };
+                    // Radar and sonar tell where something is, not what it looks like.
+                    let blip = unit.seen.eyes & friends == 0;
+                    let picked = !chosen.is_empty() && chosen.contains(&unit.id);
+                    let color = COLORS[unit.unit.owner as usize];
+                    // People are thin and get lost before a vehicle of the same size does.
+                    let (wide, from) = if look.person {
+                        (2.0, 20.0)
+                    } else {
+                        (def.radius * 2.0, 16.0)
+                    };
+                    let wide = wide * pixels / look.size;
+                    if blip || wide < from {
+                        if let Some(spot) = eye_ref.spot(at) {
+                            let (glyph, shape) = icons::sign(unit.unit.kind);
+                            let flags = if picked { flag::PICKED } else { 0 }
+                                | if unit.aims { flag::FIRES } else { 0 }
+                                | if blip { flag::BLIP } else { 0 };
+                            let size = icons::diameter(wide, from, icons::UNIT_PIXELS);
+                            let icon = Icon::new(spot, size, glyph, shape, color, flags);
+                            heap.add(icon, flat, look.size / pixels);
+                        }
+                        continue;
+                    }
+                    let level = LEVEL_PIXELS.iter().position(|p| pixels > *p).unwrap_or(BOX);
+                    let size = (LEAST_PIXELS / pixels).clamp(1.0, 12.0);
+                    let tint = Tint::new(
+                        if picked {
+                            color.lerp(Vec3::ONE, 0.04)
+                        } else {
+                            color
+                        },
+                        0.0,
+                    );
+                    let f = &unit.facing;
+                    let body = blend(f.last_body, f.body, share);
+                    let copy = Copy::new(at, body, size, tint);
+                    let model = shapes.levels[look.body];
+                    if level == BOX {
+                        lists[model[level]].push(copy);
+                    } else if look.person {
+                        let phase = (unit.id.index_u32() % 97) as f32 * 0.13;
+                        let (a, b, mix) = if height > 0.0 {
+                            IDLE.at(now + phase)
+                        } else if unit.moving {
+                            WALK.at(now * 1.5 + phase)
+                        } else if unit.aims && unit.unit.kind == UnitKind::WORKER {
+                            STRIKE.at(now + phase)
+                        } else if unit.aims {
+                            AIM.at(now + phase)
+                        } else {
+                            IDLE.at(now + phase)
+                        };
+                        lists[model[level]].push(copy.posed(a, b, mix));
+                        if height > 0.0 {
+                            let place = at + Vec3::Y * 5.5 * size;
+                            let canopy = Copy::new(place, body, 2.8 * size, Tint::new(CANOPY, 0.0));
+                            lists[shapes.canopy].push(canopy);
+                        }
+                    } else {
+                        let normal = if def.domain == Domain::Air {
+                            leaning(body, unit.air.tilt(share))
+                        } else if pixels > 3.0 && def.domain == Domain::Land {
+                            terrain.normal(flat)
+                        } else {
+                            Vec3::Y
+                        };
+                        lists[model[level]].push(copy.leaning(normal));
+                        for mount in look.mounts.iter().flatten() {
+                            let seat = at + on(normal, body, mount.seat) * size;
+                            let yaw = blend(f.last_turret, f.turret, share);
+                            lists[shapes.levels[mount.model][level]]
+                                .push(Copy::new(seat, yaw, size, tint).leaning(normal));
+                        }
+                    }
+                    if unit.cargo > 0 && level < BOX {
+                        let (seat, half) = if !look.person {
+                            (vec3(-1.7, 2.2, 0.0), 1.05)
+                        } else {
+                            (vec3(-0.32, 1.2, 0.0), 0.24)
+                        };
+                        let color = CARGO[unit.cargo.min(ORE) as usize - 1];
+                        let place = at + on(Vec3::Y, body, seat) * size;
+                        lists[shapes.cargo].push(Copy::new(
+                            place,
+                            body,
+                            half * size,
+                            Tint::new(color, 0.0),
+                        ));
+                    }
+                    if picked {
+                        let left = f32::from(unit.health) / 255.0;
+                        let shade = vec3(1.0 - left, left, 0.05).lerp(Vec3::ONE, 0.1);
+                        let radius = (def.radius * 1.25 + 0.4) * size;
+                        let ring = Copy::new(
+                            at + Vec3::Y * 0.15 * size,
+                            0.0,
+                            radius,
+                            Tint::new(shade, 0.12),
+                        );
+                        lists[shapes.ring].push(ring.leaning(terrain.normal(flat)));
+                    }
+                    if picked || unit.health < 255 && pixels > 9.0 {
+                        let above = at + Vec3::Y * (look.size * 1.1 + 0.6);
+                        if let Some(spot) = eye_ref.spot(above) {
+                            let wide = (pixels * 1.5).clamp(12.0, 60.0);
+                            let left = f32::from(unit.health) / 255.0;
+                            heap.icons.push(Icon::bar(spot, wide, left));
+                        }
+                    }
+                }
+                (lists, heap)
+            });
+        }
+    });
+    let (mut parts, heaps): (Vec<Lists>, Vec<Heap>) = made.into_iter().unzip();
+    let mut under = Vec::new();
+    let mut over = Vec::new();
+    building_signs(battle, &selection, &eye, &mut under, &mut over);
+    let mut extra = mass.lists();
+    let seen = |p: Vec2| battle.snapshot.visible_to(friends, p);
+    let rounds = battle.snapshot.rounds.iter();
+    for round in rounds.filter(|r| friends >> r.owner & 1 != 0 || seen(r.at.xz())) {
+        show_round(round, share, shapes, &eye, &mut traces, &mut extra);
+    }
+    show_traces(&mut traces, time.delta_secs(), shapes, &eye, &mut extra);
+    parts.push(extra);
+    mass.show(
+        &parts,
+        &mut commands,
+        &mut meshes,
+        &mut uploads,
+        &mut visibility,
+    );
+    signs.show(&under, heaps, &over, &mut uploads, &mut visibility);
+    mass.took = begun.elapsed().as_secs_f32() * 1000.0;
+}
+
+/// Signs of buildings far away and bars over those that are damaged or selected.
+fn building_signs(
+    battle: &Battle,
+    selection: &Selection,
+    eye: &Eye,
+    under: &mut Vec<Icon>,
+    over: &mut Vec<Icon>,
+) {
+    let friends = battle.snapshot.relations.friends[PLAYER as usize];
+    for (id, b, health) in &battle.snapshot.buildings {
+        if b.noticed & friends == 0 || b.kind.is_wall() {
+            continue;
+        }
+        let half = b.kind.def().half.min_element();
+        let at = b.at.extend(battle.terrain.top(b.at)).xzy();
+        let Some(pixels) = eye.pixels(at, half) else {
+            continue;
+        };
+        let picked = selection.building == Some(*id);
+        if pixels * 2.0 < BUILDING_FROM {
+            let Some(spot) = eye.spot(at) else { continue };
+            let flags =
+                if picked { flag::PICKED } else { 0 } | if b.done { 0 } else { flag::UNFINISHED };
+            let size = icons::diameter(pixels * 2.0, BUILDING_FROM, icons::BUILDING_PIXELS);
+            let glyph = icons::building_sign(b.kind);
+            let color = COLORS[b.owner as usize];
+            under.push(Icon::new(
+                spot,
+                size,
+                glyph,
+                icons::Shape::Square,
+                color,
+                flags,
+            ));
+        } else if picked || b.done && *health < 0.995 {
+            let above = at + Vec3::Y * 14.0;
+            if let Some(spot) = eye.spot(above) {
+                over.push(Icon::bar(spot, (pixels * 1.4).clamp(24.0, 110.0), *health));
+            }
+        }
+    }
+}
+
+/// Between two angles the short way round.
+fn blend(from: f32, to: f32, share: f32) -> f32 {
+    from + ((to - from + PI).rem_euclid(TAU) - PI) * share
+}
+
+/// The upward direction of a body that leans to its right and lifts its nose.
+fn leaning(yaw: f32, tilt: Vec2) -> Vec3 {
+    let (s, c) = yaw.sin_cos();
+    let (ahead, right) = (vec3(c, 0.0, s), vec3(-s, 0.0, c));
+    let up = Quat::from_axis_angle(right, tilt.y) * Vec3::Y;
+    Quat::from_axis_angle(ahead, tilt.x) * up
+}
+
+/// A place on a body that stands on ground with this normal.
+fn on(normal: Vec3, yaw: f32, local: Vec3) -> Vec3 {
+    let ahead = vec3(yaw.cos(), 0.0, yaw.sin());
+    let x = (ahead - normal * ahead.dot(normal)).normalize();
+    x * local.x + normal * local.y + x.cross(normal) * local.z
+}
+
+/// Takes over what has happened in the last tick.
+fn remember(battle: &mut Battle, traces: &mut Traces, shapes: &Shapes) {
+    let terrain = &*battle.terrain;
+    let ground = |p: Vec2| vec3(p.x, terrain.height(p), p.y);
+    let friends = battle.snapshot.relations.friends[PLAYER as usize];
+    for shot in battle.happened.shots.drain(..) {
+        let visible = |p: Vec3| battle.snapshot.visible_to(friends, p.xz());
+        if traces.shots.len() >= MOST_TRACES
+            || !(friends >> shot.owner & 1 != 0 || visible(shot.from) || visible(shot.to))
+        {
+            continue;
+        }
+        let yaw = (shot.to - shot.from).xz().to_angle();
+        let look = shot.kind.map(|k| &shapes.looks[k.index()]);
+        let from = match look {
+            Some(look) => {
+                let muzzle = look.mounts[shot.slot as usize]
+                    .map_or(vec3(0.8, 0.0, 0.0), |m| m.muzzle.with_y(0.0));
+                shot.from + on(Vec3::Y, yaw, muzzle)
+            }
+            None => shot.from,
+        };
+        // Rounds are drawn themselves; of their launch only the flash.
+        let flies = shot.weapon.def().flight != Flight::Instant;
+        traces.shots.push(Trace {
+            from,
+            to: if flies { from } else { shot.to },
+            age: 0.0,
+            weapon: shot.weapon,
+        });
+    }
+    for burst in battle.happened.bursts.drain(..) {
+        if !battle.snapshot.visible_to(friends, burst.at.xz()) {
+            continue;
+        }
+        let def = burst.weapon.def();
+        let size = match def.warhead {
+            Warhead::Nuclear => 260.0,
+            _ => (def.damage.sqrt() * 0.75).clamp(2.0, 14.0),
+        };
+        traces.puff(burst.at, 0.55, size, true);
+        traces.puff(burst.at + Vec3::Y * size * 0.5, 2.6, size * 1.3, false);
+    }
+    battle.happened.collapses.clear();
+    let overflow = (traces.wrecks.len() + battle.happened.deaths.len()).saturating_sub(MOST_WRECKS);
+    traces.wrecks.drain(..overflow.min(traces.wrecks.len()));
+    for death in battle.happened.deaths.drain(..) {
+        if !battle.snapshot.visible_to(friends, death.at) {
+            continue;
+        }
+        let at = ground(death.at);
+        if death.height > 2.0 {
+            traces.puff(at + Vec3::Y * death.height, 0.6, 9.0, true);
+        }
+        traces.wrecks.push(Wreck {
+            at,
+            yaw: death.yaw,
+            kind: death.kind,
+            owner: death.owner,
+            age: 0.0,
+        });
+    }
+}
+
+impl Traces {
+    fn puff(&mut self, at: Vec3, lasts: f32, size: f32, fire: bool) {
+        if self.puffs.len() < MOST_PUFFS {
+            self.puffs.push(Puff {
+                at,
+                age: 0.0,
+                lasts,
+                size,
+                fire,
+            });
+        }
+    }
+}
+
+/// A round on its way, with its trail of smoke.
+fn show_round(
+    round: &RoundView,
+    share: f32,
+    shapes: &Shapes,
+    eye: &Eye,
+    traces: &mut Traces,
+    lists: &mut Lists,
+) {
+    let at = round.last.lerp(round.at, share);
+    let k = round_model(round.weapon);
+    let half = ROUNDS[k].1;
+    let Some(pixels) = eye.pixels(at, half) else {
+        return;
+    };
+    let level = LEVEL_PIXELS.iter().position(|p| pixels > *p).unwrap_or(BOX);
+    let way = (round.at - round.last).normalize_or(Vec3::X);
+    let flat = way.xz().normalize_or(Vec2::X);
+    let rise = way.y.clamp(-0.995, 0.995);
+    let up = vec3(-flat.x * rise, (1.0 - rise * rise).sqrt(), -flat.y * rise);
+    let size = (1.6 / pixels).clamp(1.0, 6.0);
+    let glow = if level == BOX { 0.35 } else { 0.0 };
+    let tint = Tint::new(COLORS[round.owner as usize], glow);
+    lists[shapes.rounds[k][level]].push(Copy::new(at, flat.to_angle(), size, tint).leaning(up));
+    let burns = matches!(
+        round.weapon.def().flight,
+        Flight::Missile | Flight::Ballistic
+    ) || k == 1;
+    if burns && pixels > 0.25 {
+        traces.puff(at - way * half, 0.9, half * 0.45, false);
+    }
+}
+
+fn show_traces(traces: &mut Traces, dt: f32, shapes: &Shapes, eye: &Eye, lists: &mut Lists) {
+    const FIRE: Vec3 = Vec3::new(1.0, 0.42, 0.08);
+    const SMOKE: Vec3 = Vec3::new(0.06, 0.055, 0.05);
+    traces.shots.retain_mut(|t| {
+        let way = t.to - t.from;
+        let distance = way.length();
+        let done = t.age * BOLT_SPEED;
+        let damage = t.weapon.def().damage;
+        let (length, thick): (f32, f32) = match damage {
+            d if d < 10.0 => (9.0, 0.035),
+            d if d < 20.0 => (15.0, 0.08),
+            _ => (20.0, 0.14),
+        };
+        if done < distance {
+            let head = t.from + way * (done / distance);
+            if let Some(pixels) = eye.pixels(head, 1.0) {
+                let size = f32::max(thick, 0.7 / pixels.max(0.01)).min(1.2);
+                let flat = way.xz().length().max(0.01);
+                let bolt = Copy::new(head, way.z.atan2(way.x), size, Tint::new(FIRE, 0.45));
+                lists[shapes.streak]
+                    .push(bolt.stretched(length.min(distance - done), way.y / flat));
+            }
+        }
+        if t.age < 0.07 && eye.pixels(t.from, 0.5).is_some_and(|p| p > 1.0) {
+            let size = thick * 6.0 * (1.0 - t.age / 0.09);
+            lists[shapes.ball].push(Copy::new(t.from, 0.0, size, Tint::new(FIRE, 1.0)));
+        }
+        let landed = t.age - distance / BOLT_SPEED;
+        if landed > 0.0
+            && damage > 8.0
+            && distance > 0.0
+            && eye.pixels(t.to, 1.0).is_some_and(|p| p > 0.6)
+        {
+            let grown = thick * (10.0 + landed * 40.0);
+            let (color, glow) = if landed < 0.06 {
+                (FIRE, 0.4)
+            } else {
+                (SMOKE * 1.6, 0.0)
+            };
+            lists[shapes.ball].push(Copy::new(
+                t.to,
+                0.0,
+                grown * (1.0 - landed / 0.4),
+                Tint::new(color, glow),
+            ));
+        }
+        t.age += dt;
+        landed < 0.35
+    });
+    traces.puffs.retain_mut(|p| {
+        p.age += dt;
+        let part = p.age / p.lasts;
+        if part < 1.0 && eye.pixels(p.at, p.size).is_some_and(|p| p > 0.8) {
+            let size = p.size * (0.25 + 0.75 * part.sqrt()) * (1.0 - part * part).sqrt();
+            let (color, glow) = if p.fire {
+                (FIRE, 0.5 - part * 0.35)
+            } else {
+                (SMOKE * 1.4, 0.0)
+            };
+            let at = p.at + Vec3::Y * if p.fire { 0.0 } else { p.age * 2.5 };
+            lists[shapes.ball].push(Copy::new(at, 0.0, size, Tint::new(color, glow)));
+        }
+        part < 1.0
+    });
+    traces.wrecks.retain_mut(|w| {
+        w.age += dt;
+        let look = &shapes.looks[w.kind.index()];
+        let model = shapes.levels[look.body];
+        if let Some(pixels) = eye.pixels(w.at, look.size) {
+            let level = LEVEL_PIXELS
+                .iter()
+                .position(|p| pixels > *p)
+                .unwrap_or(LEVELS - 1);
+            let sunk = ((w.age - WRECK_STAYS + 5.0) / 5.0).max(0.0) * look.size;
+            let at = w.at - Vec3::Y * sunk;
+            if w.kind.is_person() {
+                if level == BOX {
+                    return w.age < WRECK_STAYS;
+                }
+                let (a, b, mix) = DEATH.once(w.age);
+                let tint = Tint::new(COLORS[w.owner as usize] * 0.4, 0.0);
+                lists[model[level]].push(Copy::new(at, w.yaw, 1.0, tint).posed(a, b, mix));
+            } else {
+                let tint = Tint::new(Vec3::splat(0.01), 0.0);
+                lists[model[level]].push(Copy::new(at, w.yaw, 1.0, tint));
+                let blast = w.age / 0.5;
+                if blast < 1.0 {
+                    let size = look.size * (0.5 + blast.sqrt() * 1.3) * (1.0 - blast * blast);
+                    let ball = Copy::new(
+                        at + Vec3::Y * 1.5,
+                        0.0,
+                        size,
+                        Tint::new(FIRE, 0.35 - blast * 0.25),
+                    );
+                    lists[shapes.ball].push(ball);
+                }
+                // Over every third a column of smoke, thinner with time.
+                let puffs = if w.at.x.to_bits() % 3 == 0 && pixels > 2.0 {
+                    8
+                } else {
+                    0
+                };
+                for i in 0..puffs {
+                    let t = (w.age * 0.22 + i as f32 / puffs as f32).fract();
+                    let fade = (1.0 - w.age / WRECK_STAYS).max(0.0);
+                    let drift = vec3(t * 5.0, 1.5 + t * 16.0, (i as f32 * 2.4).sin() * t * 1.5);
+                    let size = look.size * (0.22 + t * 0.55) * (1.0 - t).sqrt() * fade;
+                    lists[shapes.ball].push(Copy::new(
+                        at + drift,
+                        0.0,
+                        size,
+                        Tint::new(SMOKE, 0.0),
+                    ));
+                }
+            }
+        }
+        w.age < WRECK_STAYS
+    });
+}

@@ -1,0 +1,165 @@
+//! What the player sees of the battle and does in it.
+
+pub mod alerts;
+pub mod bar;
+pub mod camera;
+pub mod flight;
+pub mod hud;
+pub mod keys;
+pub mod menu;
+pub mod minimap;
+pub mod naval;
+pub mod panel;
+pub mod select;
+pub mod ui;
+pub mod works;
+
+use crate::sim::runner::{Happened, Runner, Snapshot};
+use crate::sim::terrain::Terrain;
+use crate::sim::units::DT;
+use bevy::prelude::*;
+use std::sync::Arc;
+
+/// Owner the player commands.
+pub const PLAYER: u8 = 0;
+
+/// Newest state of the simulation.
+#[derive(Resource)]
+pub struct Battle {
+    pub snapshot: Snapshot,
+    pub happened: Happened,
+    /// How far the picture is from the state before the newest one to the newest.
+    pub share: f32,
+    pub terrain: Arc<Terrain>,
+}
+
+impl Battle {
+    pub fn new(terrain: Arc<Terrain>) -> Self {
+        Self {
+            snapshot: Snapshot::default(),
+            happened: Happened::default(),
+            share: 1.0,
+            terrain,
+        }
+    }
+}
+
+/// Setting up a match, or being in one.
+#[derive(States, Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum Stage {
+    #[default]
+    Menu,
+    Match,
+}
+
+/// Input and everything that has to be known before the picture is made.
+#[derive(SystemSet, Clone, PartialEq, Eq, Hash, Debug)]
+pub struct Controls;
+
+pub struct GamePlugin;
+
+impl Plugin for GamePlugin {
+    fn build(&self, app: &mut App) {
+        let fresh = (menu::enter, camera::place);
+        let panels = (
+            hud::setup,
+            panel::setup,
+            minimap::setup,
+            bar::setup,
+            alerts::setup,
+            works::setup,
+        );
+        // Nothing gets through to the battle while a menu lies over it.
+        let free = |over: Res<menu::Over>| *over == menu::Over::Nothing;
+        app.init_state::<Stage>()
+            .init_resource::<select::Selection>()
+            .init_resource::<select::Pointer>()
+            .init_resource::<select::Pings>()
+            .init_resource::<ui::Taps>()
+            .init_resource::<menu::Plan>()
+            .init_resource::<menu::Coming>()
+            .init_resource::<menu::Over>()
+            .init_resource::<menu::Options>()
+            .init_resource::<menu::Record>()
+            .init_resource::<alerts::Alerts>()
+            .init_resource::<works::Draft>()
+            .init_resource::<works::Open>()
+            .add_systems(Startup, camera::setup)
+            .add_systems(OnEnter(Stage::Match), (fresh, panels).chain())
+            .add_systems(OnExit(Stage::Match), menu::leave)
+            .add_systems(OnExit(Stage::Menu), menu::clear)
+            .add_systems(
+                Update,
+                (
+                    ui::touch,
+                    menu::light,
+                    menu::apply,
+                    (menu::set_up, menu::arrive, menu::setup_screen)
+                        .chain()
+                        .run_if(in_state(Stage::Menu)),
+                )
+                    .chain()
+                    .before(Controls),
+            )
+            .add_systems(
+                Update,
+                (
+                    receive,
+                    (keys::help, menu::open, menu::act, menu::record).chain(),
+                    (
+                        panel::choose,
+                        works::press,
+                        keys::read,
+                        bar::block,
+                        camera::steer,
+                        select::point,
+                        minimap::point,
+                        select::pick,
+                        naval::command,
+                        flight::command,
+                        select::command,
+                        works::draw,
+                        bar::act,
+                        select::seek,
+                        alerts::jump,
+                    )
+                        .chain()
+                        .run_if(free),
+                    alerts::notice,
+                    (
+                        select::show_box,
+                        select::show_pings,
+                        select::show_places,
+                        flight::show,
+                        panel::write,
+                        works::show,
+                        works::write,
+                        hud::write,
+                        minimap::draw,
+                        bar::write,
+                        alerts::show,
+                        menu::show,
+                    ),
+                )
+                    .chain()
+                    .in_set(Controls)
+                    .run_if(in_state(Stage::Match)),
+            );
+    }
+}
+
+/// Fetches a new state, if there is one, and moves the picture on between the last two.
+fn receive(time: Res<Time<Real>>, runner: Res<Runner>, mut battle: ResMut<Battle>) {
+    let battle = &mut *battle;
+    if !runner.is_paused() {
+        battle.share += time.delta_secs() * runner.speed() / DT;
+    }
+    if runner.newer(&mut battle.snapshot, &mut battle.happened) {
+        // A tick that comes a little early goes on where the picture is, so that nothing jerks.
+        battle.share = (battle.share - 1.0).clamp(-0.4, 0.4);
+        if let Some(terrain) = &battle.snapshot.terrain {
+            battle.terrain = terrain.clone();
+        }
+    }
+    battle.share = battle.share.min(1.0);
+}
