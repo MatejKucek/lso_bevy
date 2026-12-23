@@ -32,7 +32,7 @@ pub fn exchange(nav: Res<Nav>, mut buildings: Query<&mut Building>) {
             let g = good as usize;
             let me = *all[i];
             // What is missing here comes from whoever has the most of it.
-            let lacks = me.kind.wants(good) - me.stock[g];
+            let lacks = me.wants(good) - me.stock[g];
             if lacks > 0 {
                 let from = beside(&all, i, |b| {
                     let has = b.kind.stores() || b.kind.gives() == Some(good);
@@ -52,14 +52,8 @@ pub fn exchange(nav: Res<Nav>, mut buildings: Query<&mut Building>) {
             let over = all[i].stock[g] - (me.kind.def().room[g] - RESERVE);
             if me.kind.gives() == Some(good) && over > 0 {
                 let room = |b: &Building| b.kind.def().room[g] - b.stock[g];
-                let to =
-                    beside(&all, i, |b| if b.kind.stores() { room(b) } else { 0 }).or_else(|| {
-                        beside(
-                            &all,
-                            i,
-                            |b| if b.kind.wants(good) > 0 { room(b) } else { 0 },
-                        )
-                    });
+                let to = beside(&all, i, |b| if b.kind.stores() { room(b) } else { 0 })
+                    .or_else(|| beside(&all, i, |b| if b.wants(good) > 0 { room(b) } else { 0 }));
                 if let Some((to, room)) = to {
                     let amount = over.min(room);
                     all[i].stock[g] -= amount;

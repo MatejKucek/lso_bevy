@@ -1,6 +1,7 @@
 //! Choosing units and telling them what to do. Keys are those of the C# version (`Hotkeys.cs`).
 
 use super::camera::{Rig, Views};
+use super::groups;
 use super::keys::Order;
 use super::naval;
 use super::panel::Grid;
@@ -9,6 +10,7 @@ use super::works::{self, Tool};
 use super::{Battle, PLAYER};
 use crate::sim::buildings::BuildingKind;
 use crate::sim::frame::Frame as Shape;
+use crate::sim::groups::{GROUPS, Job as Form};
 use crate::sim::orders::Command;
 use crate::sim::pit;
 use crate::sim::plans::Aim;
@@ -21,13 +23,15 @@ use bevy::ecs::entity::EntityHashSet;
 use bevy::math::{Isometry3d, Vec3Swizzles, vec3};
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
+use std::sync::Arc;
 
 #[derive(Resource, Default)]
 pub struct Selection {
     pub units: EntityHashSet,
     /// A building of any side, when no units are chosen.
     pub building: Option<Entity>,
-    pub groups: [Vec<Entity>; 10],
+    /// Units of the player's groups, as the simulation knows them.
+    pub groups: [Arc<Vec<Entity>>; GROUPS],
 }
 
 /// Where the mouse is, and what the next click means.
@@ -39,12 +43,16 @@ pub struct Pointer {
     pub drag: Option<Vec2>,
     pub armed: Option<Order>,
     pub building: Option<BuildingKind>,
+    /// A layout of several buildings is about to be placed.
+    pub layout: Option<u8>,
     /// The mouse draws one of these.
     pub drawing: Option<Tool>,
     /// The next click or drag stakes a pit, and where the drag began.
     pub staking: bool,
     /// Where a drag with the left button began.
     pub(super) edge: Option<Vec2>,
+    /// What the next click or drag is for that has to do with satellites.
+    pub orbital: Option<super::orbital::Aim>,
     /// The next click says where men are to jump.
     pub dropping: bool,
     /// Which way the building is turned that is about to be placed.
@@ -66,18 +74,39 @@ impl Pointer {
     pub fn disarm(&mut self) {
         self.armed = None;
         self.building = None;
+        self.layout = None;
         self.staking = false;
         self.drawing = None;
+        self.orbital = None;
         self.edge = None;
     }
 
     /// Escape would cancel something.
     pub fn is_busy(&self) -> bool {
         self.armed.is_some()
-            || self.building.is_some()
+            || self.is_placing()
             || self.drawing.is_some()
             || self.staking
+            || self.orbital.is_some()
             || self.grid.is_some()
+    }
+
+    /// Something is about to be placed that can be turned.
+    pub fn is_placing(&self) -> bool {
+        self.building.is_some() || self.layout.is_some()
+    }
+
+    /// The left button has been pressed to place something.
+    pub(super) fn begin(&mut self) {
+        self.edge = self.ground;
+    }
+
+    /// It has been let go: where the thing stands, and which way.
+    pub(super) fn end(&mut self) -> Option<(Vec2, f32)> {
+        self.edge?;
+        let place = self.turned()?;
+        (self.edge, self.angle) = (None, place.1);
+        Some(place)
     }
 
     /// The line from where the right button was pressed to here, if it is long enough to be meant.
@@ -89,15 +118,20 @@ impl Pointer {
 
     /// Where the building would stand now and which way: a drag turns it.
     pub fn placed(&self) -> Option<(BuildingKind, Vec2, f32)> {
+        let (kind, (at, angle)) = (self.building?, self.turned()?);
+        Some((kind, at, angle))
+    }
+
+    pub fn turned(&self) -> Option<(Vec2, f32)> {
         const STEP: f32 = std::f32::consts::PI / 36.0;
-        let (kind, to) = (self.building?, self.ground?);
+        let to = self.ground?;
         let from = self.edge.unwrap_or(to);
         let angle = if from.distance(to) > 12.0 {
             ((to - from).to_angle() / STEP).round() * STEP
         } else {
             self.angle
         };
-        Some((kind, from, angle))
+        Some((from, angle))
     }
 
     /// The pit that would be staked now: as wide as the mouse was dragged, or of usual size around it.
@@ -183,10 +217,11 @@ pub fn pick(
         pointer.disarm();
     }
     if pointer.armed.is_some()
-        || pointer.building.is_some()
+        || pointer.is_placing()
         || pointer.staking
         || pointer.on_map && pointer.drag.is_none()
         || pointer.drawing.is_some()
+        || pointer.orbital.is_some()
     {
         pointer.drag = None;
         return;
@@ -299,7 +334,7 @@ pub fn command(
     let (work, rally) = (pressed(Order::Work), pressed(Order::Rally));
     // On the map in the corner orders can be given, but nothing can be placed.
     let placing = pointer.building.is_some() || pointer.staking;
-    let free = !pointer.on_panel && pointer.drawing.is_none();
+    let free = !pointer.on_panel && pointer.drawing.is_none() && pointer.orbital.is_none();
     let click = buttons.just_pressed(MouseButton::Left) && free && !(pointer.on_map && placing);
     let right = buttons.just_pressed(MouseButton::Right) && free;
     let factory = selection
@@ -322,8 +357,8 @@ pub fn command(
             pointer.edge = pointer.ground;
         }
         if buttons.just_released(MouseButton::Left)
-            && pointer.edge.is_some()
-            && let Some((kind, at, angle)) = pointer.placed()
+            && let Some(kind) = pointer.building
+            && let Some((at, angle)) = pointer.end()
         {
             runner.send(Command::Build {
                 kind,
@@ -331,7 +366,6 @@ pub fn command(
                 at,
                 angle,
             });
-            (pointer.edge, pointer.angle) = (None, angle);
             if !keep {
                 pointer.building = None;
             }
@@ -382,10 +416,23 @@ pub fn command(
     if pressed(Order::Hold) {
         runner.send(Command::Stop { units: units() });
     }
+    if pressed(Order::Together)
+        && let Some(number) = groups::chosen(state, &selection)
+    {
+        let group = state.groups.find(PLAYER, number);
+        runner.send(Command::Group(Form::Together {
+            owner: PLAYER,
+            number,
+            on: !group.is_some_and(|g| g.together),
+        }));
+    }
     for order in [Order::Attack, Order::Move, Order::Patrol, Order::Follow] {
         if pressed(order) {
             pointer.armed = Some(order);
         }
+    }
+    if pointer.armed.is_some_and(Order::is_line) || pointer.layout.is_some() {
+        return;
     }
     // What `arms` does with a click or a drag ends with the right button, too.
     if pointer.armed.is_some_and(Order::is_drawn) && !right {

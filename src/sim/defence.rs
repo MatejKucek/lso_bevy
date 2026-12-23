@@ -23,7 +23,10 @@ pub struct Threat {
     pub owner: u8,
     /// Owner of what it is going for, if that is known.
     after: Option<u8>,
+    /// An ICBM or a space rocket: how well it can be hit depends on how fast it is.
     pub icbm: bool,
+    /// On its way up it is faster than anything one could send after it.
+    escapes: bool,
 }
 
 /// All of them at the start of the shooting, also sorted into cells of 256 m.
@@ -68,8 +71,7 @@ impl Threats {
             for (_, i) in row.take_while(|c| c.0 <= key(hi.x)) {
                 let threat = &self.all[*i as usize];
                 let far = threat.at.distance(from);
-                // On its way up an ICBM is faster than anything one could send after it.
-                let escapes = threat.icbm && threat.velocity.dot(threat.at - from) > 0.0;
+                let escapes = threat.escapes && threat.velocity.dot(threat.at - from) > 0.0;
                 if enemies >> threat.owner & 1 == 0 || far > reach || escapes {
                     continue;
                 }
@@ -117,7 +119,8 @@ pub fn watch(
             velocity: (r.at - r.last) / DT,
             owner: r.owner,
             after,
-            icbm: r.weapon == Weapon::Icbm,
+            icbm: matches!(r.weapon, Weapon::Icbm | Weapon::SpaceRocket),
+            escapes: r.weapon == Weapon::Icbm,
         });
     }
     threats.cells.sort_unstable();

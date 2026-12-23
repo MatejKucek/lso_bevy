@@ -5,10 +5,17 @@ use super::airfield::{self, Airfields};
 use super::arms::{Act, Arsenal};
 use super::base::{self, Rules};
 use super::buildings::{BuildingKind, Site};
+use super::designs::{self, Designs};
 use super::economy::Economy;
+use super::ferry::{self, Ferries};
 use super::fight::Gun;
 use super::frame::Frame;
+use super::fronts::Fronts;
+use super::groups::{self, Groups};
+use super::layouts::Layouts;
 use super::nation::{self, Nations, powers::Powers};
+use super::operations::{self, Operations};
+use super::orbital::{self, Orbit};
 use super::outcome::Outcome;
 use super::para::Jumps;
 use super::pit::{self, Pit, Pits};
@@ -155,8 +162,42 @@ pub enum Command {
     },
     /// Everything else about building and trade.
     Works(works::Job),
+    /// Several buildings at once, by their number in `LAYOUTS`; each is paid when there is money.
+    Layout {
+        owner: u8,
+        layout: u8,
+        at: Vec2,
+        angle: f32,
+    },
+    /// Attacks of several groups at once.
+    Operation(operations::Job),
+    /// Somebody else takes them there.
+    Ferry(ferry::Job),
+    /// Units a player puts together himself.
+    Design(designs::Job),
+    /// This factory makes nothing else from now on, or everything again.
+    Only {
+        owner: u8,
+        building: Entity,
+        kind: Option<UnitKind>,
+    },
+    /// Takes back what is still to come of the last layout of this kind.
+    Unlayout {
+        owner: u8,
+        layout: u8,
+    },
+    /// Holds this line from now on.
+    Front {
+        owner: u8,
+        units: Vec<Entity>,
+        line: Vec<Vec2>,
+    },
+    /// Who belongs to which group.
+    Group(groups::Job),
     /// Research, war and peace, gifts.
     Nation(nation::Job),
+    /// Launch pads and satellites.
+    Orbital(orbital::Job),
 }
 
 impl Command {
@@ -175,6 +216,9 @@ impl Command {
             | Command::Unload { units, .. }
             | Command::Home { units, .. }
             | Command::Drop { units, .. }
+            | Command::Front { units, .. }
+            | Command::Operation(operations::Job::Draw { units, .. })
+            | Command::Ferry(ferry::Job::Go { units, .. } | ferry::Job::Crew { units, .. })
             | Command::Attack { units, .. }
             | Command::Works(
                 Job::Enter { units, .. } | Job::Man { units, .. } | Job::Trench { units, .. },
@@ -208,6 +252,34 @@ impl Party<'_> {
         };
         go(maps, units, who, goal, None, mode);
     }
+
+    /// Sends each of them to a place of its own. Not for aircraft.
+    pub fn station(
+        &self,
+        units: &mut Query<Ordered>,
+        posts: &[(Entity, Vec2)],
+        mode: Mode,
+        reach: f32,
+    ) {
+        for (id, place) in posts {
+            let Ok((at, unit, mut order, mut route, mut gun)) = units.get_mut(*id) else {
+                continue;
+            };
+            let map = if unit.kind.sails() {
+                &self.sea.0.map
+            } else {
+                &self.nav.map
+            };
+            let region = map.region(at.0);
+            let goal = map
+                .nearest_free(*place, region, 12)
+                .or_else(|| map.nearest_free(*place, region, 400))
+                .unwrap_or(*place);
+            *order = Order { mode, goal, reach };
+            *route = Route::NEW;
+            gun.prey = None;
+        }
+    }
 }
 
 pub type Ordered = (
@@ -227,13 +299,23 @@ pub fn obey(
     mut pits: ResMut<Pits>,
     (mut events, mut outcome): (ResMut<Events>, ResMut<Outcome>),
     (mut rules, nations, powers): (ResMut<Rules>, Res<Nations>, Res<Powers>),
-    (mut plans, mut lift, mut jobs, mut affairs): (
+    (mut plans, mut fronts, mut ferries, mut lift, mut jobs, mut affairs, mut orbit): (
         ResMut<Plans>,
+        ResMut<Fronts>,
+        ResMut<Ferries>,
         ResMut<Lift>,
         ResMut<works::Jobs>,
         ResMut<nation::Jobs>,
+        ResMut<Orbit>,
     ),
-    (territory, relations): (Res<Territory>, Res<Relations>),
+    (territory, relations, mut groups, mut layouts, mut own, mut operations): (
+        Res<Territory>,
+        Res<Relations>,
+        ResMut<Groups>,
+        ResMut<Layouts>,
+        ResMut<Designs>,
+        ResMut<Operations>,
+    ),
     mut units: Query<Ordered>,
     mut workers: Query<&mut Work>,
     mut helms: Query<&mut Helm>,
@@ -243,8 +325,12 @@ pub fn obey(
 ) {
     for command in inbox.0.drain(..) {
         plans.forget(command.who());
+        fronts.forget(command.who());
+        ferries.forget(command.who());
         lift.forget(command.who());
         jumps.forget(command.who());
+        groups.forget(command.who());
+        operations.forget(command.who(), &groups);
         arsenal.forget(command.who());
         let maps = Maps {
             land: &nav.map,
@@ -483,7 +569,11 @@ pub fn obey(
             Command::Arms { units: who, act } => {
                 let busy = arsenal.carry_out(&who, act, &mut units);
                 plans.forget(&busy);
+                fronts.forget(&busy);
+                ferries.forget(&busy);
                 lift.forget(&busy);
+                groups.forget(&busy);
+                operations.forget(&busy, &groups);
                 hold(&mut workers, &busy);
             }
             Command::Launch { owner, at } => arsenal.launch(owner, at),
@@ -499,6 +589,7 @@ pub fn obey(
                         b.rally = at;
                     }
                 }
+                groups.starve(owner, building);
                 if building.is_none() {
                     rules.rally[owner as usize] = Some(at);
                 }
@@ -541,7 +632,65 @@ pub fn obey(
                 go(maps, &mut units, &planes, at, None, Mode::Move);
             }
             Command::Works(job) => jobs.0.push(job),
+            Command::Group(job) => groups.carry_out(job),
+            Command::Layout {
+                owner,
+                layout,
+                at,
+                angle,
+            } => layouts.order(owner, layout, at, angle),
+            Command::Ferry(ferry::Job::Go {
+                owner,
+                units: who,
+                goal,
+            }) => {
+                let riders = ferries.go(owner, &who, goal, &units);
+                hold(&mut workers, &riders);
+                for id in riders {
+                    if let Ok((at, _, mut order, mut route, mut gun)) = units.get_mut(id) {
+                        (gun.prey, order.goal, order.mode) = (None, at.0, Mode::Move);
+                        *route = Route::REST;
+                    }
+                }
+            }
+            Command::Ferry(ferry::Job::Crew {
+                owner,
+                units: who,
+                factory,
+            }) => {
+                ferries.crew(owner, &who, factory, &units);
+                hold(&mut workers, &who);
+            }
+            Command::Operation(job) => {
+                hold(&mut workers, job.who());
+                operations.order(job);
+            }
+            Command::Design(job) => own.carry_out(job),
+            Command::Only {
+                owner,
+                building,
+                kind,
+            } => {
+                if let Ok((_, mut b)) = buildings.get_mut(building)
+                    && b.owner == owner
+                    && b.kind.is_factory()
+                    && kind.is_none_or(|k| b.kind.can_make(k))
+                {
+                    b.only = kind;
+                }
+            }
+            Command::Unlayout { owner, layout } => layouts.cancel(owner, layout),
+            Command::Front {
+                owner,
+                units: who,
+                line,
+            } => {
+                let group = groups.whole(owner, &who).map(|g| g.number);
+                fronts.draw(owner, group, line, &who, &units);
+                hold(&mut workers, &who);
+            }
             Command::Nation(job) => affairs.0.push(job),
+            Command::Orbital(job) => orbit.jobs.push(job),
         }
     }
 }

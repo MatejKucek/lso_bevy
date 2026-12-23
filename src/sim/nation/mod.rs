@@ -166,7 +166,11 @@ impl Nations {
 
     /// What has to be researched before a unit can be made.
     pub fn lacks_for(&self, owner: u8, kind: UnitKind) -> Option<Perk> {
-        let perk = match kind.def().chassis {
+        self.lacks_for_chassis(owner, kind.def().chassis)
+    }
+
+    pub fn lacks_for_chassis(&self, owner: u8, chassis: Chassis) -> Option<Perk> {
+        let perk = match chassis {
             Chassis::HeavyFighter | Chassis::HeavyBomber => Perk::HEAVY_AIRFRAMES,
             Chassis::ArmoredAttack => Perk::CLOSE_AIR_SUPPORT,
             Chassis::AdvancedFighter | Chassis::StealthBomber => Perk::STEALTH_AIRFRAMES,

@@ -4,13 +4,20 @@ pub mod alerts;
 pub mod arms;
 pub mod bar;
 pub mod camera;
+pub mod designer;
+pub mod ferries;
 pub mod flight;
+pub mod groups;
 pub mod hud;
 pub mod keys;
+pub mod layouts;
+pub mod lines;
 pub mod menu;
 pub mod minimap;
 pub mod nation;
 pub mod naval;
+pub mod operations;
+pub mod orbital;
 pub mod panel;
 pub mod select;
 pub mod ui;
@@ -68,10 +75,12 @@ impl Plugin for GamePlugin {
             panel::setup,
             minimap::setup,
             bar::setup,
+            (groups::setup, operations::setup),
             alerts::setup,
             works::setup,
             arms::setup,
             nation::setup,
+            orbital::setup,
         );
         // Nothing gets through to the battle while a menu lies over it.
         let free = |over: Res<menu::Over>| *over == menu::Over::Nothing;
@@ -87,8 +96,12 @@ impl Plugin for GamePlugin {
             .init_resource::<menu::Record>()
             .init_resource::<alerts::Alerts>()
             .init_resource::<works::Draft>()
+            .init_resource::<lines::Sketch>()
+            .init_resource::<operations::Fresh>()
+            .init_resource::<designer::Bench>()
             .init_resource::<works::Open>()
             .init_resource::<nation::Open>()
+            .init_resource::<orbital::Space>()
             .add_systems(Startup, camera::setup)
             .add_systems(OnEnter(Stage::Match), (fresh, panels).chain())
             .add_systems(OnExit(Stage::Match), menu::leave)
@@ -114,7 +127,7 @@ impl Plugin for GamePlugin {
                     (
                         panel::choose,
                         works::press,
-                        nation::press,
+                        (nation::press, orbital::press).chain(),
                         keys::read,
                         bar::block,
                         camera::steer,
@@ -122,17 +135,18 @@ impl Plugin for GamePlugin {
                         minimap::point,
                         select::pick,
                         naval::command,
-                        flight::command,
-                        arms::command,
+                        (flight::command, ferries::command, arms::command),
                         select::command,
-                        works::draw,
+                        (lines::draw, layouts::place),
+                        (works::draw, orbital::aim).chain(),
                         bar::act,
+                        (groups::act, designer::act, operations::act),
                         select::seek,
                         alerts::jump,
                     )
                         .chain()
                         .run_if(free),
-                    (alerts::notice, nation::tell).chain(),
+                    (alerts::notice, nation::tell, orbital::tell).chain(),
                     (
                         select::show_box,
                         select::show_pings,
@@ -144,9 +158,18 @@ impl Plugin for GamePlugin {
                         works::show,
                         works::write,
                         nation::write,
+                        (orbital::show, orbital::write),
                         hud::write,
                         minimap::draw,
-                        bar::write,
+                        (bar::write, designer::write, operations::write),
+                        (
+                            groups::write,
+                            groups::show,
+                            lines::show,
+                            layouts::show,
+                            ferries::show,
+                            operations::show,
+                        ),
                         alerts::show,
                         menu::show,
                     ),

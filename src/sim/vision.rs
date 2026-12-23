@@ -4,6 +4,7 @@
 use super::arms::Tasks;
 use super::buildings::VISION;
 use super::nation::powers::{Skills, luck};
+use super::orbital::Orbit;
 use super::smoke::{Cloud, Smoke};
 use super::units::Domain;
 use super::weapons::layer;
@@ -126,6 +127,20 @@ impl Vision {
         self.eyes[self.index(p)].fetch_max(value, Relaxed);
     }
 
+    /// Marks everything around this place, as it is seen from straight above.
+    fn look_down(&self, at: Vec2, reach: f32) {
+        let lo = ((at - reach) / CELL).floor().as_ivec2().max(IVec2::ZERO);
+        let hi = ((at + reach) / CELL).floor().as_ivec2().min(self.size - 1);
+        for y in lo.y..=hi.y {
+            for x in lo.x..=hi.x {
+                let middle = (ivec2(x, y).as_vec2() + 0.5) * CELL;
+                if middle.distance_squared(at) <= reach * reach {
+                    self.mark[(y * self.size.x + x) as usize].store(1, Relaxed);
+                }
+            }
+        }
+    }
+
     /// Marks what is seen from the middle of a cell: a cell is hidden if one in front of it stands higher
     /// in the view.
     fn sweep(&self, from: u32, reach: f32, eyes: f32, smoke: &Smoke, scratch: &mut Scratch) {
@@ -209,7 +224,7 @@ pub fn look(
     units: Query<(&Pos, &Unit, &Height)>,
     buildings: Query<&Building>,
     events: Res<super::Events>,
-    (smoke, skills): (Res<Smoke>, Skills),
+    (smoke, skills, orbit): (Res<Smoke>, Skills, Res<Orbit>),
 ) {
     let vision = &mut *vision;
     for (min, max) in &events.dug {
@@ -260,6 +275,10 @@ pub fn look(
                 vision.note(b.at, reach, eyes);
                 nobody = false;
             }
+        }
+        for (at, reach) in orbit.eyes(owner) {
+            vision.look_down(at, reach);
+            nobody = false;
         }
         let bit = 1 << owner;
         if nobody && vision.awake & bit == 0 {

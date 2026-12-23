@@ -1,8 +1,11 @@
 //! Buttons, cards and texts that everything on the screen is made of.
 
+use super::designer::Pick;
 use super::keys::Order;
 use super::menu::Choice;
 use super::nation;
+use super::operations::Deed;
+use super::orbital;
 use crate::sim::units::UnitKind;
 use bevy::prelude::*;
 use bevy::ui::{ComputedStackIndex, UiGlobalTransform};
@@ -27,7 +30,11 @@ pub enum Press {
     Kind(UnitKind),
     Alert(usize),
     Menu(Choice),
+    Design(Pick),
+    Operation(usize, Deed),
+    NewOperation,
     Nation(nation::Act),
+    Orbital(orbital::Act),
 }
 
 #[derive(Component, Clone, Copy)]
@@ -190,6 +197,14 @@ pub fn text(words: impl Into<String>, size: f32, color: Color) -> impl Bundle {
         },
         TextColor(color),
     )
+}
+
+/// Shows something or hides it.
+pub fn view(node: &mut Mut<Node>, on: bool) {
+    let display = if on { Display::Flex } else { Display::None };
+    if node.display != display {
+        node.display = display;
+    }
 }
 
 /// A box of this size with room for a line or two; `Val::Auto` where 0 is given.

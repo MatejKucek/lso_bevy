@@ -13,12 +13,19 @@ pub mod buildings;
 pub mod city;
 pub mod course;
 pub mod defence;
+pub mod designs;
 pub mod economy;
+pub mod ferry;
 pub mod fight;
 pub mod frame;
+pub mod fronts;
+pub mod groups;
+pub mod layouts;
 pub mod maps;
 pub mod mines;
 pub mod nation;
+pub mod operations;
+pub mod orbital;
 pub mod orders;
 pub mod outcome;
 pub mod para;
@@ -48,6 +55,8 @@ mod air_tests;
 mod arms_tests;
 #[cfg(test)]
 mod combat_tests;
+#[cfg(test)]
+mod command_tests;
 #[cfg(test)]
 mod economy_tests;
 #[cfg(test)]
@@ -160,14 +169,31 @@ pub struct Building {
     pub making: Option<UnitKind>,
     pub progress: f32,
     pub made: u32,
+    /// The most goods that something it was to make has cost, and the only kind it makes.
+    pub dearest: Goods,
+    pub only: Option<UnitKind>,
     /// Owners who have seen it.
     pub noticed: u8,
     pub care: works::Care,
     /// Its roof is in the way of views and shots.
     roofed: bool,
+    /// Goods a launch pad still has to use up for what it builds.
+    pub owes: Goods,
 }
 
 impl Building {
+    /// Stock of a good it wants to have at hand. If it makes only one kind, just what that takes.
+    pub fn wants(&self, good: units::Good) -> i32 {
+        let g = good as usize;
+        let usual = self.kind.wants(good);
+        let makes = match self.only {
+            Some(kind) if kind.def().cost.goods[g] == 0 => 0,
+            Some(kind) => usual.max(kind.def().cost.goods[g]),
+            None => usual.max(self.dearest[g]),
+        };
+        makes + self.owes[g]
+    }
+
     /// The ground it stands on.
     pub fn frame(&self) -> Frame {
         Frame {
@@ -515,8 +541,15 @@ impl Sim {
         world.init_resource::<pit::Pits>();
         world.init_resource::<outcome::Outcome>();
         world.init_resource::<plans::Plans>();
+        world.init_resource::<groups::Groups>();
+        world.init_resource::<fronts::Fronts>();
+        world.init_resource::<ferry::Ferries>();
+        world.init_resource::<operations::Operations>();
+        world.init_resource::<layouts::Layouts>();
+        world.init_resource::<designs::Designs>();
         works::prepare(&mut world);
         nation::prepare(&mut world);
+        world.init_resource::<orbital::Orbit>();
         world.init_resource::<ships::Fleet>();
         world.init_resource::<transport::Lift>();
         world.init_resource::<airfield::Airfields>();
@@ -534,10 +567,15 @@ impl Sim {
             (
                 (
                     begin,
+                    layouts::put_up,
                     orders::obey,
                     works::carry_out,
                     nation::carry_out,
                     plans::follow,
+                    operations::lead,
+                    groups::keep,
+                    fronts::hold,
+                    ferry::run,
                     fight::chase,
                     arms::close_in,
                     mines::work,
@@ -564,6 +602,7 @@ impl Sim {
                     fight::aim_and_fire,
                     arms::give_away,
                     defence::dodge,
+                    orbital::run,
                     rounds::fly,
                     mines::trigger,
                     city::crumble,

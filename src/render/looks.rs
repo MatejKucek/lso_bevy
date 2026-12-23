@@ -150,6 +150,13 @@ fn seats(model: &str) -> Vec<Vec3> {
 impl Looks {
     pub fn new() -> Self {
         let mut looks = Self::default();
+        // Players may put anything on a chassis, so all turrets are there from the start.
+        for weapon in Weapon::ALL {
+            let naval = [false, true].map(|heavy| naval_turret(weapon, heavy));
+            for (name, _) in naval.into_iter().chain([land_turret(weapon)]).flatten() {
+                looks.model(name);
+            }
+        }
         for kind in UnitKind::all() {
             let look = looks.put_together(kind.def());
             looks.looks.push(look);
@@ -167,7 +174,7 @@ impl Looks {
             })
     }
 
-    fn put_together(&mut self, def: &UnitDef) -> Look {
+    pub fn put_together(&mut self, def: &UnitDef) -> Look {
         let name = body(def);
         let body = self.model(name);
         let mut mounts = [None; 4];

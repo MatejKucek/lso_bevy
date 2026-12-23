@@ -3,7 +3,7 @@
 
 use super::camera::Rig;
 use super::select::Pointer;
-use super::{Battle, PLAYER};
+use super::{Battle, PLAYER, orbital};
 use crate::render::units::COLORS;
 use crate::sim::terrain::{STEP, Terrain};
 use bevy::asset::RenderAssetUsages;
@@ -96,7 +96,10 @@ pub fn point(
     let Some(place) = place else { return };
     pointer.ground = Some(place);
     pointer.over = None;
-    let free = pointer.armed.is_none() && pointer.building.is_none() && !pointer.staking;
+    let free = pointer.armed.is_none()
+        && !pointer.is_placing()
+        && !pointer.staking
+        && pointer.orbital.is_none();
     if free && buttons.just_pressed(MouseButton::Left) {
         map.dragged = true;
     }
@@ -151,6 +154,7 @@ pub fn draw(
     time: Res<Time<Real>>,
     battle: Res<Battle>,
     camera: Single<(&Camera, &GlobalTransform), With<Rig>>,
+    space: Res<orbital::Space>,
     mut map: ResMut<Minimap>,
     mut images: ResMut<Assets<Image>>,
 ) {
@@ -223,6 +227,9 @@ pub fn draw(
             block(u.at, Vec2::splat(half / scale), shade(u.unit.owner, 1.25));
         }
     }
+    orbital::on_map(state, &space, scale, |p, color| {
+        block(p, Vec2::ZERO, color);
+    });
 
     // What the camera shows.
     let (camera, place) = *camera;

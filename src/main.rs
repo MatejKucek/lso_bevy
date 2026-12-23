@@ -20,16 +20,19 @@ use lso_bevy::game::{Battle, GamePlugin, PLAYER, Stage};
 use lso_bevy::render::{PicturePlugin, mass::Mass, models::FOLDER, plugin};
 use lso_bevy::sim::base::Rules;
 use lso_bevy::sim::buildings::BuildingKind;
+use lso_bevy::sim::designs::{self, Design, Module};
 use lso_bevy::sim::maps;
 use lso_bevy::sim::nation::{Job, advance, perks::Perk, relations::Pact};
 use lso_bevy::sim::outcome::{Level, Seat, Setup};
 use lso_bevy::sim::runner::{self, Runner};
 use lso_bevy::sim::scenario::{BASES, SHORES};
-use lso_bevy::sim::units::TICKS;
-use lso_bevy::sim::{Command, Scenario, Settings, Sim, range};
+use lso_bevy::sim::units::{Category, Chassis, TICKS};
+use lso_bevy::sim::weapons::Weapon;
+use lso_bevy::sim::{Command, Scenario, Settings, Sim, groups, operations, range};
 use std::time::Duration;
 
 mod controls;
+mod space;
 
 const USAGE: &str = "lso_bevy                                        play a match
 lso_bevy strait                                 play a match with the sea between the bases
@@ -44,7 +47,8 @@ lso_bevy bench map <name> [km] [units]          armies that cross a map, and how
 lso_bevy controls [sea]                         tries keys and mouse, without a window
 lso_bevy shot <view> <file.png> [seconds] [units] [minutes before]
     views: base, pit, build, units, army, front, clash, map, works, gate, bridge, borders, sheets,
-    strait, harbour, sea, air, raid, drop, arms, research, players, menu, escape, settings, end
+    strait, harbour, sea, air, raid, drop, arms, research, players, menu, escape, settings, end,
+    command, designs, pad, laser, space
 lso_bevy shot <far|near|low>:<name>[:km[:number]] <file.png> [seconds] [units]   a map from above";
 
 fn main() {
@@ -205,6 +209,7 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
     });
     let (scenario, start) = match view {
         _ if land.is_some() => land.expect("a map"),
+        _ if space::view(view).is_some() => space::view(view).expect("a view"),
         "base" | "menu" | "escape" | "settings" | "end" => (
             Scenario::Skirmish,
             Rig::new(BASES[0] + Vec2::new(20.0, -30.0), 330.0, -25.0, 42.0),
@@ -217,6 +222,10 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
             Scenario::Strait,
             Rig::new(SHORES[0] + Vec2::new(460.0, 0.0), 760.0, 0.0, 62.0),
         ),
+        "command" => (
+            Scenario::Skirmish,
+            Rig::new(BASES[0] + front * 260.0, 640.0, 10.0, 55.0),
+        ),
         "research" => (
             Scenario::Skirmish,
             Rig::new(BASES[0] + Vec2::new(20.0, -30.0), 330.0, -25.0, 42.0),
@@ -225,7 +234,7 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
             Scenario::Match(four()),
             Rig::new(BASES[0] + Vec2::new(20.0, -30.0), 330.0, -25.0, 42.0),
         ),
-        "build" | "units" => (
+        "build" | "units" | "designs" => (
             Scenario::Skirmish,
             Rig::new(BASES[0] + Vec2::new(-10.0, 20.0), 230.0, 10.0, 48.0),
         ),
@@ -354,10 +363,12 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
                 Perk::HEAVY_AIRFRAMES,
                 Perk::MARTIAL_LAW,
             ],
+            "controls" => &[Perk::ORBITAL_PROGRAM],
             _ => &[],
         };
         stage(&mut app, scenario, start, number(2, 0.0), |sim| {
             advance(sim, PLAYER, known);
+            space::prepare(sim, view);
             if view == "controls" {
                 controls::prepare(sim);
             }
@@ -365,10 +376,16 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
     }
     let grid = match view {
         "build" => Some(Grid::Buildings),
-        "units" => Some(Grid::Units),
+        "units" | "designs" => Some(Grid::Units),
         _ => None,
     };
-    app.world_mut().resource_mut::<Pointer>().grid = grid;
+    // The match begins with everything closed.
+    let open = move |mut pointer: ResMut<Pointer>, mut done: Local<bool>| {
+        if !std::mem::replace(&mut *done, true) {
+            pointer.grid = grid;
+        }
+    };
+    app.add_systems(Update, open.run_if(in_state(Stage::Match)));
     app.add_systems(PostStartup, aim_at_image);
     if controls {
         controls::add(&mut app, view.ends_with("sea"));
@@ -380,6 +397,10 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
     if matches!(view, "army" | "air" | "arms") {
         app.add_systems(Update, select_some);
     }
+    if matches!(view, "command" | "designs") {
+        app.add_systems(Update, give_orders);
+    }
+    space::add(&mut app, view);
     if view == "sheets" {
         app.add_systems(Update, open_sheets);
     }
@@ -428,6 +449,83 @@ fn open_screen(view: Res<View>, time: Res<Time<Real>>, mut over: ResMut<Over>) {
 
 #[derive(Resource)]
 struct View(String);
+
+/// A front, an operation of two groups, a layout, and units of the player's own.
+fn give_orders(
+    battle: Res<Battle>,
+    runner: Res<Runner>,
+    view: Res<View>,
+    mut shown: ResMut<lso_bevy::game::panel::Shown>,
+    mut bench: ResMut<lso_bevy::game::designer::Bench>,
+    mut selection: ResMut<Selection>,
+    mut given: Local<bool>,
+) {
+    let state = &battle.snapshot;
+    if *given || state.units.is_empty() {
+        return;
+    }
+    *given = true;
+    let owner = PLAYER;
+    let army: Vec<_> = state
+        .units
+        .iter()
+        .filter(|u| u.unit.owner == owner && u.unit.kind.fights())
+        .map(|u| u.id)
+        .collect();
+    if view.0 == "designs" {
+        let mut design = Design::bare(Chassis::Ifv);
+        for (weapon, module) in [
+            (Weapon::AntiAir, Module::Radar),
+            (Weapon::AntiTank, Module::Jammer),
+            (Weapon::MachineGun, Module::Crane),
+        ] {
+            design.arm(weapon);
+            design.modules = [Some(module), None];
+            runner.send(Command::Design(designs::Job::Keep { owner, design }));
+        }
+        bench.0 = design;
+        shown.open(Grid::Units, Category::ALL.len());
+        return;
+    }
+    let front = (BASES[1] - BASES[0]).normalize();
+    let place = |ahead: f32, aside: f32| BASES[0] + front * ahead + front.perp() * aside;
+    let third = army.len() / 3;
+    for (i, units) in army.chunks(third.max(1)).take(3).enumerate() {
+        runner.send(Command::Group(groups::Job::Form {
+            owner,
+            number: i as u8 + 1,
+            units: units.to_vec(),
+            add: false,
+        }));
+        let units = units.to_vec();
+        runner.send(match i {
+            0 => {
+                let line = vec![place(330.0, -130.0), place(370.0, 0.0), place(330.0, 120.0)];
+                Command::Front { owner, units, line }
+            }
+            _ => {
+                let side = if i == 1 { 1.0 } else { -1.0 };
+                Command::Operation(operations::Job::Draw {
+                    owner,
+                    operation: (i == 2).then_some(1),
+                    units,
+                    places: vec![
+                        place(250.0, side * 90.0),
+                        place(400.0, side * 230.0),
+                        place(560.0, side * 60.0),
+                    ],
+                })
+            }
+        });
+    }
+    runner.send(Command::Layout {
+        owner,
+        layout: 1,
+        at: place(200.0, 170.0),
+        angle: front.to_angle(),
+    });
+    selection.units.extend(army.iter().take(third));
+}
 
 /// The market, and the card of a store.
 fn open_sheets(

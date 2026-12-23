@@ -4,11 +4,13 @@ use super::arms;
 use super::flight;
 use super::keys::Order;
 use super::minimap::{MARGIN, SIDE};
+use super::orbital;
 use super::select::{Pointer, Selection};
 use super::works::Draft;
 use super::{Battle, PLAYER};
 use crate::render::mass::Mass;
 use crate::sim::OWNERS;
+use crate::sim::buildings::BuildingKind;
 use crate::sim::nation::{perks::Stat, relations::Stance};
 use crate::sim::runner::Runner;
 use crate::sim::units::Good;
@@ -82,6 +84,7 @@ pub fn write(
     selection: Res<Selection>,
     pointer: Res<Pointer>,
     draft: Res<Draft>,
+    space: Res<orbital::Space>,
     mass: Option<Res<Mass>>,
     mut frame: Local<(f32, f32)>,
     mut status: Single<&mut Text, (With<Status>, Without<Chosen>)>,
@@ -136,15 +139,22 @@ pub fn write(
     );
     let next = match (pointer.building, pointer.armed) {
         _ if pointer.drawing.is_some() => draft.words.clone(),
+        _ if pointer.orbital.is_some() => space.words.clone(),
         _ if pointer.staking => "Pit: drag from one edge to the other".into(),
         (Some(kind), _) => format!(
             "Place: {}   (Shift: several, drag or Ctrl+wheel: turn){}",
             kind.def().name,
             flight::hint(&battle, &pointer)
         ),
+        _ if pointer.layout.is_some() => {
+            "Place the layout   (Shift: several, drag or Ctrl+wheel: turn)".into()
+        }
         (_, Some(Order::Attack)) => "Attack: click a place".into(),
         (_, Some(Order::Patrol)) => "Patrol: click a place".into(),
         (_, Some(Order::Unload)) => "Unload: click a place".into(),
+        (_, Some(Order::Front)) => "Front: drag a line, or click its corners and end it with a right click".into(),
+        (_, Some(Order::Plan)) => "Operation: click where they gather, then the places on their way, and end it with a right click".into(),
+        (_, Some(Order::Ferry)) => "By transport: click where to, or an own factory whose units these shall carry".into(),
         (_, Some(Order::Follow)) => "Guard: click an own unit".into(),
         (_, Some(order)) => arms::hint(order).unwrap_or("Move: click a place").into(),
         _ => String::new(),
@@ -214,8 +224,17 @@ fn about(battle: &Battle, id: Entity) -> String {
         let share = b.progress / (kind.def().build * time) * 100.0;
         line += &format!("   makes {} {:.0} %", kind.def().name, share.min(100.0));
     }
+    if b.kind == BuildingKind::LaunchPad {
+        line += &orbital::about(&battle.snapshot, id);
+    }
+    if let Some(kind) = b.only {
+        line += &format!("   only makes {}", kind.def().name);
+    }
     if b.kind.is_factory() {
-        line += "   (right click: rally point)";
+        line += &match battle.snapshot.groups.feed(id) {
+            Some(feed) => format!("   for group {}", crate::sim::groups::name(feed.number)),
+            None => "   (right click: rally point)".into(),
+        };
     }
     line
 }

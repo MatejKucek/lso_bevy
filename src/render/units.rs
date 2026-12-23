@@ -6,6 +6,7 @@ use super::icons::{self, Heap, Icon, Icons, flag};
 use super::looks::{Look, Looks, is_animated};
 use super::mass::{Builder, Copy, Lists, Mass, MassMaterial, Tint};
 use super::models::Model;
+use super::orbital;
 use super::puffs::{Puff, Puffs};
 use super::upload::Uploads;
 use crate::game::camera::Rig;
@@ -36,12 +37,17 @@ pub const COLORS: [Vec3; 8] = [
 ];
 
 /// The last level is a box, without a turret of its own and without animation.
-const LEVELS: usize = 5;
+pub const LEVELS: usize = 5;
 const BOX: usize = LEVELS - 1;
 /// Pixels below which a building gets its sign.
 const BUILDING_FROM: f32 = 26.0;
 /// A model of this many pixels, from its middle to its edge, is drawn at the level.
 const LEVEL_PIXELS: [f32; LEVELS - 1] = [42.0, 15.0, 5.5, 3.2];
+/// The level for something of this many pixels.
+pub fn level(pixels: f32) -> usize {
+    LEVEL_PIXELS.iter().position(|p| pixels > *p).unwrap_or(BOX)
+}
+
 /// From afar units are drawn larger than they are, so that one still sees them.
 const LEAST_PIXELS: f32 = 2.6;
 
@@ -107,10 +113,12 @@ impl Clip {
 /// Numbers of the models in `Mass`.
 #[derive(Resource)]
 pub struct Shapes {
+    names: Vec<&'static str>,
     /// How each kind of unit is put together, and the levels of each model it names.
     looks: Vec<Look>,
     levels: Vec<[usize; LEVELS]>,
     rounds: [[usize; LEVELS]; ROUNDS.len()],
+    space: [[usize; LEVELS]; orbital::MODELS.len()],
     /// What workers and trucks carry.
     cargo: usize,
     ring: usize,
@@ -193,6 +201,13 @@ pub fn setup(
                 coarser(model)
             });
         }
+        for (name, scale) in orbital::MODELS {
+            scope.spawn(async move {
+                let mut model = Model::load(name);
+                model.scale(scale);
+                coarser(model)
+            });
+        }
     });
     let mut models: Vec<[usize; LEVELS]> = made
         .iter()
@@ -204,6 +219,7 @@ pub fn setup(
         })
         .collect();
     let rounds = models.split_off(looks.models.len());
+    let space = std::array::from_fn(|i| rounds[ROUNDS.len() + i]);
     let rounds = std::array::from_fn(|i| rounds[i]);
     let ring = builder.add(&Model::ring(0.91, 1.0, 36), false, false);
     let bolt = Model::block(vec3(0.5, 1.0, 1.0), vec3(0.5, 0.0, 0.0), Vec3::ONE, true);
@@ -218,15 +234,33 @@ pub fn setup(
     let cargo = builder.add(&crate_, true, false);
     commands.insert_resource(builder.finish(&mut buffers, &mut materials));
     commands.insert_resource(Shapes {
+        names: looks.models,
         looks: looks.looks,
         levels: models,
         rounds,
+        space,
         cargo,
         ring,
         streak,
         ball,
         canopy,
     });
+}
+
+/// Finds out what units look like that a player has put together since the last picture.
+pub fn learn(mut shapes: ResMut<Shapes>) {
+    while let Some(kind) = UnitKind::at(shapes.looks.len()) {
+        let mut looks = Looks {
+            models: shapes.names.clone(),
+            looks: Vec::new(),
+        };
+        let look = looks.put_together(kind.def());
+        assert!(
+            looks.models.len() == shapes.names.len(),
+            "a model is missing"
+        );
+        shapes.looks.push(look);
+    }
 }
 
 /// Things that are over for the simulation but still to be seen.
@@ -282,8 +316,13 @@ impl Eye {
         Some(radius * self.focal / at.distance(self.at).max(0.5))
     }
 
+    /// Of the camera.
+    pub fn place(&self) -> Vec3 {
+        self.at
+    }
+
     /// Where it is in the picture, in pixels from the upper left corner.
-    fn spot(&self, at: Vec3) -> Option<Vec2> {
+    pub fn spot(&self, at: Vec3) -> Option<Vec2> {
         let p = self.clip * at.extend(1.0);
         if p.w <= 0.1 {
             return None;
@@ -303,6 +342,7 @@ pub fn draw(
     shapes: Res<Shapes>,
     mut battle: ResMut<Battle>,
     selection: Res<Selection>,
+    space: Res<crate::game::orbital::Space>,
     camera: Single<(&Camera, &GlobalTransform, &Projection), With<Rig>>,
     mut mass: ResMut<Mass>,
     mut puffs: ResMut<Puffs>,
@@ -503,7 +543,21 @@ pub fn draw(
     // An ICBM is seen by everybody.
     let shown =
         |r: &&RoundView| friends >> r.owner & 1 != 0 || r.weapon == Weapon::Icbm || seen(r.at.xz());
+    let sky = orbital::Parts {
+        models: &shapes.space,
+        streak: shapes.streak,
+    };
+    let effects = &mut traces.effects;
+    let chosen = space.chosen;
+    sky.show(battle, now, chosen, &eye, &mut extra, effects, &mut over);
     for round in rounds.filter(shown) {
+        if round.weapon == Weapon::SpaceRocket {
+            let step = round.last.distance(round.at) * (dt / DT).min(1.0);
+            let ground = terrain.top(round.at.xz());
+            let effects = &mut traces.effects;
+            sky.climb(round, (share, step), ground, &eye, &mut extra, effects);
+            continue;
+        }
         show_round(round, share, dt, shapes, &eye, &mut traces, &mut extra);
     }
     let mines = battle.snapshot.arms.mines.iter();

@@ -5,6 +5,8 @@ use super::air::Flight;
 use super::airfield::Airfields;
 use super::base::{self, NewUnit, Rules};
 use super::buildings::BuildingKind;
+use super::ferry::Ferries;
+use super::groups::Groups;
 use super::nation::{perks::Stat, powers::Powers};
 use super::travel::{Mode, Order, Route};
 use super::units::{Category, DT, Goods, UnitKind};
@@ -168,6 +170,7 @@ pub fn produce(
     mut stats: ResMut<Stats>,
     mut economy: ResMut<Economy>,
     mut fields: ResMut<Airfields>,
+    (mut groups, mut ferries): (ResMut<Groups>, ResMut<Ferries>),
     mut buildings: Query<(Entity, &mut Building)>,
 ) {
     for (id, mut b) in &mut buildings {
@@ -191,7 +194,8 @@ pub fn produce(
                     let cost = &kind.def().cost;
                     powers.price(owner as u8, cost.money, cost.people)
                 };
-                b.making = take(&mut economy.side[owner], b.kind, &mut b.stock, room, price);
+                let b = &mut *b;
+                b.making = take(&mut economy.side[owner], b, room, price);
                 b.progress = 0.0;
             }
             continue;
@@ -205,7 +209,7 @@ pub fn produce(
             if let Some((door, goal, yaw)) = slip(&sea.0.map, &b, kind) {
                 b.making = None;
                 b.made += 1;
-                commands.spawn(NewUnit {
+                let ship = commands.spawn(NewUnit {
                     order: Order {
                         mode: Mode::Move,
                         goal,
@@ -215,6 +219,9 @@ pub fn produce(
                     health,
                     ..base::unit(kind, b.owner, door, yaw)
                 });
+                if !kind.hauls() {
+                    groups.born(id, ship.id());
+                }
                 stats.units[owner] += 1;
             }
             continue;
@@ -240,6 +247,7 @@ pub fn produce(
                 ..base::unit(kind, b.owner, b.at, yaw)
             });
             fields.claim(plane.id(), home);
+            groups.born(id, plane.id());
             (b.making, b.made) = (None, b.made + 1);
             stats.units[owner] += 1;
             continue;
@@ -263,7 +271,7 @@ pub fn produce(
         let spot = middle + Vec2::from_angle(i * 2.399963) * ring;
         let region = nav.map.region(door);
         let goal = nav.map.nearest_free(spot, region, 30).unwrap_or(door);
-        commands.spawn(NewUnit {
+        let new = commands.spawn(NewUnit {
             order: Order {
                 mode: Mode::Move,
                 goal,
@@ -273,6 +281,12 @@ pub fn produce(
             health,
             ..base::unit(kind, b.owner, door, std::f32::consts::FRAC_PI_2)
         });
+        if !kind.hauls() {
+            groups.born(id, new.id());
+        }
+        if kind.fights() {
+            ferries.born(id, b.owner, new.id(), (door, b.rally));
+        }
         stats.units[owner] += 1;
     }
 }
@@ -328,15 +342,22 @@ fn slip(sea: &NavMap, b: &Building, kind: UnitKind) -> Option<(Vec2, Vec2, f32)>
 /// or people does not, or it would never get its turn.
 fn take(
     side: &mut Side,
-    factory: BuildingKind,
-    stock: &mut Goods,
+    factory: &mut Building,
     room: impl Fn(UnitKind) -> bool,
     price: impl Fn(UnitKind) -> (i32, i32),
 ) -> Option<UnitKind> {
     for i in 0..side.queue.len() {
         let kind = side.queue[i];
         let cost = &kind.def().cost;
-        if !factory.can_make(kind) || (0..3).any(|g| stock[g] < cost.goods[g]) || !room(kind) {
+        if !factory.kind.can_make(kind) || factory.only.is_some_and(|k| k != kind) {
+            continue;
+        }
+        let stock = &mut factory.stock;
+        if (0..3).any(|g| stock[g] < cost.goods[g]) || !room(kind) {
+            // So that enough of everything is brought, also for the dearest designs.
+            for (most, need) in factory.dearest.iter_mut().zip(cost.goods) {
+                *most = need.max(*most);
+            }
             continue;
         }
         let (money, people) = price(kind);

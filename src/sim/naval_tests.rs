@@ -509,3 +509,47 @@ fn a_ship_hunts_what_it_is_told_to() {
     let sea = &sim.world.resource::<Sea>().0.map;
     assert!(!sea.blocked(vec2(900.0, 100.0)), "free again");
 }
+
+#[test]
+fn a_ship_comes_for_those_who_shall_go_by_transport() {
+    // Also when nobody waits for the threads that look for a way.
+    for repeatable in [true, false] {
+        by_ship(start_with(coast(), repeatable), repeatable);
+    }
+}
+
+fn by_ship(mut sim: Sim, repeatable: bool) {
+    let ship = put(&mut sim, Chassis::CargoShip, "Cargo", 0, vec2(600.0, 300.0));
+    let home = at(&sim, ship);
+    let mut party: Vec<Entity> = (0..5)
+        .map(|i| {
+            let place = vec2(300.0 + i as f32 * 2.0, 400.0);
+            put(&mut sim, Chassis::LightInfantry, "Rifle", 0, place)
+        })
+        .collect();
+    party.push(put(
+        &mut sim,
+        Chassis::Tank,
+        "Tank gun",
+        0,
+        vec2(290.0, 420.0),
+    ));
+    let island = vec2(800.0, 800.0);
+    sim.send(Command::Ferry(super::ferry::Job::Go {
+        owner: 0,
+        units: party.clone(),
+        goal: island,
+    }));
+    for _ in 0..(200.0 * TICKS) as u32 {
+        sim.step();
+        if !repeatable {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+    for id in &party {
+        let far = sim.world.get::<Pos>(*id).map(|p| p.0.distance(island));
+        assert!(far.is_some_and(|far| far < 45.0), "{far:?}");
+    }
+    assert!(at(&sim, ship).distance(home) < 120.0);
+    assert!(sim.world.resource::<Lift>().loads.is_empty());
+}

@@ -10,6 +10,7 @@ pub mod land;
 pub mod looks;
 pub mod mass;
 pub mod models;
+pub mod orbital;
 pub mod puffs;
 pub mod units;
 pub mod upload;
@@ -54,7 +55,7 @@ impl Plugin for PicturePlugin {
                 ground::rise,
                 airfield::pave,
                 (works::earthworks, works::gates, works::borders),
-                units::draw,
+                (units::learn, units::draw).chain(),
             )
                 .chain()
                 .after(crate::game::Controls)

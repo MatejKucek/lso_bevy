@@ -47,7 +47,12 @@ pub struct Route {
     /// Its own spot was taken: it stays where the crowd left it.
     pub(super) settled: bool,
     pub no_way: bool,
+    /// Fastest it goes, because others of its group are slower. A new order lifts that.
+    pub(super) pace: u16,
 }
+
+/// Steps of `Route::pace` in a metre per second.
+const PACE: f32 = 256.0;
 
 impl Route {
     pub const REST: Self = Self {
@@ -60,12 +65,22 @@ impl Route {
         arrived: true,
         settled: false,
         no_way: false,
+        pace: u16::MAX,
     };
 
     pub const NEW: Self = Self {
         arrived: false,
         ..Self::REST
     };
+
+    pub(super) fn at_most(speed: f32) -> u16 {
+        (speed * PACE) as u16
+    }
+
+    /// What is left of this speed.
+    pub(super) fn slowed(&self, speed: f32) -> f32 {
+        speed.min(f32::from(self.pace) / PACE)
+    }
 
     /// Follows this flow field while it is on `step`.
     pub(super) fn leads(&mut self, flow: Slot, step: u16, exact: bool) {
@@ -148,7 +163,7 @@ pub fn navigate(
                     let distance = left.length();
                     // Twice as fast on a road.
                     let road = nav.map.on_road(at.0);
-                    let speed = def.speed * skills.at(*unit, at.0).speed;
+                    let speed = route.slowed(def.speed * skills.at(*unit, at.0).speed);
                     let step = speed * DT * if road { 2.0 } else { 1.0 };
                     let touches = contact.0 & TOUCHED_RESTING != 0;
                     if distance < 0.05
@@ -161,7 +176,10 @@ pub fn navigate(
                     }
                     if route.stalled > STALL_FAR {
                         // Pushed off its way or shut in: looks for a new one from where it is now.
-                        *route = Route::NEW;
+                        *route = Route {
+                            pace: route.pace,
+                            ..Route::NEW
+                        };
                     }
                     let (way, wish) = steer(nav, at.0, def.radius, order.goal, route);
                     velocity.0 = way * (step.min(distance) / DT);
@@ -240,6 +258,7 @@ pub(super) fn steer(
             None => {
                 *route = Route {
                     stalled: route.stalled,
+                    pace: route.pace,
                     ..Route::NEW
                 };
                 return (ahead(), Some(Wish::Path(at, goal)));

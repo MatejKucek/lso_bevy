@@ -181,8 +181,8 @@ pub fn steer(
             0.01
         };
     // With Ctrl the wheel turns what is about to be placed.
-    let turns = pointer.building.is_some()
-        && keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
+    let turns =
+        pointer.is_placing() && keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
     let notches = if turns { 0.0 } else { notches };
     let size = Vec2::splat((battle.terrain.steps * crate::sim::terrain::STEP) as f32);
     let farthest = FARTHEST.max(size.x * WHOLE);

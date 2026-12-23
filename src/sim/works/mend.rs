@@ -42,7 +42,7 @@ pub fn recover(
     mut economy: ResMut<Economy>,
     mut buildings: Query<(&Building, &mut Health), Without<Unit>>,
     mut units: Query<(&Unit, &Pos, &Arms, &mut Health), Without<Building>>,
-    mut engineers: Local<Option<[bool; 256]>>,
+    mut engineers: Local<Option<Vec<bool>>>,
 ) {
     let full = |b: &Building| powers.walls(b.kind, b.owner);
     let mut damaged = false;
@@ -58,16 +58,20 @@ pub fn recover(
         return;
     }
     let engineers = engineers.get_or_insert_with(|| {
-        let mut list = [false; 256];
-        UnitKind::all().for_each(|k| list[k.index()] = k.def().repairs);
-        list
+        UnitKind::all()
+            .map(|k| k.def().repairs)
+            .collect::<Vec<bool>>()
     });
     let Some((unit, at, arms, mut health)) = units.contiguous_iter_mut().unwrap().next() else {
         return;
     };
     let health = health.bypass_change_detection();
     let amount = ENGINEER * EVERY as i32;
-    for row in (0..unit.len()).filter(|r| engineers[unit[*r].kind.index()]) {
+    let repairs = |kind: UnitKind| {
+        let known = engineers.get(kind.index()).copied();
+        known.unwrap_or_else(|| kind.def().repairs)
+    };
+    for row in (0..unit.len()).filter(|r| repairs(unit[*r].kind)) {
         let owner = unit[row].owner;
         let friends = relations.friends[owner as usize];
         let side = &mut economy.side[owner as usize];

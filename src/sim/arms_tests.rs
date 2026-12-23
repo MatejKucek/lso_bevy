@@ -484,7 +484,36 @@ fn flares_lead_missiles_astray() {
     }
     let hits = (before - health(&sim, ship)) / Weapon::Manpads.def().damage;
     assert!(flares >= 8, "{flares}");
-    assert!(hits > 5.0 && hits < 32.0, "{hits} of {shots}");
+    // There is a flare for about 16 of them, and 6 of 10 missiles follow it: 30 hits, give or take a few.
+    assert!(hits > 5.0 && hits < 37.0, "{hits} of {shots}");
+}
+
+/// Buildings are looked up in cells of 256 m; this one has its middle in another cell than the shell.
+#[test]
+fn a_shell_near_the_wall_hurts_a_building_of_the_next_cell() {
+    let mut sim = start();
+    build(&mut sim, BuildingKind::ChipFactory, 1, vec2(516.0, 640.0));
+    let mut all = sim.world.query::<(Entity, &Building)>();
+    let (id, wall) = {
+        let (id, b) = all.iter(&sim.world).next().unwrap();
+        assert!(b.at.x > 512.0, "{}", b.at);
+        (id, b.at.x - b.frame().half.x)
+    };
+    let edge = wall - 10.0 + Weapon::Mortar.def().blast();
+    assert!(edge < 511.0, "the blast reaches the next cell: {edge}");
+    run(&mut sim, 1.0);
+    let before = health(&sim, id);
+    fire(
+        &mut sim,
+        Weapon::Mortar,
+        Ammo::Usual,
+        0,
+        vec2(wall - 10.0, 640.0),
+        None,
+    );
+    run(&mut sim, 12.0);
+    assert_eq!(flying(&sim), 0);
+    assert!(health(&sim, id) < before);
 }
 
 #[test]

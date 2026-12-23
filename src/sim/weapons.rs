@@ -163,6 +163,10 @@ pub enum Weapon {
     /// Lays mines, never shoots.
     MineLayer,
     StrikeDrone,
+    /// Takes something into orbit. Not a weapon, but it can be shot down like one.
+    SpaceRocket,
+    /// The beam of a satellite, for one tick.
+    Beam,
 }
 
 pub struct WeaponDef {
@@ -297,7 +301,7 @@ const AIR_SHORT: f32 = 700.0;
 const AIR_LONG: f32 = 1400.0;
 const SEA_GUN: f32 = 900.0;
 
-pub(super) const DEFS: [WeaponDef; 29] = {
+pub(super) const DEFS: [WeaponDef; 31] = {
     use Launch::*;
     use Warhead::*;
     use layer::{AIR as A, GROUND as G, SUBMERGED as U, SURFACE as S};
@@ -661,10 +665,59 @@ pub(super) const DEFS: [WeaponDef; 29] = {
                 6.0,
             )
         },
+        WeaponDef {
+            launch: Vertical,
+            ..thrown(
+                gun("Space rocket", 0.0, 0, 0.0, None, 0),
+                Flight::Ballistic,
+                600.0,
+                0.0,
+            )
+        },
+        thrown(
+            gun("Laser beam", 0.0, 0, 400.0, Blast, G | S),
+            Flight::Shell,
+            0.0,
+            0.0,
+        ),
     ]
 };
 
 impl Weapon {
+    pub const ALL: [Weapon; 28] = {
+        use Weapon::*;
+        [
+            Rifle,
+            MachineGun,
+            Autocannon,
+            TankGun,
+            AntiTank,
+            AntiAir,
+            RocketPods,
+            Howitzer,
+            Bombs,
+            NavalGun,
+            Torpedo,
+            DepthCharge,
+            AirToAir,
+            AirToGround,
+            StrafeGun,
+            StrafeRockets,
+            GlideBomb,
+            Icbm,
+            AntiRadar,
+            RocketArtillery,
+            Mortar,
+            Manpads,
+            Sniper,
+            Grenades,
+            AntiShip,
+            Cruise,
+            MineLayer,
+            StrikeDrone,
+        ]
+    };
+
     pub fn def(self) -> &'static WeaponDef {
         &DEFS[self as usize]
     }

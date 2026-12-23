@@ -331,8 +331,15 @@ pub fn gather(
                 seen,
                 frame: b.frame(),
             });
-            let c = sight.cell_of(b.at) / COARSE;
-            sight.built[(c.y * sight.coarse_size.x + c.x) as usize] |= 1 << b.owner;
+            // All cells it reaches into: a blast near its wall must find it, too.
+            let reach = b.frame().half.length();
+            let lo = sight.cell_of(b.at - reach) / COARSE;
+            let hi = sight.cell_of(b.at + reach) / COARSE;
+            for y in lo.y..=hi.y {
+                for x in lo.x..=hi.x {
+                    sight.built[(y * sight.coarse_size.x + x) as usize] |= 1 << b.owner;
+                }
+            }
         }
         if !walls {
             sight.houses = sight.standing.len();

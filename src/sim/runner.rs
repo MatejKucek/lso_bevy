@@ -5,10 +5,17 @@ use super::air::{Duty, Flight, Phase};
 use super::airfield::Airfields;
 use super::ammo::Ammo;
 use super::arms::{self, Arms, Stance};
+use super::designs::Designs;
 use super::economy::Economy;
+use super::ferry::Ferries;
 use super::fight::Gun;
 use super::frame::Frame;
+use super::fronts::Fronts;
+use super::groups::Groups;
+use super::layouts::Layouts;
 use super::nation::{self, powers::Powers};
+use super::operations::Operations;
+use super::orbital::Orbit;
 use super::outcome::Outcome;
 use super::pit::{Pit, Pits};
 use super::plans::Plans;
@@ -111,10 +118,17 @@ pub struct Snapshot {
     pub economy: Economy,
     pub outcome: Outcome,
     pub plans: Plans,
+    pub groups: Groups,
+    pub fronts: Fronts,
+    pub layouts: Layouts,
+    pub ferries: Ferries,
+    pub operations: Operations,
+    pub designs: Designs,
     pub pits: Vec<Pit>,
     pub arms: arms::View,
     pub works: works::View,
     pub nation: nation::View,
+    pub orbit: Orbit,
     pub houses: Arc<Vec<super::city::House>>,
     /// Houses that have fallen.
     pub fallen: u32,
@@ -378,10 +392,17 @@ fn fill(next: &mut Snapshot, world: &mut World) {
     next.economy.clone_from(world.resource::<Economy>());
     next.outcome = *world.resource::<Outcome>();
     next.plans.clone_from(world.resource::<Plans>());
+    next.groups.clone_from(world.resource::<Groups>());
+    next.fronts.clone_from(world.resource::<Fronts>());
+    next.layouts.clone_from(world.resource::<Layouts>());
+    next.ferries.clone_from(world.resource::<Ferries>());
+    next.operations.clone_from(world.resource::<Operations>());
+    next.designs.clone_from(world.resource::<Designs>());
     next.pits.clone_from(&world.resource::<Pits>().0);
     next.arms.fill(world);
     works::show(world, &mut next.works);
     nation::show(world, &mut next.nation);
+    next.orbit.clone_from(world.resource::<Orbit>());
     if let Some(city) = world.get_resource::<super::city::City>() {
         next.houses = city.houses.clone();
         next.fallen = city.fallen;

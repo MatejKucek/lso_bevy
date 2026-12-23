@@ -498,7 +498,7 @@ impl Place {
             free - kept
         } else if kind == BuildingKind::Shipyard {
             let at_sea = to.b.kind.def().site == Site::Water;
-            free - if at_sea { 0 } else { kind.wants(good) }
+            free - if at_sea { 0 } else { self.b.wants(good) }
         } else {
             0
         }
@@ -517,7 +517,7 @@ impl Place {
     fn lacks(&self, good: Good) -> i32 {
         let g = good as usize;
         let goal = if self.b.done {
-            self.b.kind.wants(good)
+            self.b.wants(good)
         } else {
             self.b.kind.def().cost.goods[g]
         };
@@ -833,8 +833,9 @@ fn errands(places: &[Place], flown: bool) -> Vec<Errand> {
                 });
                 continue;
             }
-            let wants = place.b.kind.wants(good);
-            if wants > 0 && (lacks * 4 >= wants || first && lacks > 0) {
+            let wants = place.b.wants(good);
+            let eager = first || place.b.owes[good as usize] > 0;
+            if wants > 0 && (lacks * 4 >= wants || eager && lacks > 0) {
                 list.push(Errand {
                     good,
                     to: i,

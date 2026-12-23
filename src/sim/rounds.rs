@@ -6,6 +6,7 @@ use super::ammo::Ammo;
 use super::arms::{STEADIER, seconds_left};
 use super::defence::Threats;
 use super::fight::{Fired, half_height};
+use super::orbital::{self, ALTITUDE};
 use super::sight::Sight;
 use super::units::DT;
 use super::weapons::{Armor, Flight, Launch, Pass, Warhead, Weapon, WeaponDef, layer};
@@ -228,6 +229,66 @@ impl Rounds {
             power: f.power,
             guided: f.guided,
         });
+    }
+
+    /// Sends a rocket straight up. It is in the list until whoever has sent it takes it out.
+    pub fn lift_off(&mut self, from: Vec3, owner: u8, by: Entity) -> u32 {
+        self.throw(Weapon::SpaceRocket, from, from, u16::MAX, (owner, by))
+    }
+
+    /// A warhead that a satellite lets go of comes down exactly there.
+    pub fn release(&mut self, from: Vec3, goal: Vec3, owner: u8, by: Entity) {
+        let seconds = orbital::descent(from.xz().distance(goal.xz()));
+        let life = (seconds / DT).ceil() as u16;
+        self.throw(Weapon::Icbm, from, goal, life, (owner, by));
+    }
+
+    fn throw(
+        &mut self,
+        weapon: Weapon,
+        from: Vec3,
+        goal: Vec3,
+        life: u16,
+        (owner, by): (u8, Entity),
+    ) -> u32 {
+        let number = self.next_number();
+        self.all.push(Round {
+            at: from,
+            last: from,
+            velocity: Vec3::ZERO,
+            from,
+            goal,
+            target: None,
+            number,
+            guards: false,
+            prey: None,
+            weapon,
+            ammo: Ammo::Usual,
+            part: false,
+            astray: false,
+            tried: false,
+            health: ICBM_HEALTH,
+            owner,
+            age: 0,
+            life,
+            by,
+            end: End::None,
+            power: 1.0,
+            guided: 0.0,
+        });
+        number
+    }
+
+    /// Where the round with this number is, if it still flies.
+    pub fn place(&self, number: u32) -> Option<Vec3> {
+        let i = self.all.binary_search_by_key(&number, |r| r.number).ok()?;
+        Some(self.all[i].at)
+    }
+
+    /// Takes it out of the list.
+    pub fn take(&mut self, number: u32) -> Option<Round> {
+        let i = self.all.binary_search_by_key(&number, |r| r.number).ok()?;
+        Some(self.all.remove(i))
     }
 
     /// A cluster shell that has arrived becomes many small ones around that place.
@@ -456,6 +517,11 @@ impl Round {
 
     /// Along the arc from its start to its goal.
     fn fall(&mut self) {
+        if self.weapon == Weapon::SpaceRocket {
+            let y = self.from.y + orbital::climbed(f32::from(self.age) * DT);
+            self.at.y = y.min(ALTITUDE);
+            return;
+        }
         let def = self.weapon.def();
         let sinks = if def.flight == Flight::DepthCharge {
             (SINK / DT) as u16
@@ -468,6 +534,10 @@ impl Round {
         let y = match def.flight {
             Flight::Bomb if def.pass != Pass::Glide => {
                 self.from.y + (self.goal.y - self.from.y) * t * t
+            }
+            Flight::Ballistic if self.from.y >= ALTITUDE => {
+                let left = f32::from(self.life.saturating_sub(self.age)) * DT;
+                self.goal.y + (self.from.y - self.goal.y) * orbital::fallen(left)
             }
             Flight::Ballistic => {
                 let apex = (3000.0 + 0.3 * distance).min(APEX);

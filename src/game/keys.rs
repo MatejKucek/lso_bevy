@@ -21,6 +21,10 @@ pub enum Order {
     Dive,
     Home,
     Altitude,
+    Together,
+    Front,
+    Ferry,
+    Plan,
     Stance,
     Ammo,
     Shell,
@@ -32,6 +36,11 @@ pub enum Order {
 impl Order {
     pub fn is_special(self) -> bool {
         self as u8 > Order::Rally as u8
+    }
+
+    /// A line is drawn for it.
+    pub fn is_line(self) -> bool {
+        matches!(self, Order::Front | Order::Plan)
     }
 
     /// The next click or drag on the land says where weapons are to be used.
@@ -169,6 +178,34 @@ pub const ORDERS: &[Key] = &[
         "Aircraft fly higher, and after the highest as low as they can",
     ),
     key(
+        Order::Together,
+        KeyCode::KeyT,
+        "T",
+        "As one",
+        "The group goes as fast as its slowest and gets there together, or everybody as he can",
+    ),
+    control(key(
+        Order::Front,
+        KeyCode::KeyZ,
+        "Ctrl Z",
+        "Front",
+        "Hold a line: drag it, or click its corners and end it with a right click",
+    )),
+    control(key(
+        Order::Plan,
+        KeyCode::KeyQ,
+        "Ctrl Q",
+        "Plan",
+        "An operation: draw the way of this group in an attack of several: click where it gathers, the places it passes and the goal; a right click ends it. GO in the list on the left starts all",
+    )),
+    control(key(
+        Order::Ferry,
+        KeyCode::KeyT,
+        "Ctrl T",
+        "Ferry",
+        "Click a place: free ships, trucks and helicopters take them there. Click an own factory with trucks or helicopters: they take what it makes to its rally point",
+    )),
+    key(
         Order::Stance,
         KeyCode::KeyF,
         "F",
@@ -220,7 +257,8 @@ const OTHERS: [(&str, &[(&str, &str)]); 4] = [
             ("Left click, drag", "one unit, or all in a box"),
             ("Double click", "all of a kind in the picture"),
             ("Shift", "adds to the selection"),
-            ("Ctrl+1 ... 0", "makes a group"),
+            ("Ctrl+1 ... 0", "makes a group, Shift: adds to it"),
+            ("the same with a factory", "its new units join the group"),
             ("1 ... 0", "selects a group, twice: shows it"),
             (".", "next worker without work"),
             (",", "next army unit without orders, Ctrl: all"),
@@ -255,6 +293,7 @@ const OTHERS: [(&str, &[(&str, &str)]); 4] = [
             ("M", "market"),
             ("N", "research and regime"),
             ("U", "players: war, peace, alliances, gifts"),
+            ("K", "launch pads and satellites"),
             ("P, Pause", "stops and goes on"),
             ("+  -", "speed"),
             ("F1", "this help"),

@@ -80,7 +80,7 @@ pub fn command(
     mut pointer: ResMut<Pointer>,
 ) {
     const STEPS: i32 = 24;
-    if pointer.building.is_some()
+    if pointer.is_placing()
         && scroll.delta.y != 0.0
         && keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight])
     {

@@ -182,7 +182,7 @@ pub fn sail(
                 keel: (def.radius - def.beam).max(0.1),
                 beam: def.beam,
                 radius: def.radius,
-                top: def.speed * skills.at(unit[row], at[row].0).speed,
+                top: route[row].slowed(def.speed * skills.at(unit[row], at[row].0).speed),
                 turn: def.turn,
                 gain: gain(def.radius),
                 deep: height[row].now < SUBMERGED,

@@ -173,6 +173,27 @@ impl Effects {
         }
     }
 
+    /// Clouds that the exhaust of a rocket drives over the ground.
+    pub fn blow_off(&mut self, at: Vec3, step: f32) {
+        let count = (step * 0.8).ceil().min(6.0) as usize;
+        for _ in 0..count {
+            let away = Vec2::from_angle(self.roll() * TAU);
+            let (turn, lasts) = (self.roll() * TAU, 3.5 + self.roll() * 3.0);
+            let speed = 25.0 + self.roll() * 45.0;
+            self.add(Bit {
+                at,
+                velocity: vec3(away.x, 0.12, away.y) * speed,
+                age: 0.0,
+                lasts,
+                size: (6.0, 24.0),
+                color: VAPOUR,
+                cover: 0.6,
+                light: 0.0,
+                turn,
+            });
+        }
+    }
+
     fn mark(&mut self, terrain: &Terrain, at: Vec2, size: f32) {
         if self.marks.len() >= MOST_MARKS {
             self.marks.swap_remove(0);
@@ -193,7 +214,20 @@ impl Effects {
         let height = burst.at.y - terrain.top(p);
         let on_land = height < 5.0 && terrain.height(p) > 0.0;
         if burst.shot_down {
-            self.explode(burst.at, 3.0, false, false);
+            // A satellite or its rocket is large, and far away.
+            let large = burst.weapon == Weapon::SpaceRocket;
+            let size = if large { 34.0 } else { 3.0 };
+            self.explode(burst.at, size, large, false);
+            return;
+        }
+        if burst.weapon == Weapon::Beam {
+            // It comes in every tick as long as the laser burns.
+            let place = burst.at + self.any_way().with_y(0.3) * def.blast() * 0.5;
+            self.fire(place, 0.5, 11.0, 7.0);
+            self.smoke(place, 4.0, 20.0, SOOT * 1.6, 0.6);
+            if on_land && self.roll() < 0.15 {
+                self.mark(terrain, place.xz(), def.blast() * 0.6);
+            }
             return;
         }
         match def.warhead {
@@ -261,7 +295,8 @@ impl Effects {
     ) {
         let friends = state.relations.friends[PLAYER as usize];
         for burst in happened.bursts.drain(..) {
-            if burst.weapon == Weapon::Icbm || state.visible_to(friends, burst.at.xz()) {
+            let high = matches!(burst.weapon, Weapon::Icbm) || burst.at.y > 5000.0;
+            if high || state.visible_to(friends, burst.at.xz()) {
                 self.burst(&burst, terrain, eye);
             }
         }

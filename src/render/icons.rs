@@ -6,6 +6,7 @@
 use super::models::FOLDER;
 use super::upload::Uploads;
 use crate::sim::buildings::BuildingKind;
+use crate::sim::orbital::SatKind;
 use crate::sim::units::{Chassis, Class, Domain, UnitKind};
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::NoFrustumCulling;
@@ -140,6 +141,27 @@ pub fn building_sign(kind: BuildingKind) -> u8 {
         AntiAir | MissileSilo | LaunchPad => 16,
         SentryGun => 17,
     }
+}
+
+/// Number of the picture of a satellite; those are painted here and come last.
+pub fn satellite_sign(kind: SatKind) -> u8 {
+    38 + kind as u8
+}
+
+/// Two solar panels with a body between them, and below it what it is for. From -1 to 1 in both directions.
+fn satellite(kind: usize, x: f32, y: f32) -> bool {
+    let (x, down) = (x.abs(), y + 0.25);
+    let panel = (0.24..0.85).contains(&x) && down.abs() < 0.2 && (x - 0.54).abs() > 0.03;
+    let body = x < 0.15 && down.abs() < 0.27 || x < 0.3 && down.abs() < 0.04;
+    let low = y - 0.42;
+    let use_ = match kind {
+        // An eye, a beam, two warheads, a cross to aim with.
+        0 => (vec2(x, low).length() - 0.22).abs() < 0.07 || vec2(x, low).length() < 0.07,
+        1 => x < 0.05 && low.abs() < 0.38 || x < 0.24 && (low - 0.34).abs() < 0.05,
+        2 => (x - 0.2).abs() < 0.09 && low.abs() < 0.24 - (x - 0.2).abs(),
+        _ => x.min(low.abs()) < 0.05 && x.max(low.abs()) < 0.36,
+    };
+    panel || body || use_
 }
 
 /// Diameter of the sign for something this many pixels wide that is no longer drawn below `from` pixels: it
@@ -348,6 +370,44 @@ impl Icons {
     }
 }
 
+/// Adds one layer with all its levels. `light` says how bright a place is, from -1 to 1 in both directions.
+fn paint(data: &mut Vec<u8>, light: impl Fn(f32, f32) -> f32) {
+    const FINE: usize = 6;
+    let mut level: Vec<f32> = (0..SIDE * SIDE)
+        .map(|k| {
+            let (x, y) = (k % SIDE, k / SIDE);
+            let place = |v: usize, s: usize| {
+                ((v * FINE + s) as f32 + 0.5) / (SIDE * FINE) as f32 * 2.0 - 1.0
+            };
+            let mut sum = 0.0;
+            for sy in 0..FINE {
+                for sx in 0..FINE {
+                    sum += light(place(x, sx), place(y, sy));
+                }
+            }
+            let mean = sum / (FINE * FINE) as f32;
+            // Full white inside, a fine edge around it.
+            ((mean - 0.06).max(0.0) / 0.94).powf(0.45).min(1.0)
+        })
+        .collect();
+    let mut size = SIDE;
+    loop {
+        data.extend(level.iter().map(|v| (v * 255.0 + 0.5) as u8));
+        if size == 1 {
+            break;
+        }
+        let half = size / 2;
+        level = (0..half * half)
+            .map(|k| {
+                let (x, y) = (k % half * 2, k / half * 2);
+                let at = |dx: usize, dy: usize| level[(y + dy) * size + x + dx];
+                (at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1)) * 0.25
+            })
+            .collect();
+        size = half;
+    }
+}
+
 /// All pictures as layers of one texture: white on nothing, with smaller and smaller levels.
 fn glyphs() -> Image {
     let mut data = Vec::new();
@@ -381,46 +441,16 @@ fn glyphs() -> Image {
                 let sum = f32::from(t[0]) + f32::from(t[1]) + f32::from(t[2]);
                 sum / 765.0 * f32::from(t[3]) / 255.0
             };
-            const FINE: usize = 6;
-            let mut level: Vec<f32> = (0..SIDE * SIDE)
-                .map(|k| {
-                    let (x, y) = (k % SIDE, k / SIDE);
-                    let place = |v: usize, s: usize| {
-                        ((v * FINE + s) as f32 + 0.5) / (SIDE * FINE) as f32 * 2.0 - 1.0
-                    };
-                    let mut sum = 0.0;
-                    for sy in 0..FINE {
-                        for sx in 0..FINE {
-                            sum += light(place(x, sx), place(y, sy));
-                        }
-                    }
-                    let mean = sum / (FINE * FINE) as f32;
-                    // Full white inside, a fine edge around it.
-                    ((mean - 0.06).max(0.0) / 0.94).powf(0.45).min(1.0)
-                })
-                .collect();
-            let mut size = SIDE;
-            loop {
-                data.extend(level.iter().map(|v| (v * 255.0 + 0.5) as u8));
-                if size == 1 {
-                    break;
-                }
-                let half = size / 2;
-                level = (0..half * half)
-                    .map(|k| {
-                        let (x, y) = (k % half * 2, k / half * 2);
-                        let at = |dx: usize, dy: usize| level[(y + dy) * size + x + dx];
-                        (at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1)) * 0.25
-                    })
-                    .collect();
-                size = half;
-            }
+            paint(&mut data, light);
         }
+    }
+    for kind in 0..4 {
+        paint(&mut data, |x, y| f32::from(u8::from(satellite(kind, x, y))));
     }
     let size = Extent3d {
         width: SIDE as u32,
         height: SIDE as u32,
-        depth_or_array_layers: 38,
+        depth_or_array_layers: 42,
     };
     let mut image = Image::new_uninit(
         size,

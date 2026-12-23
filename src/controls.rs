@@ -11,10 +11,13 @@ use bevy::prelude::*;
 use bevy::ui::UiGlobalTransform;
 use bevy::window::PrimaryWindow;
 use lso_bevy::game::camera::Rig;
+use lso_bevy::game::designer::Pick;
 use lso_bevy::game::keys::Order;
 use lso_bevy::game::menu::{Choice, Over};
 use lso_bevy::game::minimap::{MARGIN, SIDE};
 use lso_bevy::game::nation::{self, Act as Affair, Page};
+use lso_bevy::game::operations::Deed;
+use lso_bevy::game::orbital::{self, Act as Orbital, Space};
 use lso_bevy::game::panel::{Act, Cell, Grid};
 use lso_bevy::game::select::{Pointer, Selection};
 use lso_bevy::game::ui::{Button, Press as Named};
@@ -23,14 +26,17 @@ use lso_bevy::game::{Battle, PLAYER};
 use lso_bevy::sim::ammo::Ammo;
 use lso_bevy::sim::arms::Stance;
 use lso_bevy::sim::buildings::BuildingKind;
+use lso_bevy::sim::designs::Module;
 use lso_bevy::sim::nation::{News, perks::Perk, relations::Pact, relations::Stance as Stand};
+use lso_bevy::sim::operations::{Operation, Phase};
+use lso_bevy::sim::orbital::{Orbit, Payload, Phase as Orbiting, SatKind, Task};
 use lso_bevy::sim::plans::Aim;
 use lso_bevy::sim::runner::UnitView;
 use lso_bevy::sim::scenario::{BASES, SHORES};
 use lso_bevy::sim::terrain::STEP;
 use lso_bevy::sim::units::{Chassis, Domain, UnitKind};
 use lso_bevy::sim::weapons::Weapon;
-use lso_bevy::sim::{Sim, base};
+use lso_bevy::sim::{Building, Sim, base};
 
 enum Do {
     Down(KeyCode),
@@ -106,6 +112,9 @@ const RUNWAY: Vec2 = vec2(-180.0, -170.0);
 /// Where those with special weapons stand, and what they shell.
 const SPECIAL: Vec2 = vec2(-20.0, 150.0);
 const SHELLED: Vec2 = vec2(120.0, 160.0);
+/// The line of a satellite, and what a laser burns.
+const PASS: [Vec2; 2] = [vec2(-60.0, 60.0), vec2(200.0, -60.0)];
+const BURNT: Vec2 = vec2(150.0, -20.0);
 
 /// Adds a howitzer, a sapper and a carrier of an ICBM, which a match does not begin with.
 pub fn prepare(sim: &mut Sim) {
@@ -119,6 +128,108 @@ pub fn prepare(sim: &mut Sim) {
         let at = BASES[0] + SPECIAL + vec2(i as f32 * 12.0, 0.0);
         sim.world.spawn(base::unit(kind, PLAYER, at, 0.0));
     }
+    // A launch pad with a satellite, one with the goods for it, and a laser that is away for a while.
+    let payload = Payload::Sat(SatKind::Recon);
+    let pads = crate::space::PADS.map(|p| crate::space::pad(sim, BASES[0] + p, payload));
+    let mut orbit = sim.world.resource_mut::<Orbit>();
+    orbit.load(pads[0], PLAYER, payload);
+    orbit.deploy(
+        SatKind::Laser,
+        PLAYER,
+        [vec2(0.0, 1000.0), vec2(4096.0, 1000.0)],
+    );
+    orbit.sats[0].phase = Orbiting::Away(0);
+}
+
+fn orbit(world: &World) -> &Orbit {
+    &battle(world).snapshot.orbit
+}
+
+/// Launch pads and satellites.
+fn space(s: &mut Vec<Do>) {
+    use Do::*;
+    use MouseButton::{Left, Right};
+    let home = BASES[0];
+    let click = |button| [Press(button), Release(button)];
+    let on = |act: Orbital| PointOn(Named::Orbital(act));
+    s.push(Tap(KeyCode::Home));
+    s.push(Tap(KeyCode::KeyK));
+    s.push(See("K opens the sheet of satellites", |w, _| {
+        w.resource::<Space>().open
+    }));
+    s.push(Await("there is money for one", |w, _| {
+        battle(w).snapshot.economy.side[PLAYER as usize].money >= 310.0
+    }));
+    s.push(on(Orbital::Build(Payload::Sat(SatKind::Recon))));
+    s.extend(click(Left));
+    s.push(See("a click there builds one on the free pad", |w, _| {
+        let pads = &orbit(w).pads;
+        pads.len() == 2 && pads[1].payload == Payload::Sat(SatKind::Recon) && pads[1].share > 0.0
+    }));
+    // The laser burns something from its next pass on.
+    s.push(on(Orbital::Use(0)));
+    s.extend(click(Left));
+    s.push(See("a click on Burn arms the pointer", |w, _| {
+        matches!(pointer(w).orbital, Some(orbital::Aim::Burn(_)))
+    }));
+    s.push(Point(home + BURNT));
+    s.extend(click(Right));
+    s.push(See("a right click takes that back", |w, _| {
+        pointer(w).orbital.is_none() && orbit(w).sats[0].task.is_none()
+    }));
+    s.push(on(Orbital::Use(0)));
+    s.extend(click(Left));
+    s.push(PointMap(home + BURNT));
+    s.extend(click(Left));
+    s.push(See("a left click on the map is its target", |w, _| {
+        // A pixel there is 16 m wide.
+        let there = |p: Vec2| p.distance(BASES[0] + BURNT) < 17.0;
+        matches!(orbit(w).sats[0].task, Some(Task::Burn(p)) if there(p))
+    }));
+    s.push(on(Orbital::Track(0)));
+    s.extend(click(Left));
+    s.push(Point(home + PASS[0]));
+    s.push(Press(Left));
+    s.push(Point(home + PASS[1]));
+    s.push(Release(Left));
+    s.push(See("a drag is its next line", |w, _| {
+        orbit(w).sats[0].next.is_some_and(is_drawn)
+    }));
+    s.push(Tap(KeyCode::Escape));
+    s.push(See("Escape closes the sheet of satellites", |w, _| {
+        !w.resource::<Space>().open && *w.resource::<Over>() == Over::Nothing
+    }));
+}
+
+/// The start of a rocket. It takes a while, so it comes last.
+fn launch(s: &mut Vec<Do>) {
+    use Do::*;
+    use MouseButton::Left;
+    let home = BASES[0];
+    let click = |button| [Press(button), Release(button)];
+    s.push(Tap(KeyCode::Home));
+    s.push(PointOn(Named::Orbital(Orbital::Open)));
+    s.extend(click(Left));
+    s.push(PointOn(Named::Orbital(Orbital::Launch(0))));
+    s.extend(click(Left));
+    s.push(Point(home + PASS[0]));
+    s.extend(click(Left));
+    s.push(Point(home + PASS[1]));
+    s.extend(click(Left));
+    s.push(See("two clicks launch it on their line", |w, _| {
+        let sat = orbit(w).sats.last().unwrap();
+        sat.id == 2 && sat.kind == SatKind::Recon && is_drawn(sat.line)
+    }));
+    s.push(Await("it reaches its orbit", |w, _| {
+        orbit(w).sat(2).is_some_and(|s| s.is_up())
+    }));
+}
+
+/// It goes through both places that were drawn.
+fn is_drawn([from, to]: [Vec2; 2]) -> bool {
+    let way = (to - from).normalize();
+    let aside = |p: Vec2| (BASES[0] + p - from).perp_dot(way).abs();
+    PASS.iter().all(|p| aside(*p) < 3.0)
 }
 
 fn script() -> Vec<Do> {
@@ -495,6 +606,7 @@ fn script() -> Vec<Do> {
         let closed = w.resource::<nation::Open>().0 == Page::None;
         closed && *w.resource::<Over>() == Over::Nothing
     }));
+    space(&mut s);
     // A runway that lies across.
     s.push(Tap(KeyCode::Space));
     s.push(Tap(KeyCode::Digit2));
@@ -523,6 +635,137 @@ fn script() -> Vec<Do> {
             b.1.kind == BuildingKind::Runway && there && (b.1.angle.to_degrees() - 45.0).abs() < 6.0
         })
     }));
+    s.push(Tap(KeyCode::Space));
+    s.extend(commanding(home));
+    launch(&mut s);
+    s
+}
+
+/// Groups, fronts, operations, layouts, own designs and what a factory makes.
+fn commanding(home: Vec2) -> Vec<Do> {
+    use Do::*;
+    use MouseButton::{Left, Right};
+    const FRONT: [Vec2; 2] = [vec2(110.0, 90.0), vec2(230.0, 90.0)];
+    const WAY: [Vec2; 3] = [vec2(120.0, 40.0), vec2(180.0, 0.0), vec2(240.0, 40.0)];
+    const PICKET: Vec2 = vec2(230.0, -160.0);
+    let click = |button| [Press(button), Release(button)];
+    let with_control = |key| {
+        [
+            Down(KeyCode::ControlLeft),
+            Tap(key),
+            Up(KeyCode::ControlLeft),
+        ]
+    };
+    fn plan(w: &World) -> Option<&Operation> {
+        battle(w).snapshot.operations.all.first()
+    }
+    let mut s = vec![Tap(KeyCode::Digit1), Tap(KeyCode::KeyT)];
+    s.push(See("T keeps the group together", |w, _| {
+        let group = battle(w).snapshot.groups.find(PLAYER, 1);
+        group.is_some_and(|g| g.together)
+    }));
+    s.extend(with_control(KeyCode::KeyZ));
+    s.push(Point(home + FRONT[0]));
+    s.push(Press(Left));
+    s.push(Point(home + FRONT[1]));
+    s.push(Release(Left));
+    s.push(See("Ctrl+Z and a drag make a front", |w, _| {
+        let state = &battle(w).snapshot;
+        // Some of them may have fallen since the group was made.
+        let men = state.groups.find(PLAYER, 1).map(|g| g.units.len());
+        let fronts = &state.fronts.all;
+        fronts.len() == 1 && Some(fronts[0].posts.len()) == men && fronts[0].group == Some(1)
+    }));
+    s.extend(with_control(KeyCode::KeyQ));
+    for place in WAY {
+        s.push(Point(home + place));
+        s.extend(click(Left));
+    }
+    s.extend(click(Right));
+    s.push(See("Ctrl+Q and three clicks draw an arrow", |w, _| {
+        let arrows = plan(w).map(|o| &o.arrows);
+        battle(w).snapshot.fronts.all.is_empty()
+            && arrows.is_some_and(|a| a.len() == 1 && a[0].places.len() == 3)
+    }));
+    s.push(Await("they gather", |w, _| {
+        plan(w).is_some_and(|o| o.phase == Phase::Ready)
+    }));
+    s.push(PointOn(Named::Operation(0, Deed::Start)));
+    s.extend(click(Left));
+    s.push(See("GO starts the operation", |w, _| {
+        plan(w).is_some_and(|o| o.phase == Phase::Going)
+    }));
+    s.push(PointOn(Named::Operation(0, Deed::Drop)));
+    s.extend(click(Left));
+    s.push(See("X forgets it", |w, _| plan(w).is_none()));
+    s.extend(with_control(KeyCode::KeyT));
+    s.push(Point(home + WAY[0]));
+    s.extend(click(Left));
+    s.push(See("Ctrl+T and a click call for transport", |w, _| {
+        !battle(w).snapshot.ferries.rides.is_empty()
+    }));
+    s.extend([
+        Tap(KeyCode::Space),
+        Tap(KeyCode::Digit5),
+        Tap(KeyCode::KeyQ),
+    ]);
+    s.push(See("Space, 5 and Q choose a layout", |w, _| {
+        pointer(w).layout == Some(0)
+    }));
+    s.push(Point(home + PICKET));
+    s.extend(click(Left));
+    s.push(See("a click orders all its buildings", |w, _| {
+        let open = battle(w).snapshot.layouts.open.iter();
+        let near = |b: &Building| b.at.distance(BASES[0] + PICKET) < 60.0;
+        let built = battle(w).snapshot.buildings.iter().filter(|b| near(&b.1));
+        open.map(|o| o.left.len()).sum::<usize>() + built.count() == 4
+    }));
+    // A unit of the player's own making.
+    s.push(See("", |_, m| {
+        m.number = 0.0;
+        true
+    }));
+    s.extend([Tap(KeyCode::Tab), Tap(KeyCode::Digit7)]);
+    for pick in [
+        Pick::Chassis(Chassis::Ifv),
+        Pick::Weapon(Weapon::AntiAir),
+        Pick::Weapon(Weapon::MachineGun),
+        Pick::Module(Module::Radar),
+        Pick::Save,
+    ] {
+        // Until the page has been laid out anew.
+        s.push(See("", |_, m| {
+            m.number += 1.0;
+            m.number % 5.0 == 0.0
+        }));
+        s.push(PointOn(Named::Design(pick)));
+        s.extend(click(Left));
+    }
+    fn own(w: &World) -> Option<UnitKind> {
+        let all = &battle(w).snapshot.designs.own[PLAYER as usize];
+        all.first().copied()
+    }
+    s.push(See("Tab, 7 and some clicks make a design", |w, _| {
+        own(w).is_some_and(|k| k.def().radar > 0.0 && k.def().has(Weapon::AntiAir))
+    }));
+    s.push(Tap(KeyCode::KeyQ));
+    s.push(See("Q orders it", |w, _| {
+        own(w).is_some_and(|k| ordered(w, k) > 0)
+    }));
+    s.push(Tap(KeyCode::Tab));
+    s.push(Point(home + FACTORY));
+    s.extend(click(Left));
+    s.extend([
+        Tap(KeyCode::Tab),
+        Tap(KeyCode::Digit2),
+        Tap(KeyCode::KeyX),
+        Tap(KeyCode::KeyW),
+        Tap(KeyCode::KeyA),
+    ]);
+    s.push(See("X, W and A: this factory only makes trucks", |w, _| {
+        world_building(w).is_some_and(|b| b.only == Some(UnitKind::TRUCK))
+    }));
+    s.push(Tap(KeyCode::Tab));
     s
 }
 
@@ -749,7 +992,18 @@ fn play(world: &mut World) {
                 if !seen && script.since < patience {
                     return;
                 }
-                println!("{} {what}", if seen { "ok    " } else { "FAILED" });
+                if !what.is_empty() {
+                    println!("{} {what}", if seen { "ok    " } else { "FAILED" });
+                    if !seen {
+                        // Some steps fail once in many runs; this is to see why.
+                        let (p, count) = (world.resource::<Pointer>(), chosen(world).len());
+                        let (armed, at, panel, tick) =
+                            (p.armed, p.ground, p.on_panel, battle(world).snapshot.tick);
+                        println!(
+                            "       {count} chosen, armed {armed:?}, at {at:?}, on a panel: {panel}, tick {tick}"
+                        );
+                    }
+                }
                 script.failed += u32::from(!seen);
             }
         }

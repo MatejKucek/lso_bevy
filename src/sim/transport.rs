@@ -85,6 +85,16 @@ impl Lift {
         self.loads.iter().find(|l| l.carrier == carrier)
     }
 
+    /// Everybody who is on his way into a carrier, and into which.
+    pub fn expected(&self) -> &[(Entity, Entity)] {
+        &self.boarding
+    }
+
+    /// It is on its way to where everybody gets out.
+    pub fn lands(&self, carrier: Entity) -> bool {
+        self.landing.iter().any(|l| l.0 == carrier)
+    }
+
     fn take_in(&mut self, carrier: Entity, owner: u8, guest: UnitKind) {
         let place = self.loads.iter().position(|l| l.carrier == carrier);
         let place = place.unwrap_or_else(|| {

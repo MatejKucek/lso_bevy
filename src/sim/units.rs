@@ -1,8 +1,9 @@
 //! What units can do. A unit is a chassis with weapons or equipment on it; every combination the factories offer
 //! is one `UnitKind`. Numbers of `Units.cs`, `UnitTiers.cs`, `UnitFootprint.cs` and `ProductionCatalog.cs`.
 
+use super::designs::{self, Design, Module};
 use super::weapons::{Armor, Weapon, layer};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, OnceLock};
 
 /// Simulation ticks per second.
 pub const TICKS: f32 = 20.0;
@@ -141,6 +142,20 @@ impl Class {
     /// How many times the usual ordnance an aircraft of this class takes along.
     pub fn stores(self) -> u8 {
         (self.def().load / 28.0).round().clamp(1.0, 3.0) as u8
+    }
+
+    /// Weapons and pieces of equipment there is room for.
+    pub fn mounts(self) -> usize {
+        self.def().mounts
+    }
+
+    pub fn extras(self) -> usize {
+        self.def().extras
+    }
+
+    /// Mass it can carry before it gets a lot slower.
+    pub fn load(self) -> f32 {
+        self.def().load
     }
 
     pub fn is_sub(self) -> bool {
@@ -591,6 +606,45 @@ impl Category {
     }
 }
 
+/// The equipment of a design; how far it reaches depends on what it is on.
+fn fit_of(design: &Design) -> Fit {
+    let class = design.chassis.def().class;
+    let domain = design.chassis.def().domain;
+    let has = |module| design.modules.contains(&Some(module));
+    let given = |has: bool, reach: f32| if has { reach } else { 0.0 };
+    let radar = match domain {
+        Domain::Land => RADAR,
+        Domain::Air => AIR_RADAR,
+        Domain::Water | Domain::Deep => SHIP_RADAR,
+    };
+    let sonar = match domain {
+        Domain::Air => 400.0,
+        Domain::Deep => 700.0,
+        Domain::Land | Domain::Water => 900.0,
+    };
+    let jams = match (domain, class) {
+        (_, Class::Vtol) => 500.0,
+        (Domain::Air, _) => 900.0,
+        (Domain::Land, _) => 800.0,
+        _ => 1000.0,
+    };
+    Fit {
+        role: "Own design",
+        weapons: design.weapons,
+        radar: if has(Module::BigRadar) {
+            AWACS_RADAR
+        } else {
+            given(has(Module::Radar), radar)
+        },
+        sonar: given(has(Module::Sonar), sonar),
+        jams: given(has(Module::Jammer), jams),
+        flares: has(Module::Flares),
+        cargo: has(Module::Cargo),
+        repairs: has(Module::Crane),
+        ..NO_FIT
+    }
+}
+
 const RADAR: f32 = 2500.0;
 const SHIP_RADAR: f32 = 1800.0;
 const AIR_RADAR: f32 = 1000.0;
@@ -752,7 +806,7 @@ mod presets {
 
 /// One combination of chassis and equipment: its place in the catalog.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
-pub struct UnitKind(u8);
+pub struct UnitKind(u16);
 
 pub struct UnitDef {
     pub name: &'static str,
@@ -814,7 +868,7 @@ static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
                     .flatten();
                 grid.push(fit.map(|fit| {
                     units.push(UnitDef::new(category, *chassis, fit));
-                    UnitKind(u8::try_from(units.len() - 1).expect("too many kinds of units"))
+                    UnitKind(units.len() as u16 - 1)
                 }));
             }
         }
@@ -822,7 +876,20 @@ static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
     Catalog { units, cells }
 });
 
+/// What players have put together comes after the units of the catalog. Entries are only ever added, so whoever
+/// has a kind can look it up at any time without waiting for others.
+static OWN: [OnceLock<(Design, UnitDef)>; 1024] = [const { OnceLock::new() }; 1024];
+
 impl UnitDef {
+    /// What a design is like. It says what it is called itself.
+    pub fn of(design: &Design, name: &'static str) -> Self {
+        let category = designs::category(design.chassis);
+        Self {
+            name,
+            ..Self::new(category, design.chassis, fit_of(design))
+        }
+    }
+
     fn new(category: Category, chassis: Chassis, fit: Fit) -> Self {
         let body = chassis.def();
         let class = body.class.def();
@@ -836,6 +903,7 @@ impl UnitDef {
             (fit.jams > 0.0, 6.0),
             (fit.flares, 2.0),
             (fit.cargo, 2.0),
+            (fit.repairs && body.class != Class::Human, 8.0),
         ];
         let mass = weapons().map(|w| w.mass).sum::<f32>()
             + extra.iter().filter(|e| e.0).map(|e| e.1).sum::<f32>();
@@ -970,7 +1038,37 @@ impl UnitKind {
     pub const TANK: UnitKind = UnitKind(56);
 
     pub fn def(self) -> &'static UnitDef {
-        &CATALOG.units[self.0 as usize]
+        let i = self.0 as usize;
+        match CATALOG.units.get(i) {
+            Some(def) => def,
+            None => &OWN[i - CATALOG.units.len()].get().expect("a design").1,
+        }
+    }
+
+    /// The kind that a design makes, if it can be built.
+    pub fn own(design: &Design) -> Option<UnitKind> {
+        if design.fault().is_some() {
+            return None;
+        }
+        let known = |entry: &OnceLock<(Design, UnitDef)>| {
+            let new = || (*design, UnitDef::of(design, design.name().leak()));
+            entry.get_or_init(new).0 == *design
+        };
+        let i = OWN.iter().position(known)?;
+        Some(UnitKind((CATALOG.units.len() + i) as u16))
+    }
+
+    /// The design of a kind that a player has put together.
+    pub fn design(self) -> Option<&'static Design> {
+        let i = (self.0 as usize).checked_sub(CATALOG.units.len())?;
+        OWN[i].get().map(|own| &own.0)
+    }
+
+    /// The kind with this number, whether of the catalog or a player's own.
+    pub fn at(index: usize) -> Option<UnitKind> {
+        let own = index.checked_sub(CATALOG.units.len());
+        let known = own.is_none_or(|i| OWN.get(i).is_some_and(|e| e.get().is_some()));
+        known.then_some(UnitKind(index as u16))
     }
 
     pub fn count() -> usize {
@@ -993,7 +1091,7 @@ impl UnitKind {
     }
 
     pub fn all() -> impl Iterator<Item = UnitKind> {
-        (0..CATALOG.units.len() as u8).map(UnitKind)
+        (0..CATALOG.units.len() as u16).map(UnitKind)
     }
 
     pub fn index(self) -> usize {

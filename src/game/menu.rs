@@ -445,6 +445,7 @@ pub fn open(
     help: Query<(), With<Help>>,
     market: Res<super::works::Open>,
     nation: Res<super::nation::Open>,
+    space: Res<super::orbital::Space>,
     mut over: ResMut<Over>,
     mut told: Local<u32>,
 ) {
@@ -461,7 +462,7 @@ pub fn open(
     }
     let button = taps.has(Press::Menu(Choice::Escape));
     if keys.just_pressed(KeyCode::Escape) || button {
-        let sheet = market.0 || nation.0 != super::nation::Page::None;
+        let sheet = market.0 || nation.0 != super::nation::Page::None || space.open;
         let busy = pointer.is_busy() || !help.is_empty() || sheet;
         *over = match *over {
             Over::Nothing if busy && !button => return,

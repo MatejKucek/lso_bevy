@@ -692,7 +692,8 @@ fn concrete_is_built_by_few_workers_on_one_way() {
             HOME + vec2(60.0, 60.0),
         ),
     );
-    run(&mut sim, 90.0);
+    // One of them may have taken a piece too many and has to bring it back.
+    run(&mut sim, 110.0);
     let mut all = sim.world.query::<&Building>();
     let open = all.iter(&sim.world).filter(|b| !b.done).count();
     assert_eq!(open, 0);
