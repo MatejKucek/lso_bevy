@@ -44,23 +44,8 @@ fn paint([r, g, b]: [f32; 3]) -> Paint {
     }
 }
 
-/// The jets named `Air_...` come from a pack of models that is not part of this repository. Whoever does not have it
-/// sees our own planes instead.
-fn path(name: &str) -> String {
-    let path = |name: &str| format!("{FOLDER}/models/{name}.glb");
-    let own = path(name);
-    if !name.starts_with("Air_") || std::path::Path::new(&own).exists() {
-        return own;
-    }
-    path(match name {
-        "Air_b52h" => "HeavyPlane",
-        "Air_sr71" => "StealthBomber",
-        _ => "Jet",
-    })
-}
-
 fn open(name: &str) -> (gltf::Document, Vec<u8>) {
-    let path = path(name);
+    let path = format!("{FOLDER}/models/{name}.glb");
     let bytes = std::fs::read(&path)
         .unwrap_or_else(|e| panic!("{path}: {e}; tools/import_assets.sh copies the models"));
     let file = gltf::Gltf::from_slice(&bytes).expect("a valid GLB");

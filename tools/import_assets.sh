@@ -12,7 +12,7 @@ for name in Hammer Truck Apc Tank Pickup Tel \
     NavalTurretAaMissile NavalTurretAntiShipMissile NavalTurretCannon NavalTurretCruiseMissile \
     NavalTurretDepthCharge NavalTurretDroneStrike NavalTurretGatling NavalTurretIcbm NavalTurretLightGun \
     NavalTurretTorpedo \
-    QuadDrone TransportHelicopter AttackHelicopter LoiterDrone AttackDrone HeavyPlane AWACS StealthBomber Jet \
+    QuadDrone TransportHelicopter AttackHelicopter LoiterDrone AttackDrone HeavyPlane AWACS StealthBomber \
     Air_f5a Air_f16a Air_f15c Air_su47 Air_a7 Air_a10 Air_f111f Air_b52h Air_sr71 \
     Satellite SpaceRocket Icarus OrbitalMissilePlatform; do
     cp "$units/$name.glb" "$to/models/"

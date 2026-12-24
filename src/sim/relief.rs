@@ -578,7 +578,7 @@ fn rain(land: &mut Grid, rounds: u32, strength: f32) -> Vec<(u32, f32)> {
             } else {
                 1.0
             };
-            on.then_some((ny as usize * side + nx as usize, far))
+            on.then(|| (ny as usize * side + nx as usize, far))
         })
     };
     let cell = land.cell;
