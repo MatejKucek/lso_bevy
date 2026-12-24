@@ -49,6 +49,7 @@ are from Poly Haven (CC0).
 | Roads, walls, gates, trenches, bunkers, territory, market, repair, demolition, level ground | `src/sim/works` | [works](docs/parts/works.md) |
 | Ships, submarines, oil rigs, transports | `src/sim/ships.rs`, `transport.rs` | [naval](docs/parts/naval.md) |
 | Planes, helicopters, airfields, carriers, paratroopers | `src/sim/air.rs`, `airfield.rs`, `para.rs` | [air](docs/parts/air.md) |
+| Sky, weather, water, wakes, wrecks, ranges and danger over the picture, statistics | `src/render/weather.rs`, `water.rs`, `overlays.rs`, `src/game/score.rs` | [look](docs/parts/look.md) |
 | Menu, order buttons, groups, news, speed, end of a match | `src/game` | [interface](docs/parts/interface.md) |
 | Simulation on its own thread; instanced units with baked animation, four levels of detail | `src/sim/runner.rs`, `src/render` | |
 
@@ -79,7 +80,7 @@ A run with `repeatable` gives the same battle bit for bit, whatever the number o
 ## Numbers
 
 23 December 2026, i7-13700, RTX 3060, 1920 × 1080, 4× MSAA, one run each with above-normal priority while other
-programs were using most of the processor. Milliseconds. They are from the version before ships, aircraft, base works, special weapons, research, maps, battle groups and satellites; measured
+programs were using most of the processor. Milliseconds. They are from the version before ships, aircraft, base works, special weapons, research, maps, battle groups, satellites and weather; measured
 in turns with and without each part, ships add 0.5 ms and base works 1 ms to the tick of the battle below. The tables
 will be measured again when all parts are in.
 
@@ -110,11 +111,8 @@ an earlier run of `front`, with other programs busy, had a p99 of 20.1.
 
 ## What is missing
 
-Next, each step playable:
-
-1. **Picture**: sky, weather, waves, overlays, statistics.
-2. **Opponent**: `Sim/Ai`. The one here builds from a fixed list, attacks in waves, does some research and answers offers;
-   it uses none of the other newer parts.
+**Opponent**: `Sim/Ai`. The one here builds from a fixed list, attacks in waves, does some research and answers offers;
+it uses none of the other newer parts. A better one is being written.
 
 What each part leaves out compared with C# is written in `docs/parts`. The C# version has neither sound nor saved games, so
 they are not here either.

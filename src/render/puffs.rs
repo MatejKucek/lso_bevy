@@ -1,6 +1,7 @@
 //! Draws fire, smoke and dust as soft pictures that face the camera, all of them with one draw call.
 
 use super::upload::Uploads;
+use super::veil::Veil;
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
@@ -15,6 +16,8 @@ use bytemuck::{Pod, Zeroable};
 pub struct PuffMaterial {
     #[storage(0, read_only)]
     puffs: Handle<ShaderBuffer>,
+    #[storage(120, read_only)]
+    air: Handle<ShaderBuffer>,
 }
 
 const SHADER: &str = "shaders/puff.wesl";
@@ -126,6 +129,7 @@ fn quads(count: usize) -> Mesh {
 
 pub fn setup(
     mut commands: Commands,
+    veil: Res<Veil>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     mut materials: ResMut<Assets<PuffMaterial>>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -137,6 +141,7 @@ pub fn setup(
     ));
     let material = materials.add(PuffMaterial {
         puffs: buffer.clone(),
+        air: veil.buffer.clone(),
     });
     let meshes = SIZES.map(|count| {
         let parts = (

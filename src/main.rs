@@ -12,12 +12,13 @@ use bevy::render::view::window::screenshot::{Screenshot, ScreenshotCaptured, sav
 use bevy::window::{ExitCondition, PresentMode, WindowResolution};
 use bevy::winit::WinitPlugin;
 use lso_bevy::game::camera::{Above, Rig, Start};
-use lso_bevy::game::menu::Over;
+use lso_bevy::game::menu::{Options, Over};
 use lso_bevy::game::nation;
+use lso_bevy::game::overlays::{Layer, Layers};
 use lso_bevy::game::panel::Grid;
 use lso_bevy::game::select::{Pointer, Selection};
 use lso_bevy::game::{Battle, GamePlugin, PLAYER, Stage};
-use lso_bevy::render::{PicturePlugin, mass::Mass, models::FOLDER, plugin};
+use lso_bevy::render::{PicturePlugin, mass::Mass, models::FOLDER, plugin, weather::Weather};
 use lso_bevy::sim::base::Rules;
 use lso_bevy::sim::buildings::BuildingKind;
 use lso_bevy::sim::designs::{self, Design, Module};
@@ -32,6 +33,7 @@ use lso_bevy::sim::{Command, Scenario, Settings, Sim, groups, operations, range}
 use std::time::Duration;
 
 mod controls;
+mod exhibit;
 mod space;
 
 const USAGE: &str = "lso_bevy                                        play a match
@@ -47,8 +49,10 @@ lso_bevy bench map <name> [km] [units]          armies that cross a map, and how
 lso_bevy controls [sea]                         tries keys and mouse, without a window
 lso_bevy shot <view> <file.png> [seconds] [units] [minutes before]
     views: base, pit, build, units, army, front, clash, map, works, gate, bridge, borders, sheets,
-    strait, harbour, sea, air, raid, drop, arms, research, players, menu, escape, settings, end,
-    command, designs, pad, laser, space
+    strait, harbour, sea, air, raid, drop, arms, sky, ranges, supply, danger, signs, ruins, hangar,
+    research, players, menu, escape, settings, stats, end, command, designs,
+    pad, laser, space
+    with +overcast, +rain, +snow or +fog behind it for other weather
 lso_bevy shot <far|near|low>:<name>[:km[:number]] <file.png> [seconds] [units]   a map from above";
 
 fn main() {
@@ -175,6 +179,8 @@ struct Shot {
     target: Handle<Image>,
     seconds: f32,
     since: f32,
+    /// Frames so far.
+    passed: u32,
     frames: Vec<f32>,
     ticks: Vec<f32>,
     lists: Vec<f32>,
@@ -184,12 +190,14 @@ struct Shot {
 
 fn shot(view: &str, file: &str, rest: &[&str]) {
     let number = |i: usize, or: f32| rest.get(i).and_then(|n| n.parse().ok()).unwrap_or(or);
-    let some = if matches!(view, "air" | "raid" | "drop") {
+    let some = if matches!(view, "air" | "raid" | "drop" | "hangar") {
         80.0
     } else {
         20_000.0
     };
     let units = number(1, some) as usize;
+    let (view, sky) = view.split_once('+').unwrap_or((view, "clear"));
+    let weather = Weather::ALL.into_iter().find(|w| w.name() == sky);
     let middle = (BASES[0] + BASES[1]) * 0.5;
     let front = (BASES[1] - BASES[0]).normalize();
     let land = view.split_once(':').and_then(|(from, land)| {
@@ -210,7 +218,7 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
     let (scenario, start) = match view {
         _ if land.is_some() => land.expect("a map"),
         _ if space::view(view).is_some() => space::view(view).expect("a view"),
-        "base" | "menu" | "escape" | "settings" | "end" => (
+        "base" | "menu" | "escape" | "settings" | "stats" | "end" => (
             Scenario::Skirmish,
             Rig::new(BASES[0] + Vec2::new(20.0, -30.0), 330.0, -25.0, 42.0),
         ),
@@ -238,13 +246,41 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
             Scenario::Skirmish,
             Rig::new(BASES[0] + Vec2::new(-10.0, 20.0), 230.0, 10.0, 48.0),
         ),
+        "sky" => (
+            Scenario::Skirmish,
+            Rig::new(BASES[0] + front * 150.0, 420.0, -45.0, 20.0),
+        ),
         "pit" => (
             Scenario::Skirmish,
             Rig::new(BASES[0] + Vec2::new(-150.0, 15.0), 190.0, -35.0, 38.0),
         ),
+        "ranges" => (
+            Scenario::Skirmish,
+            Rig::new(BASES[0] + front * 150.0, 2300.0, -45.0, 55.0),
+        ),
+        "supply" => (
+            Scenario::Skirmish,
+            Rig::new(BASES[0] + Vec2::new(-20.0, 0.0), 480.0, -25.0, 50.0),
+        ),
+        "danger" => (
+            Scenario::Clash(units / 2),
+            Rig::new(middle, 1900.0, 45.0, 52.0),
+        ),
         "army" => (
             Scenario::Skirmish,
             Rig::new(BASES[0] + front * 235.0, 75.0, -70.0, 30.0),
+        ),
+        "hangar" => (
+            Scenario::Air(units),
+            Rig::new(BASES[0] + Vec2::new(-62.0, 370.0), 110.0, 25.0, 22.0),
+        ),
+        "signs" => (
+            Scenario::Skirmish,
+            Rig::new(BASES[0] + front * 330.0, 62.0, -45.0, 32.0),
+        ),
+        "ruins" => (
+            Scenario::Skirmish,
+            Rig::new(BASES[0] + Vec2::new(-20.0, 0.0), 250.0, -25.0, 32.0),
         ),
         "front" => (
             Scenario::Clash(units / 2),
@@ -347,6 +383,7 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
         target,
         seconds: number(0, 6.0),
         since: 0.0,
+        passed: 0,
         frames: Vec::new(),
         ticks: Vec::new(),
         lists: Vec::new(),
@@ -355,6 +392,7 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
     });
     app.add_plugins((GamePlugin, PicturePlugin))
         .add_systems(Last, quit);
+    app.world_mut().resource_mut::<Options>().weather = weather.unwrap_or_default();
     if view != "menu" {
         let known: &[Perk] = match view {
             "research" => &[
@@ -371,6 +409,12 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
             space::prepare(sim, view);
             if view == "controls" {
                 controls::prepare(sim);
+            }
+            if view == "signs" {
+                exhibit::signs(sim);
+            }
+            if view == "hangar" {
+                exhibit::hangar(sim);
             }
         });
     }
@@ -394,8 +438,20 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
     }
     app.insert_resource(View(view.into()))
         .add_systems(Update, open_screen);
-    if matches!(view, "army" | "air" | "arms") {
+    let mut layers = Layers::default();
+    let on: &[Layer] = match view {
+        "ranges" => &[Layer::Sensors],
+        "supply" => &[Layer::Supply],
+        "danger" => &[Layer::Danger, Layer::Front],
+        _ => &[],
+    };
+    on.iter().for_each(|layer| layers.flip(*layer));
+    app.insert_resource(layers);
+    if matches!(view, "army" | "air" | "ranges" | "arms") {
         app.add_systems(Update, select_some);
+    }
+    if view == "ruins" {
+        app.add_systems(Update, exhibit::ruins);
     }
     if matches!(view, "command" | "designs") {
         app.add_systems(Update, give_orders);
@@ -440,6 +496,7 @@ fn open_screen(view: Res<View>, time: Res<Time<Real>>, mut over: ResMut<Over>) {
         "escape" => Over::Menu,
         "settings" => Over::Settings,
         "end" => Over::End,
+        "stats" => Over::Stats,
         _ => return,
     };
     if time.elapsed_secs() > 2.0 {
@@ -588,9 +645,10 @@ fn take(
     mut shot: ResMut<Shot>,
 ) {
     shot.since += time.delta_secs();
-    // The first seconds go to compiling shaders.
+    shot.passed += 1;
+    // The first seconds go to compiling shaders, on a busy computer one frame of two seconds after the other.
     let warm = (shot.seconds * 0.5).min(4.0);
-    if shot.since > warm && !shot.done {
+    if shot.since > warm && shot.passed > 30 && !shot.done {
         shot.frames.push(time.delta_secs() * 1000.0);
         shot.lists.push(mass.took);
         if let Some(battle) = &battle
@@ -639,6 +697,11 @@ fn take(
     );
     let mut passes: Vec<(f64, &str)> = passes
         .iter()
+        // Not those that have stopped, like the light of the sky.
+        .filter(|d| {
+            d.measurement()
+                .is_some_and(|m| m.time.elapsed().as_secs_f32() < 0.5)
+        })
         .filter_map(|d| {
             Some((
                 d.average()?,

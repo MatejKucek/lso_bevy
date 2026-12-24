@@ -57,6 +57,50 @@ pub struct Work {
     left: u16,
 }
 
+/// Goods on their way between two places, and how many carry them.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Trip {
+    pub owner: u8,
+    /// Number of the good, or 3 for ore.
+    pub good: u8,
+    pub count: u16,
+    pub from: Vec2,
+    pub to: Vec2,
+}
+
+/// What all carriers are doing, one entry for each way and good.
+pub fn trips(world: &mut World, list: &mut Vec<Trip>) {
+    let pits = world.resource::<Pits>().0.clone();
+    let mut units = world.query::<(&Unit, &Work)>();
+    let mut all: Vec<(u8, u8, Entity, Entity, u16)> = Vec::new();
+    for (unit, work) in units.iter(world) {
+        let good = work.good as u8;
+        match work.task {
+            Task::Fetch | Task::Bring => all.push((unit.owner, good, work.from, work.to, 0)),
+            Task::Smelt => all.push((unit.owner, 3, work.to, work.to, work.pit)),
+            _ => {}
+        }
+    }
+    all.sort_unstable();
+    for same in all.chunk_by(|a, b| a == b) {
+        let (owner, good, from, to, pit) = same[0];
+        let place = |id: Entity| world.get::<Building>(id).map(|b| b.at);
+        let from = match good {
+            3 => pits.get(usize::from(pit)).map(|p| p.at),
+            _ => place(from),
+        };
+        if let (Some(from), Some(to)) = (from, place(to)) {
+            list.push(Trip {
+                owner,
+                good,
+                count: same.len() as u16,
+                from,
+                to,
+            });
+        }
+    }
+}
+
 impl Default for Work {
     fn default() -> Self {
         Self {

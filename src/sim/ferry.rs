@@ -263,6 +263,13 @@ pub fn run(
                 }
                 let late = tick >= trip.until;
                 if loaded == 0 && (waits == 0 || late) {
+                    // Whoever is still on foot waits for another trip, and does not get into a carrier that has none.
+                    for i in own {
+                        let ride = &mut rides[*i];
+                        if ride.carrier.take().is_some() {
+                            lift.forget(&[ride.guest]);
+                        }
+                    }
                     trip.leg = Leg::Back;
                 } else if late || (waits == 0 && (trip.factory.is_none() || loaded >= full(kind))) {
                     for i in own {

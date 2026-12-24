@@ -67,6 +67,20 @@ fn open(name: &str) -> (gltf::Document, Vec<u8>) {
     (file.document, file.blob.expect("a GLB with embedded data"))
 }
 
+/// The fourth part of the colour of each vertex, in the order of `Model::load`.
+pub fn alphas(name: &str) -> Vec<f32> {
+    let (document, blob) = open(name);
+    let mut all = Vec::new();
+    for mesh in document.nodes().filter_map(|n| n.mesh()) {
+        for primitive in mesh.primitives() {
+            let reader = primitive.reader(|_| Some(&blob));
+            let colors = reader.read_colors(0).expect("colours").into_rgba_f32();
+            all.extend(colors.map(|c| c[3]));
+        }
+    }
+    all
+}
+
 impl Model {
     /// A model that does not move.
     pub fn load(name: &str) -> Self {

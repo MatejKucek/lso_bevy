@@ -18,8 +18,6 @@ const NEAREST: f32 = 14.0;
 const FARTHEST: f32 = 5200.0;
 /// The same on large maps, in lengths of a side: all of the map is in the picture.
 const WHOLE: f32 = 1.27;
-/// How fast haze swallows what is far away, on a map of 4 km. Larger ones are looked at from farther away.
-const HAZE: f32 = 0.00006;
 /// What only the camera of the land draws: lines on the ground. The other one would take their metres for pixels.
 pub const ON_LAND: RenderLayers = RenderLayers::layer(1);
 
@@ -72,13 +70,10 @@ pub struct Start(pub Rig);
 pub fn place(
     start: Res<Start>,
     battle: Res<Battle>,
-    rig: Single<(&mut Rig, &mut Transform, &mut DistanceFog)>,
+    rig: Single<(&mut Rig, &mut Transform)>,
     mut views: ResMut<Views>,
 ) {
-    let (mut rig, mut place, mut fog) = rig.into_inner();
-    fog.falloff = FogFalloff::Exponential {
-        density: HAZE / battle.terrain.scale(),
-    };
+    let (mut rig, mut place) = rig.into_inner();
     *rig = start.0;
     *place = rig.place(|p| battle.terrain.top(p));
     *views = Views::default();
@@ -109,11 +104,6 @@ pub fn setup(mut commands: Commands, mut lines: ResMut<GizmoConfigStore>) {
         Tonemapping::AcesFitted,
         Bloom::NATURAL,
         Msaa::Sample4,
-        DistanceFog {
-            color: Color::linear_rgb(0.30, 0.40, 0.50),
-            falloff: FogFalloff::Exponential { density: HAZE },
-            ..default()
-        },
         RenderLayers::layer(0).union(&ON_LAND),
     ));
     // Signs and panels are drawn over the finished picture.

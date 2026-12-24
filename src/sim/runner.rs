@@ -20,11 +20,12 @@ use super::outcome::Outcome;
 use super::pit::{Pit, Pits};
 use super::plans::Plans;
 use super::rounds::{RoundView, Rounds};
+use super::score::Score;
 use super::terrain::Terrain;
 use super::transport::Lift;
 use super::units::DT;
 use super::vision::{self, Vision};
-use super::work::{Task, Work};
+use super::work::{Task, Trip, Work, trips};
 use super::works;
 use super::{
     Building, Burst, Command, Death, Events, Facing, Health, Height, Land, Pos, Prev, Relations,
@@ -134,6 +135,9 @@ pub struct Snapshot {
     pub fallen: u32,
     /// Taxiways.
     pub ways: Arc<Vec<Frame>>,
+    pub score: Score,
+    /// Who carries what where; only while somebody wants to see it.
+    pub trips: Vec<Trip>,
 }
 
 impl Snapshot {
@@ -145,6 +149,14 @@ impl Snapshot {
     pub fn paved(&self) -> impl Iterator<Item = Frame> {
         let flat = self.buildings.iter().filter(|b| b.1.kind.is_flat());
         flat.map(|b| b.1.frame()).chain(self.ways.iter().copied())
+    }
+
+    /// Any of these owners has ever seen this place.
+    pub fn known_to(&self, owners: u8, p: Vec2) -> bool {
+        let c = (p / vision::CELL).floor().as_ivec2();
+        let c = c.clamp(IVec2::ZERO, self.cells - 1);
+        let i = (c.y * self.cells.x + c.x) as usize;
+        self.known.get(i).is_none_or(|k| k & owners != 0)
     }
 
     /// Any of these owners sees this place.
@@ -187,6 +199,8 @@ struct Pace {
     paused: AtomicBool,
     /// Place on the ladder of speeds.
     speed: AtomicUsize,
+    /// Somebody looks at who carries what where.
+    supply: AtomicBool,
 }
 
 /// Speeds of a match (`GameSpeed.cs`).
@@ -202,9 +216,10 @@ impl Runner {
         let pace = Arc::new(Pace {
             paused: AtomicBool::new(false),
             speed: AtomicUsize::new(USUAL),
+            supply: AtomicBool::new(false),
         });
         let (commands, inbox) = channel();
-        publish(&mut sim, &shared);
+        publish(&mut sim, &shared, false);
         let (theirs, stop) = (shared.clone(), pace.clone());
         std::thread::Builder::new()
             .name("simulation".into())
@@ -227,6 +242,10 @@ impl Runner {
 
     pub fn is_paused(&self) -> bool {
         self.pace.paused.load(Relaxed)
+    }
+
+    pub fn show_supply(&self, on: bool) {
+        self.pace.supply.store(on, Relaxed);
     }
 
     /// How many times faster than the clock time goes.
@@ -275,15 +294,19 @@ fn run(mut sim: Sim, shared: &Mutex<Shared>, inbox: &Receiver<Command>, pace: &P
         }
         if !pace.paused.load(Relaxed) {
             sim.step();
-            publish(&mut sim, shared);
+            publish(&mut sim, shared, pace.supply.load(Relaxed));
         }
     }
 }
 
-fn publish(sim: &mut Sim, shared: &Mutex<Shared>) {
+fn publish(sim: &mut Sim, shared: &Mutex<Shared>, supply: bool) {
     let mut next = shared.lock().unwrap().spare.pop().unwrap_or_default();
     next.tick = sim.tick;
     sim.install(|world| fill(&mut next, world));
+    next.trips.clear();
+    if supply {
+        trips(&mut sim.world, &mut next.trips);
+    }
     let mut shared = shared.lock().unwrap();
     let mut events = sim.world.resource_mut::<Events>();
     if shared.happened.shots.len() < MOST_SHOTS {
@@ -408,6 +431,7 @@ fn fill(next: &mut Snapshot, world: &mut World) {
         next.fallen = city.fallen;
     }
     next.ways = world.resource::<Airfields>().ways.clone();
+    next.score.clone_from(world.resource::<Score>());
 }
 
 /// The land, for whoever draws it.

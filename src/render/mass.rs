@@ -27,6 +27,8 @@ pub struct MassExtension {
     copies: Handle<ShaderBuffer>,
     #[storage(103, read_only)]
     batches: Handle<ShaderBuffer>,
+    #[storage(120, read_only)]
+    air: Handle<ShaderBuffer>,
 }
 
 const SHADER: &str = "shaders/mass.wesl";
@@ -196,6 +198,7 @@ impl Builder {
         self,
         buffers: &mut Assets<ShaderBuffer>,
         materials: &mut Assets<MassMaterial>,
+        air: Handle<ShaderBuffer>,
     ) -> Mass {
         let room =
             |bytes: usize| ShaderBuffer::with_size(bytes as u64, RenderAssetUsages::RENDER_WORLD);
@@ -214,6 +217,7 @@ impl Builder {
                 paint: buffers.add(ShaderBuffer::from(self.paint)),
                 copies: copies.clone(),
                 batches: batches.clone(),
+                air,
             },
         });
         Mass {

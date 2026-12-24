@@ -37,6 +37,7 @@ pub mod relief;
 pub mod rounds;
 pub mod runner;
 pub mod scenario;
+pub mod score;
 pub mod ships;
 pub mod sight;
 pub mod smoke;
@@ -534,6 +535,7 @@ impl Sim {
         world.init_resource::<Solver>();
         world.init_resource::<Events>();
         world.init_resource::<Stats>();
+        world.init_resource::<score::Score>();
         world.init_resource::<Present>();
         world.init_resource::<Timing>();
         world.init_resource::<orders::Inbox>();
@@ -626,6 +628,7 @@ impl Sim {
                 )
                     .chain(),
                 (works::systems(), timed("trade")).chain(),
+                (score::keep, timed("score")).chain(),
                 (nation::systems(), timed("nation")).chain(),
                 (vision::look, vision::scan, timed("vision")).chain(),
                 (base::think, base::attack, timed("machine")).chain(),

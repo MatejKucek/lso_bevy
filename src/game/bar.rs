@@ -137,11 +137,20 @@ pub fn setup(mut commands: Commands) {
             add(Choice::Slower, "-", "Slower (-)");
             add(Choice::Pause, "II", "Stop and go on (P)");
             add(Choice::Faster, "+", "Faster (+)");
+            add(
+                Choice::Stats,
+                "Statistics",
+                "How the match goes for each side",
+            );
             add(Choice::Escape, "Menu", "Menu and settings (Esc)");
         });
     commands.spawn((
         Clock,
         text("", 14.0, TEXT),
+        TextShadow {
+            offset: Vec2::splat(1.0),
+            color: Color::BLACK,
+        },
         corner(Val::Auto, px(12), px(38), Val::Auto),
     ));
 }

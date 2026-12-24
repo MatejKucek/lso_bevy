@@ -5,6 +5,7 @@ use super::camera::Rig;
 use super::select::Pointer;
 use super::{Battle, PLAYER, orbital};
 use crate::render::units::COLORS;
+use crate::sim::OWNERS;
 use crate::sim::terrain::{STEP, Terrain};
 use bevy::asset::RenderAssetUsages;
 use bevy::math::{ivec2, vec2};
@@ -15,16 +16,23 @@ use bevy::window::PrimaryWindow;
 /// Pixels along the side.
 pub const SIDE: usize = 256;
 pub const MARGIN: f32 = 12.0;
-/// Seconds between two pictures, and between two of the land alone.
+/// Seconds between two pictures. In each of them some rows of the land are made anew, since somebody may have dug
+/// there; all at once would hold up the frame.
 const EVERY: f32 = 0.08;
-const LAND_EVERY: f32 = 3.0;
+const ROWS: usize = 8;
+/// A picture is drawn over so many frames, for the same reason: the land first, then some of the units in each.
+const PARTS: usize = 4;
 
 #[derive(Resource)]
 pub struct Minimap {
     picture: Handle<Image>,
     land: Vec<[u8; 4]>,
+    /// The next picture, as far as it is drawn, and the part to be drawn now.
+    paper: Vec<[u8; 4]>,
+    part: usize,
     since: f32,
-    since_land: f32,
+    /// The next row to be made anew.
+    row: usize,
     dragged: bool,
 }
 
@@ -61,8 +69,10 @@ pub fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
     commands.insert_resource(Minimap {
         picture,
         land: Vec::new(),
+        paper: vec![[0; 4]; SIDE * SIDE],
+        part: 0,
         since: EVERY,
-        since_land: LAND_EVERY,
+        row: 0,
         dragged: false,
     });
 }
@@ -108,15 +118,14 @@ pub fn point(
     }
 }
 
-/// Colours of the land seen from above.
-fn paint(terrain: &Terrain, out: &mut Vec<[u8; 4]>) {
+/// Colours of the land seen from above, from this row on.
+fn paint(terrain: &Terrain, first: usize, out: &mut [[u8; 4]]) {
     let scale = side_of(terrain) / SIDE as f32;
-    out.clear();
-    out.extend((0..SIDE * SIDE).map(|i| {
-        let p = (vec2((i % SIDE) as f32, (i / SIDE) as f32) + 0.5) * scale;
+    for (i, texel) in out.iter_mut().enumerate() {
+        let p = (vec2((i % SIDE) as f32, (first + i / SIDE) as f32) + 0.5) * scale;
         let height = terrain.height(p);
-        color(height, terrain.top(p) - height, terrain.normal(p))
-    }));
+        *texel = color(height, terrain.top(p) - height, terrain.normal(p));
+    }
 }
 
 /// The colour of land at this height, of which so much is under water.
@@ -160,75 +169,34 @@ pub fn draw(
 ) {
     let map = &mut *map;
     map.since += time.delta_secs();
-    map.since_land += time.delta_secs();
-    if map.since < EVERY {
+    if map.part == 0 && map.since < EVERY {
         return;
     }
-    map.since = 0.0;
-    if map.since_land > LAND_EVERY || map.land.is_empty() {
-        map.since_land = 0.0;
-        paint(&battle.terrain, &mut map.land);
-    }
-    let Some(mut image) = images.get_mut(&map.picture) else {
-        return;
-    };
-    let Some(data) = image.data.as_mut() else {
-        return;
-    };
-    let (texels, _) = data.as_chunks_mut::<4>();
-    let state = &battle.snapshot;
-    let friends = state.relations.friends[PLAYER as usize];
     let side = side_of(&battle.terrain);
     let scale = SIDE as f32 / side;
-
-    // The land, darker where nobody looks.
-    let cells = state.cells.as_uvec2();
-    let (wide, high) = (cells.x as usize, cells.y as usize);
-    for (y, row) in texels.chunks_exact_mut(SIDE).enumerate() {
-        let land = &map.land[y * SIDE..(y + 1) * SIDE];
-        for (x, texel) in row.iter_mut().enumerate() {
-            let cell = y * high / SIDE * wide + x * wide / SIDE;
-            let light = match (state.visible.get(cell), state.known.get(cell)) {
-                (Some(v), _) if v & friends != 0 => 256,
-                (_, Some(k)) if k & friends != 0 => 140,
-                (None, _) => 256,
-                _ => 72,
-            };
-            let c = land[x].map(|v| ((u32::from(v) * light) >> 8) as u8);
-            *texel = [c[0], c[1], c[2], 255];
-        }
+    let state = &battle.snapshot;
+    if map.part == 0 {
+        map.since = 0.0;
+        map.part = 1;
+        draw_land(&battle, map);
+        return;
     }
-    let mut block = |middle: Vec2, half: Vec2, color: [u8; 4]| {
-        let lo = ((middle - half) * scale).round().as_ivec2();
-        let hi = ((middle + half) * scale).round().as_ivec2().max(lo + 1);
-        let most = SIDE as i32;
-        for y in lo.y.max(0)..hi.y.min(most) {
-            for x in lo.x.max(0)..hi.x.min(most) {
-                texels[y as usize * SIDE + x as usize] = color;
-            }
-        }
-    };
-    let shade = |owner: u8, glow: f32| {
-        let c = COLORS[owner as usize];
-        rgb(vec3(c.x.sqrt(), c.y.sqrt(), c.z.sqrt()) * glow + (glow - 1.0) * 0.5)
-    };
-    for pit in &state.pits {
-        block(pit.at, Vec2::splat(pit.radius * 0.7), [92, 66, 44, 255]);
-    }
-    for (_, b, _) in &state.buildings {
-        if b.noticed & friends != 0 {
-            let half = b.kind.def().half.max(Vec2::splat(1.5 / scale));
-            block(b.at, half, shade(b.owner, 0.85));
-        }
-    }
-    for u in &state.units {
+    let friends = state.relations.friends[PLAYER as usize];
+    let colors: [_; OWNERS] = std::array::from_fn(|owner| shine(owner, 1.25));
+    let share = |part: usize| state.units.len() * part / (PARTS - 1);
+    for u in &state.units[share(map.part - 1)..share(map.part)] {
         if (u.seen.eyes | u.seen.found) & friends != 0 {
             let half = if u.unit.kind.is_person() { 0.5 } else { 0.8 };
-            block(u.at, Vec2::splat(half / scale), shade(u.unit.owner, 1.25));
+            let color = colors[u.unit.owner as usize];
+            block(&mut map.paper, u.at * scale, Vec2::splat(half), color);
         }
     }
+    map.part = (map.part + 1) % PARTS;
+    if map.part != 0 {
+        return;
+    }
     orbital::on_map(state, &space, scale, |p, color| {
-        block(p, Vec2::ZERO, color);
+        block(&mut map.paper, p * scale, Vec2::ZERO, color);
     });
 
     // What the camera shows.
@@ -250,7 +218,72 @@ pub fn draw(
     });
     for i in 0..4 {
         if let (Some(a), Some(b)) = (corners[i], corners[(i + 1) % 4]) {
-            line(texels, a, b);
+            line(&mut map.paper, a, b);
+        }
+    }
+    if let Some(mut image) = images.get_mut(&map.picture)
+        && let Some(data) = image.data.as_mut()
+    {
+        data.copy_from_slice(map.paper.as_flattened());
+    }
+}
+
+/// The land, darker where nobody looks, with its pits and buildings.
+fn draw_land(battle: &Battle, map: &mut Minimap) {
+    if map.land.is_empty() {
+        map.land.resize(SIDE * SIDE, [0; 4]);
+        paint(&battle.terrain, 0, &mut map.land);
+    } else {
+        let rows = map.row * SIDE..(map.row + ROWS) * SIDE;
+        paint(&battle.terrain, map.row, &mut map.land[rows]);
+        map.row = (map.row + ROWS) % SIDE;
+    }
+    let state = &battle.snapshot;
+    let friends = state.relations.friends[PLAYER as usize];
+    let cells = state.cells.as_uvec2();
+    let (wide, high) = (cells.x as usize, cells.y as usize);
+    for (y, row) in map.paper.chunks_exact_mut(SIDE).enumerate() {
+        let land = &map.land[y * SIDE..(y + 1) * SIDE];
+        for (x, texel) in row.iter_mut().enumerate() {
+            let cell = y * high / SIDE * wide + x * wide / SIDE;
+            let light = match (state.visible.get(cell), state.known.get(cell)) {
+                (Some(v), _) if v & friends != 0 => 256,
+                (_, Some(k)) if k & friends != 0 => 140,
+                (None, _) => 256,
+                _ => 72,
+            };
+            let c = land[x].map(|v| ((u32::from(v) * light) >> 8) as u8);
+            *texel = [c[0], c[1], c[2], 255];
+        }
+    }
+    let scale = SIDE as f32 / side_of(&battle.terrain);
+    for pit in &state.pits {
+        let half = Vec2::splat(pit.radius * 0.7 * scale);
+        block(&mut map.paper, pit.at * scale, half, [92, 66, 44, 255]);
+    }
+    for (_, b, _) in &state.buildings {
+        if b.noticed & friends != 0 {
+            let half = (b.kind.def().half * scale).max(Vec2::splat(1.5));
+            let color = shine(b.owner as usize, 0.85);
+            block(&mut map.paper, b.at * scale, half, color);
+        }
+    }
+}
+
+/// The colour of an owner, lighter or darker.
+fn shine(owner: usize, glow: f32) -> [u8; 4] {
+    let c = COLORS[owner];
+    rgb(vec3(c.x.sqrt(), c.y.sqrt(), c.z.sqrt()) * glow + (glow - 1.0) * 0.5)
+}
+
+/// Fills a rectangle, at least one pixel.
+fn block(texels: &mut [[u8; 4]], middle: Vec2, half: Vec2, color: [u8; 4]) {
+    let lo = (middle - half).round().as_ivec2();
+    let hi = (middle + half).round().as_ivec2().max(lo + 1);
+    let most = SIDE as i32;
+    for y in lo.y.max(0)..hi.y.min(most) {
+        for x in lo.x.max(0)..hi.x.min(most) {
+            texels[y as usize * SIDE + x as usize] = color;
         }
     }
 }

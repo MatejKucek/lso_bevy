@@ -6,6 +6,7 @@ use super::menu::Choice;
 use super::nation;
 use super::operations::Deed;
 use super::orbital;
+use super::overlays::Layer;
 use crate::sim::units::UnitKind;
 use bevy::prelude::*;
 use bevy::ui::{ComputedStackIndex, UiGlobalTransform};
@@ -30,6 +31,7 @@ pub enum Press {
     Kind(UnitKind),
     Alert(usize),
     Menu(Choice),
+    Layer(Layer),
     Design(Pick),
     Operation(usize, Deed),
     NewOperation,

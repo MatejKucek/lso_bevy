@@ -560,6 +560,24 @@ fn a_truck_takes_men_far_away_and_comes_back() {
     assert!(home < 300.0, "{home}");
 }
 
+/// They need longer to the truck than it waits for them.
+#[test]
+fn whoever_is_slow_to_get_to_the_truck_is_taken_all_the_same() {
+    let mut sim = flat();
+    squad(&mut sim, UnitKind::TRUCK, 0, 1, vec2(400.0, 100.0));
+    let men = squad(&mut sim, UnitKind::RIFLEMAN, 0, 8, vec2(100.0, 100.0));
+    let goal = vec2(500.0, 900.0);
+    sim.send(ferry(&men, goal));
+    // On foot it takes 350 s.
+    run(&mut sim, 270.0);
+    let ferries = sim.world.resource::<Ferries>();
+    assert!(ferries.rides.is_empty(), "{:?}", ferries.rides.len());
+    for id in men {
+        let there = sim.world.get::<Pos>(id).map(|p| p.0.distance(goal));
+        assert!(there.is_some_and(|far| far < 40.0), "{there:?}");
+    }
+}
+
 #[test]
 fn whoever_finds_no_carrier_walks_or_waits() {
     let mut sim = flat();

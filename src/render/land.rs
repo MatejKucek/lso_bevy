@@ -284,7 +284,8 @@ fn mesh(terrain: &Terrain, roads: &[Road], key: Key, joints: u8) -> (Mesh, Aabb)
 
 /// The sea around the land, and sheets of water over all places that are low by nature.
 pub fn water(terrain: &Terrain) -> Mesh {
-    const FAR: f32 = 30_000.0;
+    // So far that the end of the sea cannot be told from the horizon.
+    const FAR: f32 = 200_000.0;
     let size = (terrain.steps * STEP) as f32;
     let mut quads = vec![
         (vec2(-FAR, -FAR), vec2(size + FAR, 0.0)),

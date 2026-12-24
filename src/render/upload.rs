@@ -11,7 +11,8 @@ use bytemuck::NoUninit;
 /// Writes for the next picture. A buffer must be large enough for what is written to it.
 #[derive(Resource, Default)]
 pub struct Uploads {
-    list: Vec<(AssetId<ShaderBuffer>, Vec<u8>)>,
+    /// Buffer, place of the first byte in it, and the bytes.
+    list: Vec<(AssetId<ShaderBuffer>, usize, Vec<u8>)>,
     /// Memory of earlier frames, used again.
     spare: Vec<Vec<u8>>,
 }
@@ -23,12 +24,22 @@ impl Uploads {
         buffer: &Handle<ShaderBuffer>,
         parts: impl IntoIterator<Item = &'a [T]>,
     ) {
+        self.write_at(buffer, 0, parts);
+    }
+
+    /// The same from this byte on.
+    pub fn write_at<'a, T: NoUninit>(
+        &mut self,
+        buffer: &Handle<ShaderBuffer>,
+        from: usize,
+        parts: impl IntoIterator<Item = &'a [T]>,
+    ) {
         let mut bytes = self.spare.pop().unwrap_or_default();
         bytes.clear();
         for part in parts {
             bytes.extend_from_slice(bytemuck::cast_slice(part));
         }
-        self.list.push((buffer.id(), bytes));
+        self.list.push((buffer.id(), from, bytes));
     }
 }
 
@@ -56,13 +67,13 @@ fn send(
     queue: Res<RenderQueue>,
 ) {
     let uploads = &mut *uploads;
-    for (id, bytes) in std::mem::take(&mut uploads.list) {
+    for (id, from, bytes) in std::mem::take(&mut uploads.list) {
         // A buffer that is not there yet gets the next frame's data.
         if let Some(target) = buffers.get(id)
-            && bytes.len() as u64 <= target.buffer.size()
+            && (from + bytes.len()) as u64 <= target.buffer.size()
             && !bytes.is_empty()
         {
-            queue.write_buffer(&target.buffer, 0, &bytes);
+            queue.write_buffer(&target.buffer, from as u64, &bytes);
         }
         uploads.spare.push(bytes);
     }

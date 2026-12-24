@@ -7,13 +7,14 @@ use super::select::Pointer;
 use super::ui::{self, Button, FAINT, LIVELY, Press, TEXT, Taps, WARM, Wall, button, card, text};
 use super::{Battle, PLAYER, Stage};
 use crate::render::units::COLORS;
+use crate::render::weather::Weather;
 use crate::sim::maps;
 use crate::sim::orders::Command;
 use crate::sim::outcome::{Level, Seat, Setup};
 use crate::sim::relief;
 use crate::sim::runner::{self, Runner};
 use crate::sim::units::TICKS;
-use crate::sim::{OWNERS, Scenario, Settings, Sim};
+use crate::sim::{Scenario, Settings, Sim};
 use bevy::app::AppExit;
 use bevy::asset::RenderAssetUsages;
 use bevy::post_process::bloom::Bloom;
@@ -42,11 +43,13 @@ pub enum Choice {
     Surrender,
     Leave,
     Settings,
+    Stats,
     Shadows,
     Smooth,
     Glow,
     Sync,
     Scale,
+    Weather,
     Slower,
     Faster,
     Pause,
@@ -68,6 +71,7 @@ pub enum Over {
     Nothing,
     Menu,
     Settings,
+    Stats,
     /// How it ended; `true` once the player has seen it.
     End,
 }
@@ -80,6 +84,7 @@ pub struct Options {
     pub glow: bool,
     pub sync: bool,
     pub scale: f32,
+    pub weather: Weather,
 }
 
 impl Default for Options {
@@ -90,6 +95,7 @@ impl Default for Options {
             glow: true,
             sync: true,
             scale: 1.0,
+            weather: default(),
         }
     }
 }
@@ -370,39 +376,8 @@ pub fn arrive(
     stage.set(Stage::Match);
 }
 
-/// Numbers of the match every ten seconds, for the picture at its end.
-#[derive(Resource, Default)]
-pub struct Record {
-    /// What each side's units have cost.
-    army: Vec<[f32; OWNERS]>,
-    next: u32,
-    pub razed: [u32; OWNERS],
-}
-
-const EVERY: u32 = 10 * TICKS as u32;
-
-pub fn record(battle: Res<Battle>, mut record: ResMut<Record>) {
-    if !battle.is_changed() {
-        return;
-    }
-    for b in &battle.happened.collapses {
-        record.razed[b.owner as usize] += 1;
-    }
-    let state = &battle.snapshot;
-    if state.tick < record.next {
-        return;
-    }
-    record.next = state.tick + EVERY;
-    let mut army = [0.0; OWNERS];
-    for u in state.units.iter().filter(|u| u.unit.kind.fights()) {
-        army[u.unit.owner as usize] += u.unit.kind.def().cost.money as f32;
-    }
-    record.army.push(army);
-}
-
 /// Everything about a match begins anew.
 pub fn enter(mut commands: Commands) {
-    commands.insert_resource(Record::default());
     commands.insert_resource(Over::Nothing);
     commands.insert_resource(super::select::Selection::default());
     commands.insert_resource(Pointer::default());
@@ -479,13 +454,16 @@ pub fn show(
     battle: Res<Battle>,
     over: Res<Over>,
     options: Res<Options>,
-    record: Res<Record>,
     mut images: ResMut<Assets<Image>>,
     old: Query<Entity, With<Screen>>,
+    mut noted: Local<usize>,
 ) {
-    if !over.is_changed() && !options.is_changed() {
+    let notes = battle.snapshot.score.notes.len();
+    let newer = matches!(*over, Over::Stats | Over::End) && notes != *noted;
+    if !over.is_changed() && !options.is_changed() && !newer {
         return;
     }
+    *noted = notes;
     old.iter().for_each(|e| commands.entity(e).despawn());
     let words = |on: bool| if on { "on" } else { "off" };
     match *over {
@@ -495,6 +473,7 @@ pub fn show(
                 all.spawn(ui::sheet()).with_children(|list| {
                     choice(list, Choice::Resume, "Go on", true);
                     choice(list, Choice::Settings, "Settings", false);
+                    choice(list, Choice::Stats, "Statistics", false);
                     choice(list, Choice::Again, "Start again", false);
                     choice(list, Choice::Surrender, "Give up", false);
                     choice(list, Choice::Leave, "To the first screen", false);
@@ -515,7 +494,17 @@ pub fn show(
                     line(Choice::Sync, "Wait for the screen (V-sync)", o.sync);
                     let size = format!("Size of texts and buttons: {:.0} %", o.scale * 100.0);
                     choice(list, Choice::Scale, size, false);
+                    let sky = format!("Weather: {}", o.weather.name());
+                    choice(list, Choice::Weather, sky, false);
                     choice(list, Choice::Escape, "Back", true);
+                });
+            });
+        }
+        Over::Stats => {
+            commands.spawn(whole(0.6)).with_children(|all| {
+                super::score::sheet(all, &battle.snapshot, &mut images);
+                all.spawn(Node::default()).with_children(|line| {
+                    choice(line, Choice::Resume, "Go on", true);
                 });
             });
         }
@@ -523,7 +512,6 @@ pub fn show(
             let state = &battle.snapshot;
             let friends = state.relations.friends[PLAYER as usize];
             let won = state.outcome.winners & friends != 0;
-            let picture = images.add(plot(&record.army));
             commands.spawn(whole(0.7)).with_children(|all| {
                 let (title, color) = if won {
                     ("Victory", LIVELY)
@@ -538,58 +526,7 @@ pub fn show(
                     seconds % 60.0
                 );
                 all.spawn(text(length, 16.0, FAINT));
-                all.spawn(ui::sheet()).with_children(|sheet| {
-                    let row = |sheet: &mut ChildSpawnerCommands, cells: &[String], color: Color| {
-                        sheet.spawn(Node::default()).with_children(|line| {
-                            for cell in cells {
-                                line.spawn(card(120.0, 24.0))
-                                    .with_child(text(cell, 15.0, color));
-                            }
-                        });
-                    };
-                    let heads = [
-                        "",
-                        "units",
-                        "lost",
-                        "buildings lost",
-                        "steel",
-                        "oil",
-                        "chips",
-                    ];
-                    row(sheet, &heads.map(String::from), FAINT);
-                    for o in (0..OWNERS).filter(|o| state.outcome.played >> o & 1 != 0) {
-                        let made = state.economy.side[o].made;
-                        let cells = [
-                            if o == PLAYER as usize {
-                                "you".into()
-                            } else {
-                                format!("no. {}", o + 1)
-                            },
-                            state.stats.units[o].to_string(),
-                            state.stats.lost[o].to_string(),
-                            record.razed[o].to_string(),
-                            made[0].to_string(),
-                            made[1].to_string(),
-                            made[2].to_string(),
-                        ];
-                        row(
-                            sheet,
-                            &cells,
-                            Color::linear_rgb(COLORS[o].x, COLORS[o].y, COLORS[o].z)
-                                .mix(&Color::WHITE, 0.35),
-                        );
-                    }
-                    sheet.spawn(text("Worth of each army over time", 14.0, FAINT));
-                    sheet.spawn((
-                        ImageNode::new(picture),
-                        Node {
-                            width: px(PLOT.0 as f32),
-                            height: px(PLOT.1 as f32),
-                            margin: UiRect::all(px(6)),
-                            ..default()
-                        },
-                    ));
-                });
+                super::score::sheet(all, state, &mut images);
                 all.spawn(Node::default()).with_children(|line| {
                     choice(line, Choice::Again, "Again", true);
                     choice(line, Choice::Resume, "Keep watching", false);
@@ -598,50 +535,6 @@ pub fn show(
             });
         }
     }
-}
-
-const PLOT: (u32, u32) = (860, 200);
-
-/// A line for each side.
-fn plot(samples: &[[f32; OWNERS]]) -> Image {
-    let (wide, high) = (PLOT.0 as i32, PLOT.1 as i32);
-    let mut texels = vec![[14u8, 18, 22, 255]; (wide * high) as usize];
-    let most = samples.iter().flatten().copied().fold(1.0, f32::max);
-    let last = samples.len().max(2) - 1;
-    for owner in (0..OWNERS).rev() {
-        if samples.iter().all(|s| s[owner] == 0.0) {
-            continue;
-        }
-        let color = Color::linear_rgb(COLORS[owner].x, COLORS[owner].y, COLORS[owner].z);
-        let color = color.to_srgba().to_u8_array();
-        let at = |x: i32| {
-            let place = x as f32 / (wide - 1) as f32 * last as f32;
-            let i = (place as usize).min(samples.len() - 1);
-            let j = (i + 1).min(samples.len() - 1);
-            let value = samples[i][owner].lerp(samples[j][owner], place.fract());
-            ((1.0 - value / most * 0.94) * (high - 3) as f32) as i32 + 1
-        };
-        let mut before = at(0);
-        for x in 0..wide {
-            let now = at(x);
-            for y in before.min(now) - 1..=before.max(now) + 1 {
-                texels[(y.clamp(0, high - 1) * wide + x) as usize] = color;
-            }
-            before = now;
-        }
-    }
-    let size = Extent3d {
-        width: PLOT.0,
-        height: PLOT.1,
-        depth_or_array_layers: 1,
-    };
-    Image::new(
-        size,
-        TextureDimension::D2,
-        texels.as_flattened().to_vec(),
-        TextureFormat::Rgba8UnormSrgb,
-        RenderAssetUsages::RENDER_WORLD,
-    )
 }
 
 /// Carries out what is pressed in a match: menus, speed and settings.
@@ -684,6 +577,12 @@ pub fn act(
             Choice::Faster => runner.faster(true),
             Choice::Resume => *over = Over::Nothing,
             Choice::Settings => *over = Over::Settings,
+            Choice::Stats => {
+                *over = match *over {
+                    Over::Stats => Over::Nothing,
+                    _ => Over::Stats,
+                };
+            }
             Choice::Surrender => {
                 *over = Over::Nothing;
                 runner.send(Command::Surrender { owner: PLAYER });
@@ -701,6 +600,9 @@ pub fn act(
             Choice::Glow => options.glow ^= true,
             Choice::Sync => options.sync ^= true,
             Choice::Scale => options.scale = next(&SCALES, options.scale, tap.right),
+            Choice::Weather => {
+                options.weather = next(&Weather::ALL, options.weather, tap.right);
+            }
             _ => {}
         }
     }

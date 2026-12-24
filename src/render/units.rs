@@ -8,7 +8,10 @@ use super::mass::{Builder, Copy, Lists, Mass, MassMaterial, Tint};
 use super::models::Model;
 use super::orbital;
 use super::puffs::{Puff, Puffs};
+use super::rotors;
+use super::signs::{self, Engineers};
 use super::upload::Uploads;
+use super::veil::Veil;
 use crate::game::camera::Rig;
 use crate::game::select::Selection;
 use crate::game::{Battle, PLAYER};
@@ -90,6 +93,12 @@ const DEATH: Clip = Clip {
     first: 36,
     count: 12,
     length: 1.04,
+};
+
+const SPIN: Clip = Clip {
+    first: 0,
+    count: rotors::FRAMES,
+    length: rotors::TURN,
 };
 
 impl Clip {
@@ -180,6 +189,7 @@ pub fn setup(
     mut commands: Commands,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     mut materials: ResMut<Assets<MassMaterial>>,
+    veil: Res<Veil>,
 ) {
     let mut builder = Builder::default();
     let looks = Looks::new();
@@ -189,6 +199,8 @@ pub fn setup(
             scope.spawn(async move {
                 coarser(if is_animated(name) {
                     Model::load_animated(name, &CLIPS)
+                } else if !rotors::of(name).is_empty() {
+                    rotors::load(name)
                 } else {
                     Model::load(name)
                 })
@@ -232,7 +244,7 @@ pub fn setup(
     let canopy = builder.add(&canopy, true, false);
     let crate_ = Model::block(Vec3::ONE, Vec3::ZERO, Vec3::ONE, true);
     let cargo = builder.add(&crate_, true, false);
-    commands.insert_resource(builder.finish(&mut buffers, &mut materials));
+    commands.insert_resource(builder.finish(&mut buffers, &mut materials, veil.buffer.clone()));
     commands.insert_resource(Shapes {
         names: looks.models,
         looks: looks.looks,
@@ -341,7 +353,7 @@ pub fn draw(
     runner: Res<Runner>,
     shapes: Res<Shapes>,
     mut battle: ResMut<Battle>,
-    selection: Res<Selection>,
+    (selection, engineers): (Res<Selection>, Res<Engineers>),
     space: Res<crate::game::orbital::Space>,
     camera: Single<(&Camera, &GlobalTransform, &Projection), With<Rig>>,
     mut mass: ResMut<Mass>,
@@ -378,7 +390,7 @@ pub fn draw(
     let friends = battle.snapshot.relations.friends[PLAYER as usize];
 
     let (shapes, eye_ref, empty) = (&*shapes, &eye, mass.lists());
-    let (empty, chosen) = (&empty, &selection.units);
+    let (empty, chosen, engineers) = (&empty, &selection.units, &*engineers);
     let made: Vec<(Lists, Heap)> = ComputeTaskPool::get().scope(|scope| {
         for chunk in units.chunks(2048) {
             scope.spawn(async move {
@@ -472,7 +484,12 @@ pub fn draw(
                         } else {
                             Vec3::Y
                         };
-                        lists[model[level]].push(copy.leaning(normal));
+                        let mut copy = copy.leaning(normal);
+                        if look.rotors && unit.height.now > 0.3 {
+                            let (a, b, mix) = SPIN.at(now + unit.id.index_u32() as f32 * 0.03);
+                            copy = copy.posed(a, b, mix);
+                        }
+                        lists[model[level]].push(copy);
                         for mount in look.mounts.iter().flatten() {
                             let seat = at + on(normal, body, mount.seat) * size;
                             let yaw = blend(f.last_turret, f.turret, share);
@@ -495,13 +512,6 @@ pub fn draw(
                             Tint::new(color, 0.0),
                         ));
                     }
-                    // One golden ball for every rank.
-                    for i in 0..if level < 3 { unit.rank } else { 0 } {
-                        let side = (f32::from(i) - f32::from(unit.rank - 1) * 0.5) * 0.8;
-                        let place = at + vec3(side, look.size + 1.2, 0.0);
-                        let gold = Tint::new(vec3(1.0, 0.6, 0.1), 0.35);
-                        lists[shapes.ball].push(Copy::new(place, 0.0, 0.26, gold));
-                    }
                     if picked {
                         let left = f32::from(unit.health) / 255.0;
                         let shade = vec3(1.0 - left, left, 0.05).lerp(Vec3::ONE, 0.1);
@@ -514,13 +524,19 @@ pub fn draw(
                         );
                         lists[shapes.ring].push(ring.leaning(terrain.normal(flat)));
                     }
-                    if picked || unit.health < 255 && pixels > 9.0 {
-                        let above = at + Vec3::Y * (look.size * 1.1 + 0.6);
-                        if let Some(spot) = eye_ref.spot(above) {
-                            let wide = (pixels * 1.5).clamp(12.0, 60.0);
-                            let left = f32::from(unit.health) / 255.0;
-                            heap.icons.push(Icon::bar(spot, wide, left));
-                        }
+                    let above = at + Vec3::Y * (look.size * 1.1 + 0.6);
+                    if unit.unit.owner == PLAYER
+                        && pixels > signs::FROM_PIXELS
+                        && let Some(spot) = eye_ref.spot(above)
+                    {
+                        signs::show(unit, engineers, spot - Vec2::Y * 13.0, &mut heap);
+                    }
+                    if (picked || unit.health < 255 && pixels > 9.0)
+                        && let Some(spot) = eye_ref.spot(above)
+                    {
+                        let wide = (pixels * 1.5).clamp(12.0, 60.0);
+                        let left = f32::from(unit.health) / 255.0;
+                        heap.icons.push(Icon::bar(spot, wide, left));
                     }
                 }
                 (lists, heap)
@@ -710,6 +726,12 @@ fn remember(battle: &mut Battle, traces: &mut Traces, shapes: &Shapes, eye: &Eye
             owner: death.owner,
             age: 0.0,
         });
+    }
+}
+
+impl Traces {
+    pub fn smoke(&mut self, at: Vec3, lasts: f32, size: f32, cover: f32) {
+        self.effects.smoke(at, lasts, size, SOOT * 2.5, cover);
     }
 }
 

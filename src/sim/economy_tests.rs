@@ -353,3 +353,22 @@ fn the_machine_builds_up_and_attacks() {
     assert!(stats.lost[1] > 10, "nobody attacked");
     assert!(stats.units[1] + stats.lost[1] > 250, "{:?}", stats.units);
 }
+
+#[test]
+fn trips_name_every_carrier_on_its_way() {
+    use super::work::trips;
+    let mut sim = Scenario::Skirmish.start(Settings::default());
+    run(&mut sim, 40.0);
+    let mut list = Vec::new();
+    trips(&mut sim.world, &mut list);
+    let mut works = sim.world.query::<&Work>();
+    let on_way = works
+        .iter(&sim.world)
+        .filter(|w| matches!(w.task, Task::Fetch | Task::Bring | Task::Smelt))
+        .count();
+    let named: usize = list.iter().map(|t| usize::from(t.count)).sum();
+    assert!(on_way > 5 && list.len() < on_way, "{list:?}");
+    assert_eq!(named, on_way);
+    let places: Vec<Vec2> = buildings(&mut sim).iter().map(|b| b.1.at).collect();
+    assert!(list.iter().all(|t| places.contains(&t.to)));
+}

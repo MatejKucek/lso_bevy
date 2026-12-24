@@ -1,9 +1,10 @@
 //! The land, the water, the buildings and the light on them.
 
-use super::land::{Pieces, water};
+use super::land::Pieces;
 use super::models::{FOLDER, Model};
 use super::units::COLORS;
 use super::veil::{Veil, VeilExtension, VeiledMaterial};
+use super::{doors, ruins};
 use crate::game::Stage;
 use crate::game::{Battle, PLAYER};
 use crate::sim::Building;
@@ -17,9 +18,7 @@ use bevy::image::{
 };
 use bevy::light::atmosphere::ScatteringMedium;
 use bevy::light::light_consts::lux;
-use bevy::light::{
-    Atmosphere, CascadeShadowConfigBuilder, NotShadowCaster, NotShadowReceiver, SunDisk,
-};
+use bevy::light::{Atmosphere, CascadeShadowConfigBuilder, SunDisk};
 use bevy::math::Vec3Swizzles;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::pbr::{ExtendedMaterial, MaterialExtension};
@@ -52,10 +51,8 @@ const CLEAR: f32 = 6.0;
 pub fn setup(
     mut commands: Commands,
     battle: Res<Battle>,
-    mut meshes: ResMut<Assets<Mesh>>,
     mut images: ResMut<Assets<Image>>,
     mut grounds: ResMut<Assets<GroundMaterial>>,
-    mut materials: ResMut<Assets<VeiledMaterial>>,
     veil: Res<Veil>,
     mut media: ResMut<Assets<ScatteringMedium>>,
 ) {
@@ -73,27 +70,9 @@ pub fn setup(
         },
     });
     commands.insert_resource(Pieces::new(ground));
-    commands.spawn((
-        Mesh3d(meshes.add(water(terrain))),
-        MeshMaterial3d(materials.add(VeiledMaterial {
-            base: StandardMaterial {
-                base_color: Color::linear_rgba(0.012, 0.05, 0.065, 0.86),
-                perceptual_roughness: 0.16,
-                reflectance: 0.45,
-                alpha_mode: AlphaMode::Blend,
-                ..default()
-            },
-            extension: VeilExtension {
-                veil: veil.buffer.clone(),
-            },
-        })),
-        NotShadowCaster,
-        NotShadowReceiver,
-        over(),
-    ));
 
     // A bigger planet has thinner air over the same distance: seen from high above, the land would drown in haze.
-    let air = Atmosphere::earth(media.add(ScatteringMedium::earth(256, 256)));
+    let air = Atmosphere::earth(media.add(super::weather::medium(0.0)));
     let clear = CLEAR * terrain.scale();
     let middle = Vec3::NEG_Y * air.inner_radius * clear;
     commands.spawn((
@@ -200,7 +179,8 @@ pub struct Shown {
     meshes: HashMap<(BuildingKind, u8), (Handle<Mesh>, f32)>,
     /// Buildings under construction, how high they are, and their height on the ground when done.
     rising: HashMap<Entity, (f32, f32)>,
-    material: Handle<VeiledMaterial>,
+    pub material: Handle<VeiledMaterial>,
+    doors: doors::Panels,
 }
 
 impl Shown {
@@ -376,7 +356,7 @@ pub fn buildings(
         let stands = list.iter().any(|b| b.0 == *id);
         if !stands {
             rising.remove(id);
-            commands.entity(*entity).despawn();
+            ruins::collapse(&mut commands, *entity);
         }
         stands
     });
@@ -411,20 +391,28 @@ pub fn buildings(
             if !building.done {
                 shown.rising.insert(*id, (0.0, low));
             }
-            commands
-                .spawn((
-                    Mesh3d(mesh.0.clone()),
-                    MeshMaterial3d(shown.material.clone()),
-                    // `airfield::pave` paints runways.
-                    if kind == BuildingKind::Runway {
-                        Visibility::Hidden
-                    } else {
-                        Visibility::Inherited
-                    },
-                    Transform::from_translation(building.at.extend(low).xzy())
-                        .with_rotation(Quat::from_rotation_y(angle)),
-                ))
-                .id()
+            let stands = ruins::Stands {
+                half: kind.def().half,
+                high: mesh.1,
+            };
+            let mut entity = commands.spawn((
+                stands,
+                Mesh3d(mesh.0.clone()),
+                MeshMaterial3d(shown.material.clone()),
+                // `airfield::pave` paints runways.
+                if kind == BuildingKind::Runway {
+                    Visibility::Hidden
+                } else {
+                    Visibility::Inherited
+                },
+                Transform::from_translation(building.at.extend(low).xzy())
+                    .with_rotation(Quat::from_rotation_y(angle)),
+            ));
+            if kind == BuildingKind::AerialFactory {
+                let shapes = (&mut *meshes, &shown.material);
+                doors::hang(&mut entity, building, &mut shown.doors, shapes.0, shapes.1);
+            }
+            entity.id()
         });
     }
 }

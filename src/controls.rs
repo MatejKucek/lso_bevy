@@ -18,6 +18,7 @@ use lso_bevy::game::minimap::{MARGIN, SIDE};
 use lso_bevy::game::nation::{self, Act as Affair, Page};
 use lso_bevy::game::operations::Deed;
 use lso_bevy::game::orbital::{self, Act as Orbital, Space};
+use lso_bevy::game::overlays::{Layer, Layers};
 use lso_bevy::game::panel::{Act, Cell, Grid};
 use lso_bevy::game::select::{Pointer, Selection};
 use lso_bevy::game::ui::{Button, Press as Named};
@@ -271,6 +272,21 @@ fn script() -> Vec<Do> {
         let middle = BASES[0] + (PIT[0] + PIT[1]) * 0.5;
         let mut pits = battle(w).snapshot.pits.iter();
         pits.any(|p| p.at.distance(middle) < 3.0 && (p.radius - 60.0).abs() < 3.0)
+    }));
+    // What is laid over the picture.
+    s.push(Tap(KeyCode::F9));
+    s.push(See("F9 shows what the own side sees", |w, _| {
+        w.resource::<Layers>().has(Layer::Sensors)
+    }));
+    s.push(PointOn(Named::Layer(Layer::Supply)));
+    s.extend(click(Left));
+    s.push(See("a click on Supply shows who carries what", |w, _| {
+        w.resource::<Layers>().has(Layer::Supply) && !battle(w).snapshot.trips.is_empty()
+    }));
+    s.push(PointOn(Named::Layer(Layer::Supply)));
+    s.extend(click(Left));
+    s.push(See("and another click hides it", |w, _| {
+        !w.resource::<Layers>().has(Layer::Supply)
     }));
     // The letters move the camera only while no grid is open.
     s.push(See("remember the camera", |w, m| {

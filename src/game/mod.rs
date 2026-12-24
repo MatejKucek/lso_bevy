@@ -18,7 +18,9 @@ pub mod nation;
 pub mod naval;
 pub mod operations;
 pub mod orbital;
+pub mod overlays;
 pub mod panel;
+pub mod score;
 pub mod select;
 pub mod ui;
 pub mod works;
@@ -78,6 +80,7 @@ impl Plugin for GamePlugin {
             (groups::setup, operations::setup),
             alerts::setup,
             works::setup,
+            overlays::setup,
             arms::setup,
             nation::setup,
             orbital::setup,
@@ -93,13 +96,13 @@ impl Plugin for GamePlugin {
             .init_resource::<menu::Coming>()
             .init_resource::<menu::Over>()
             .init_resource::<menu::Options>()
-            .init_resource::<menu::Record>()
             .init_resource::<alerts::Alerts>()
             .init_resource::<works::Draft>()
             .init_resource::<lines::Sketch>()
             .init_resource::<operations::Fresh>()
             .init_resource::<designer::Bench>()
             .init_resource::<works::Open>()
+            .init_resource::<overlays::Layers>()
             .init_resource::<nation::Open>()
             .init_resource::<orbital::Space>()
             .add_systems(Startup, camera::setup)
@@ -123,7 +126,7 @@ impl Plugin for GamePlugin {
                 Update,
                 (
                     receive,
-                    (keys::help, menu::open, menu::act, menu::record).chain(),
+                    (keys::help, menu::open, menu::act).chain(),
                     (
                         panel::choose,
                         works::press,
@@ -143,6 +146,7 @@ impl Plugin for GamePlugin {
                         (groups::act, designer::act, operations::act),
                         select::seek,
                         alerts::jump,
+                        overlays::press,
                     )
                         .chain()
                         .run_if(free),

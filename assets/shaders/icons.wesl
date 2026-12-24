@@ -26,6 +26,7 @@ const DIAMOND: u32 = 1u;
 const SHIELD: u32 = 2u;
 const SQUARE: u32 = 3u;
 const BAR: u32 = 4u;
+const BADGE: u32 = 5u;
 
 const PICKED: u32 = 1u;
 const FIRES: u32 = 2u;
@@ -98,6 +99,29 @@ fn digit(which: u32, p: vec2<i32>) -> f32 {
     return f32((DIGITS[which] >> u32(14 - p.y * 3 - p.x)) & 1u);
 }
 
+// How many digits it has.
+fn places_of(number: u32) -> i32 {
+    var places = 1;
+    for (var n = number; n > 9u; n /= 10u) {
+        places += 1;
+    }
+    return places;
+}
+
+// A number whose digits are 4 points apart.
+fn number(at: vec2<i32>, value: u32) -> f32 {
+    let places = places_of(value);
+    let place = at.x / 4;
+    if value == 0u || at.x < 0 || place >= places {
+        return 0.0;
+    }
+    var n = value;
+    for (var i = place + 1; i < places; i++) {
+        n /= 10u;
+    }
+    return digit(n % 10u, vec2(at.x - place * 4, at.y));
+}
+
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let icon = icons[u32(in.world_position.z + 0.5)];
@@ -119,6 +143,22 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let filled = step(p.x, h * (share * 2.0 - 1.0));
         let shade = mix(vec3(0.8, 0.05, 0.02), vec3(0.1, 0.75, 0.08), smoothstep(0.25, 0.65, share));
         out = over(out, mix(vec3(0.03), shade, filled), cover);
+        return finish(out);
+    }
+
+    if shape == BADGE {
+        // As wide as the size says and 17 pixels high: a picture, and to the right of it the number.
+        let q = abs(p) - vec2(h, 8.5) + 3.0;
+        let d = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - 3.0;
+        out = over(out, vec3(0.004), 1.5 - d);
+        out = over(out, vec3(0.006) + color * 0.06, 0.5 - d);
+        let uv = (p + vec2(h - 8.5, 0.0)) / 14.0 + 0.5;
+        let glyph = textureSampleLevel(glyphs, smooth_sampler, uv, i32(icon.look & 255u), 2.0).r;
+        if all(uv > vec2(0.0)) && all(uv < vec2(1.0)) {
+            out = over(out, color, glyph);
+        }
+        let at = vec2<i32>(floor((p - vec2(17.0 - h, -5.0)) * 0.5));
+        out = over(out, vec3(1.0), number(at, icon.count));
         return finish(out);
     }
 
@@ -163,26 +203,12 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     }
     if icon.count > 1u {
         // The number on a dark sign under the plate.
-        var places = 1;
-        for (var n = icon.count; n > 9u; n /= 10u) {
-            places += 1;
-        }
-        let wide = f32(places + 1) * 8.0 + 2.0;
-        let corner = vec2(-wide * 0.5, h * 0.62);
-        let q = p - corner;
+        let wide = f32(places_of(icon.count) + 1) * 8.0 + 2.0;
+        let q = p - vec2(-wide * 0.5, h * 0.62);
         if all(q > vec2(0.0)) && q.x < wide && q.y < 14.0 {
             out = over(out, vec3(0.004), 0.9);
             let at = vec2<i32>(floor(q * 0.5)) - vec2(1, 1);
-            let place = at.x / 4;
-            var which = 10u;
-            if place > 0 {
-                var n = icon.count;
-                for (var i = place; i < places; i++) {
-                    n /= 10u;
-                }
-                which = n % 10u;
-            }
-            out = over(out, vec3(1.0), digit(which, vec2(at.x - place * 4, at.y)));
+            out = over(out, vec3(1.0), digit(10u, at) + number(at - vec2(4, 0), icon.count));
         }
     }
     return finish(out);

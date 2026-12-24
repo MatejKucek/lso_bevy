@@ -17,6 +17,8 @@ const ONCE: u8 = 130;
 const NOW: u8 = 255;
 /// Most cells of a map.
 const MOST: usize = 1024 * 1024;
+/// Words in front of the cells: three about the veil, the others about the weather.
+const HEAD: usize = 16;
 
 pub type VeiledMaterial = ExtendedMaterial<StandardMaterial, VeilExtension>;
 
@@ -35,6 +37,7 @@ impl MaterialExtension for VeilExtension {
 #[derive(Resource)]
 pub struct Veil {
     pub buffer: Handle<ShaderBuffer>,
+    head: [u32; HEAD],
     /// What each cell is on its way to, and where it is now.
     goal: Vec<u8>,
     now: Vec<u8>,
@@ -47,9 +50,11 @@ impl FromWorld for Veil {
     fn from_world(world: &mut World) -> Self {
         let mut buffers = world.resource_mut::<Assets<ShaderBuffer>>();
         // Until the first state arrives there is one bright cell.
-        let mut words = vec![0u32; 4 + MOST / 4];
-        words[..5].copy_from_slice(&[1, 1, CELL.to_bits(), 0, u32::MAX]);
+        let mut words = vec![0u32; HEAD + MOST / 4];
+        words[..3].copy_from_slice(&[1, 1, CELL.to_bits()]);
+        words[HEAD] = u32::MAX;
         Self {
+            head: std::array::from_fn(|i| words[i]),
             buffer: buffers.add(ShaderBuffer::new(words, RenderAssetUsages::RENDER_WORLD)),
             goal: Vec::new(),
             now: Vec::new(),
@@ -57,6 +62,16 @@ impl FromWorld for Veil {
             tick: 0,
             first: true,
         }
+    }
+}
+
+impl Veil {
+    /// Tells the shaders about the weather; `air.wesl` names the numbers.
+    pub fn weather(&mut self, numbers: &[f32; 12], uploads: &mut Uploads) {
+        for (word, number) in self.head[4..].iter_mut().zip(numbers) {
+            *word = number.to_bits();
+        }
+        uploads.write(&self.buffer, [&self.head[..]]);
     }
 }
 
@@ -99,10 +114,10 @@ pub fn spread(battle: Res<Battle>, mut veil: ResMut<Veil>, mut uploads: ResMut<U
             now.saturating_sub(5).max(*goal)
         };
     }
-    let head = [size.x, size.y, CELL.to_bits(), 0];
+    veil.head[..3].copy_from_slice(&[size.x, size.y, CELL.to_bits()]);
     // The graphics card takes whole words only.
     let rest = &[0u8; 3][..count.next_multiple_of(4) - count];
-    let head: &[u8] = bytemuck::cast_slice(&head);
+    let head: &[u8] = bytemuck::cast_slice(&veil.head);
     uploads.write(&veil.buffer, [head, &veil.now, rest]);
 }
 

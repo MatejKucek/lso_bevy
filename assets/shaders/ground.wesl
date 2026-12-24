@@ -6,7 +6,7 @@ import bevy_pbr::render::{
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
     mesh_view_bindings::view,
 };
-import super::veil::veiled;
+import super::air::{air, seen, weathered, SNOW, WET};
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var textures: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var repeating: sampler;
@@ -96,11 +96,14 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     color = mix(color, vec3(0.42, 0.41, 0.37), (1.0 - smoothstep(0.12, 0.12 + edge, abs(road - 9.1))) * 0.8);
     color *= 0.82 + 0.36 * fine;
 
+    // Snow lies thinner on roads and not at all under water.
+    let cover = smoothstep(0.1, 0.9, p.y) * mix(1.0, 0.35, paved) * smoothstep(0.42, 0.72, fine * 0.7 + wide * 0.6);
+    color = weathered(color, n.y, cover);
     pbr_input.material.base_color = vec4(color, 1.0);
-    pbr_input.material.perceptual_roughness = 0.95;
+    pbr_input.material.perceptual_roughness = mix(0.95, 0.55, air(WET) * (0.5 + 0.5 * paved));
     var out: FragmentOutput;
     out.color = apply_pbr_lighting(pbr_input);
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
-    out.color = vec4(veiled(out.color.rgb, p.xz), 1.0);
+    out.color = vec4(seen(out.color.rgb, p), 1.0);
     return out;
 }

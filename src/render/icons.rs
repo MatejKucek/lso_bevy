@@ -4,6 +4,7 @@
 //! change them.
 
 use super::models::FOLDER;
+use super::signs;
 use super::upload::Uploads;
 use crate::sim::buildings::BuildingKind;
 use crate::sim::orbital::SatKind;
@@ -51,6 +52,8 @@ pub enum Shape {
     Shield,
     Square,
     Bar,
+    /// A small one over a unit (`signs.rs`).
+    Badge,
 }
 
 /// The layout is that of `icons.wesl`.
@@ -82,6 +85,20 @@ impl Icon {
         let mut bar = Self::new(at.floor() + 0.5, wide, 0, Shape::Bar, Vec3::ZERO, 0);
         bar.look |= ((share.clamp(0.0, 1.0) * 255.0) as u32) << 24;
         bar
+    }
+
+    /// A small picture, with a number to the right of it unless that is 0.
+    pub fn badge(glyph: u8, color: Vec3, number: u32) -> Self {
+        let digits = number.checked_ilog10().map_or(0, |d| d + 1);
+        let wide = 17.0
+            + if digits > 0 {
+                digits as f32 * 8.0 + 2.0
+            } else {
+                0.0
+            };
+        let mut badge = Self::new(Vec2::ZERO, wide, glyph, Shape::Badge, color, 0);
+        badge.count = number;
+        badge
     }
 }
 
@@ -447,10 +464,15 @@ fn glyphs() -> Image {
     for kind in 0..4 {
         paint(&mut data, |x, y| f32::from(u8::from(satellite(kind, x, y))));
     }
+    for picture in 0..signs::PICTURES {
+        paint(&mut data, |x, y| {
+            f32::from(u8::from(signs::ink(picture, vec2(x, y))))
+        });
+    }
     let size = Extent3d {
         width: SIDE as u32,
         height: SIDE as u32,
-        depth_or_array_layers: 42,
+        depth_or_array_layers: u32::from(signs::FIRST + signs::PICTURES),
     };
     let mut image = Image::new_uninit(
         size,

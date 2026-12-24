@@ -16,7 +16,7 @@ const STEP: i32 = HEALTH_UNIT as i32;
 /// An engineer repairs this much per tick for everything around him, at one money each, and looks around every
 /// so many ticks.
 const ENGINEER: i32 = 2;
-const REACH: f32 = 120.0;
+pub const REACH: f32 = 120.0;
 const EVERY: u32 = 4;
 /// Share of the price one gets back for a finished building. The C# version gives nothing back.
 const BACK: f64 = 0.5;

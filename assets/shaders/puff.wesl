@@ -7,6 +7,8 @@ import bevy_pbr::render::{
     view_transformations::position_world_to_clip,
 };
 
+import super::air::{cloud_light, hazy};
+
 struct Puff {
     position: vec3<f32>,
     size: f32,
@@ -27,6 +29,7 @@ struct Out {
     @location(1) @interpolate(flat) color: vec4<f32>,
     @location(2) @interpolate(flat) light: f32,
     @location(3) @interpolate(flat) turn: f32,
+    @location(4) world: vec3<f32>,
 }
 
 @vertex
@@ -61,6 +64,7 @@ fn vertex(vertex_in: Vertex) -> Out {
         let near = min(puff.size * 0.6, length(away) * 0.5);
         position = puff.position + (right * corner.x + up * corner.y) * puff.size + normalize(away) * near;
     }
+    out.world = position;
     out.position = position_world_to_clip(position);
     return out;
 }
@@ -104,7 +108,7 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
         discard;
     }
     if in.light < 0.0 {
-        return vec4(in.color.rgb * SUNLIGHT * 0.5 * cover, cover);
+        return vec4(hazy(in.color.rgb * SUNLIGHT * 0.5, in.world) * cover, cover);
     }
     let flat_part = clamp(in.place, vec2(-1.0), vec2(1.0));
     let deep = sqrt(max(1.0 - dot(flat_part, flat_part), 0.0));
@@ -115,7 +119,8 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
     );
     let lit = max(dot(normal, SUN) * 0.6 + 0.4, 0.0);
     var color = in.color.rgb * (SUNLIGHT * lit + SKYLIGHT * (0.6 + 0.4 * normal.y)) * (0.75 + 0.5 * curls);
+    color *= cloud_light(in.world.xz);
     // Fire is hottest in the middle.
     color += in.color.rgb * in.light * (0.35 + thick * thick * 1.1);
-    return vec4(color * cover, cover);
+    return vec4(hazy(color, in.world) * cover, cover);
 }

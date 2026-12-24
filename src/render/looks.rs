@@ -21,6 +21,7 @@ pub struct Look {
     /// Half the size of a unit as it looks.
     pub size: f32,
     pub person: bool,
+    pub rotors: bool,
 }
 
 /// Names of the models, and how each kind of unit is put together from them.
@@ -208,6 +209,7 @@ impl Looks {
             mounts,
             size,
             person,
+            rotors: !super::rotors::of(name).is_empty(),
         }
     }
 }

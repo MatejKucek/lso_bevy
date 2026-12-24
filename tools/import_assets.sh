@@ -22,7 +22,7 @@ for name in LightArmorHuman UnarmoredHuman MediumArmorHuman HeavyArmorHuman Stea
 done
 buildings="$from/assets/models/buildings"
 for name in ResearchLab Barracks VehicleFactory Bunker SteelMill Refinery SemiconductorFactory \
-    FundraisingCenter HrOffice Storage AirFactory SpecialFactory Shipyard Runway ParkingSpot Hangar SamSite \
+    FundraisingCenter HrOffice Storage AirFactory AirFactoryDoorFront AirFactoryDoorBack SpecialFactory Shipyard Runway ParkingSpot Hangar SamSite \
     SentryGun Radar TradeDepot MissileSilo OilRig Sonar Jammer WallSandbag WallConcrete WallBoomBarrierBase \
     WallBoomBarrierArm WallIronGateFrame WallIronGateLeaf SpaceLaunchFacility TrenchRun; do
     cp "$buildings/$name.glb" "$to/models/"

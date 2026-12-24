@@ -1,6 +1,7 @@
 //! All keys in one table (`Hotkeys.cs`): what is pressed, the buttons for the selection and the help (F1) are
 //! made from it.
 
+use super::overlays::Layer;
 use super::select::Pointer;
 use super::ui::{self, FAINT, LIVELY, Press, TEXT, Tap, Taps, Wall, text};
 use bevy::prelude::*;
@@ -386,6 +387,10 @@ pub fn help(
                             let (name, keys) = OTHERS[i];
                             list.spawn(text(name, 17.0, FAINT));
                             keys.iter().for_each(|(key, what)| line(list, key, what));
+                        }
+                        list.spawn(text("Over the picture", 17.0, FAINT));
+                        for [key, _, what] in Layer::ALL.map(Layer::words) {
+                            line(list, key, what);
                         }
                     });
                 });

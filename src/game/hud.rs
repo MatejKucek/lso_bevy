@@ -58,9 +58,9 @@ pub fn setup(mut commands: Commands) {
         position_type: PositionType::Absolute,
         width: percent(100),
         top: px(8),
-        // The buttons at the right take more room than the numbers at the left.
-        padding: UiRect::right(px(150)),
-        justify_content: JustifyContent::Center,
+        // It ends where the buttons at the right begin, however long the numbers are.
+        padding: UiRect::right(px(500)),
+        justify_content: JustifyContent::End,
         ..default()
     };
     let card = Node {
@@ -122,7 +122,7 @@ pub fn write(
     let side = &s.economy.side[PLAYER as usize];
     let crew = &side.crew;
     wealth.0 = format!(
-        "${:.0} (+{:.1}/s)    men {:.0} (+{:.1}/s)    steel {}    oil {}    chips {}    carriers {}: {} dig, {} haul, {} build, {} idle, {} held",
+        "${:.0} (+{:.1}/s)   men {:.0} (+{:.1}/s)   steel {}   oil {}   chips {}   carriers {}: {} dig, {} haul, {} build, {} idle, {} held",
         side.money,
         side.income[0],
         side.people,

@@ -2,6 +2,8 @@
 
 pub mod airfield;
 pub mod city;
+pub mod contour;
+pub mod doors;
 pub mod effects;
 pub mod forest;
 pub mod ground;
@@ -11,10 +13,18 @@ pub mod looks;
 pub mod mass;
 pub mod models;
 pub mod orbital;
+pub mod overlays;
+pub mod pace;
 pub mod puffs;
+pub mod rotors;
+pub mod ruins;
+pub mod signs;
+pub mod trails;
 pub mod units;
 pub mod upload;
 pub mod veil;
+pub mod water;
+pub mod weather;
 pub mod works;
 
 use crate::game::Stage;
@@ -27,12 +37,16 @@ pub struct PicturePlugin;
 
 impl Plugin for PicturePlugin {
     fn build(&self, app: &mut App) {
+        pace::one_by_one(app);
         app.add_plugins((
             upload::UploadPlugin,
             MaterialPlugin::<mass::MassMaterial>::default(),
             MaterialPlugin::<ground::GroundMaterial>::default(),
             MaterialPlugin::<puffs::PuffMaterial>::default(),
             MaterialPlugin::<veil::VeiledMaterial>::default(),
+            MaterialPlugin::<water::WaterMaterial>::default(),
+            MaterialPlugin::<trails::TrailMaterial>::default(),
+            MaterialPlugin::<weather::DropMaterial>::default(),
             Material2dPlugin::<icons::IconMaterial>::default(),
         ))
         .init_resource::<units::Traces>()
@@ -42,19 +56,33 @@ impl Plugin for PicturePlugin {
         .init_resource::<veil::Veil>()
         .init_resource::<works::Shown>()
         .init_resource::<airfield::Paved>()
+        .init_resource::<overlays::Sheets>()
+        .init_resource::<signs::Engineers>()
+        .init_gizmo_group::<overlays::Reach>()
+        .init_gizmo_group::<overlays::Front>()
+        .init_gizmo_group::<overlays::Ways>()
         .insert_resource(GlobalAmbientLight::NONE)
-        .add_systems(Startup, (units::setup, icons::setup, puffs::setup))
-        .add_systems(OnEnter(Stage::Match), ground::setup)
-        .add_systems(OnExit(Stage::Match), forget)
+        .add_systems(
+            Startup,
+            (units::setup, icons::setup, overlays::setup, puffs::setup),
+        )
+        .add_systems(
+            OnEnter(Stage::Match),
+            (ground::setup, water::setup, weather::setup, trails::setup),
+        )
+        .add_systems(OnExit(Stage::Match), (forget, overlays::clear))
         .add_systems(
             Update,
             (
-                veil::spread,
+                (veil::spread, weather::blow, weather::keep_light).chain(),
                 (forest::grow, land::shape, city::build).chain(),
                 ground::buildings,
                 ground::rise,
+                (ruins::fall, doors::swing, signs::find_engineers),
                 airfield::pave,
                 (works::earthworks, works::gates, works::borders),
+                trails::leave,
+                (overlays::survey, overlays::draw).chain(),
                 (units::learn, units::draw).chain(),
             )
                 .chain()
