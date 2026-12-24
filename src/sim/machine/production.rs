@@ -1,0 +1,339 @@
+//! What the factories make: units that do the most against what the enemy has been seen with, of the catalog or put
+//! together for it.
+
+use super::power::{Mix, Punch, Rates, USUALLY, price, value, worth};
+use super::{Mind, Orders, View};
+use crate::sim::buildings::BuildingKind;
+use crate::sim::designs::{self, Design, Job};
+use crate::sim::orders::Command;
+use crate::sim::units::{Category, Chassis, Class, Domain, TICKS, UnitDef, UnitKind};
+use crate::sim::weapons::{Armor, Weapon};
+
+/// Ticks between two looks at what is worth making, and between two of its own designs.
+const EVERY: u32 = (20.0 * TICKS) as u32;
+const DRAWS: u32 = (75.0 * TICKS) as u32;
+/// Kinds it makes at the same time.
+const KINDS: usize = 3;
+/// Designs of its own.
+const DESIGNS: usize = 12;
+
+/// What a unit is wanted for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Need {
+    /// Vehicles against whatever is on the ground, and people for the base.
+    Ground,
+    People,
+    /// Against aircraft.
+    Sky,
+    /// Aircraft against buildings: those that hover, and those that need a runway.
+    Hover,
+    Bomb,
+    /// Warships.
+    Ship,
+}
+
+#[derive(Default)]
+pub struct Planner {
+    /// The best kinds for each need, with their worth. The sum of each is 1.
+    pub best: [Vec<(UnitKind, f32)>; 6],
+    /// Share of what it makes that is against aircraft.
+    sky: f32,
+    own: Vec<UnitKind>,
+    due: u32,
+    draws: u32,
+    turn: usize,
+    /// A design it is thinking about, a bit further each time.
+    sketch: Option<Sketch>,
+}
+
+/// The best way to arm one of these bodies against such an enemy, as far as it has got.
+struct Sketch {
+    bodies: &'static [Chassis],
+    enemy: Mix,
+    body: usize,
+    arm: usize,
+    best: Option<(f32, Design)>,
+}
+
+/// Weapons that are tried in one go, each with every other one.
+const ARMS: usize = 3;
+
+/// What one meets when one has not met anybody yet: the army everybody starts with.
+pub fn stranger() -> Mix {
+    let mut mix = Mix::default();
+    for (kind, count) in [
+        (UnitKind::RIFLEMAN, 60.0),
+        (UnitKind::TANK, 12.0),
+        (UnitKind::IFV, 8.0),
+        (UnitKind::CAR, 6.0),
+    ] {
+        mix.add(&Punch::of_unit(kind), count);
+    }
+    mix.add(&Punch::of_building(BuildingKind::Bunker), 4.0);
+    mix
+}
+
+impl Mind {
+    /// Gives every factory that stands still something to do.
+    pub fn produce(&mut self, view: &View, orders: &mut Orders) {
+        let owner = self.owner;
+        let side = &view.sides.side[owner as usize];
+        if self.senses.tick >= self.production.due {
+            self.production.due = self.senses.tick + EVERY;
+            self.choose(view);
+        } else if self.production.sketch.is_some() {
+            self.draw(view, orders);
+        }
+        let first = self.economy.army_first(self.army_share());
+        let mut spare = side.money as f32;
+        if !first {
+            spare -= self.economy.saves as f32;
+        }
+        let air = self.air_share(view);
+        let fleet = if self.sea.across { 0.25 } else { 0.1 };
+        for (house, category) in [
+            (BuildingKind::AerialFactory, Category::Vtol),
+            (BuildingKind::Shipyard, Category::Naval),
+            (BuildingKind::VehicleFactory, Category::Vehicles),
+            (BuildingKind::Barracks, Category::Infantry),
+        ] {
+            let works = self.senses.own(house).filter(|h| h.b.done);
+            let free = works.filter(|h| h.b.making.is_none()).count();
+            let queue = side.queue.iter();
+            let waits = queue.filter(|k| house.can_make(**k) && k.is_soldier());
+            let waits = waits.count();
+            // Planes for which there is still a place.
+            let fields = self.senses.own(house).map(|h| h.id);
+            let room = fields.map(|f| view.fields.room_at(f, Class::LightPlane));
+            let room: usize = room.sum();
+            let runway = category == Category::Vtol && room > waits;
+            // One more than can be begun at once, so that nobody stands still until the next look.
+            for _ in waits..free {
+                let need = match category {
+                    Category::Naval if self.sea.spent > fleet * self.economy.spent[1] => break,
+                    Category::Naval => Need::Ship,
+                    // People take up little room on a ship.
+                    Category::Infantry if self.war.alarmed || self.sea.across => Need::People,
+                    Category::Infantry if self.chance() < 0.2 => Need::People,
+                    Category::Infantry => break,
+                    Category::Vtol if self.air.spent > air * self.economy.spent[1] => break,
+                    Category::Vtol if runway && self.chance() < 0.7 => Need::Bomb,
+                    Category::Vtol => Need::Hover,
+                    _ if self.chance() < self.production.sky => Need::Sky,
+                    _ => Need::Ground,
+                };
+                let Some(kind) = self.pick(need) else { break };
+                let cost = kind.def().cost.money as f32;
+                // The army waits while the base is saving, unless there is enough for both.
+                if spare < cost {
+                    break;
+                }
+                spare -= cost;
+                orders.push(Command::Make {
+                    owner,
+                    kind,
+                    count: 1,
+                });
+                self.economy.spent[1] += cost;
+                if kind.flies() {
+                    self.air.spent += cost;
+                } else if kind.sails() {
+                    self.sea.spent += cost;
+                }
+            }
+        }
+    }
+
+    /// One of the best kinds, the better ones more often.
+    fn pick(&mut self, need: Need) -> Option<UnitKind> {
+        let mut dice = self.chance();
+        let best = &self.production.best[need as usize];
+        for (kind, share) in best {
+            dice -= share;
+            if dice <= 0.0 {
+                return Some(*kind);
+            }
+        }
+        best.first().map(|b| b.0)
+    }
+
+    /// What money and goods are worth to it now: what there is plenty of is cheap.
+    pub fn rates(&self, view: &View) -> Rates {
+        let side = &view.sides.side[self.owner as usize];
+        let stock = self.in_stores();
+        let mut rates = USUALLY;
+        rates[0] *= (400.0 / (200.0 + side.money as f32)).clamp(0.2, 1.0);
+        for (g, usual) in [200.0, 200.0, 60.0].into_iter().enumerate() {
+            rates[g + 1] *= (1.6 - stock[g] as f32 / usual).clamp(0.4, 1.6);
+        }
+        rates[4] *= (1.5 - side.people as f32 / 100.0).clamp(0.4, 1.5);
+        rates
+    }
+
+    /// Works out what is best against the enemy as it knows him.
+    fn choose(&mut self, view: &View) {
+        let mut enemy = stranger();
+        if self.traits.answers {
+            enemy.join(&self.senses.met, 3.0);
+        }
+        let air = Armor::Airframe as usize;
+        let mut sky = Mix::default();
+        sky.health[air] = enemy.health[air].max(1.0);
+        sky.bite = enemy.bite;
+        enemy.health[air] = 0.0;
+        let ground: f32 = enemy.health.iter().sum();
+        self.production.sky = (sky.health[air] * 2.0 / ground).clamp(0.05, 0.4);
+        // Aircraft are for what stands, and everything that shoots back at them counts.
+        let mut walls = Mix::default();
+        walls.health[Armor::Structure as usize] = 1000.0;
+        walls.health[Armor::Heavy as usize] = 200.0;
+        walls.health[Armor::Infantry as usize] = 100.0;
+        walls.bite = enemy.bite;
+        let mut coast = Mix::default();
+        coast.health[Armor::Hull as usize] = 600.0 + enemy.health[Armor::Hull as usize];
+        coast.health[Armor::Structure as usize] = 400.0;
+        coast.bite = enemy.bite;
+        let rates = self.rates(view);
+        if self.traits.answers && self.senses.tick >= self.production.draws {
+            self.production.draws = self.senses.tick + DRAWS;
+            self.production.turn += 1;
+            let flies = self.air_share(view) > 0.0;
+            let (bodies, against): (&'static [Chassis], &Mix) = match self.production.turn % 3 {
+                2 if flies => (&[Chassis::Vtol], &walls),
+                0 if flies => (
+                    &[
+                        Chassis::LightAttack,
+                        Chassis::StrikeJet,
+                        Chassis::ArmoredAttack,
+                        Chassis::Jet,
+                    ],
+                    &walls,
+                ),
+                _ => (
+                    &[
+                        Chassis::Car,
+                        Chassis::Ifv,
+                        Chassis::Tank,
+                        Chassis::Autonomous,
+                    ],
+                    &enemy,
+                ),
+            };
+            if self.production.own.len() < DESIGNS {
+                self.production.sketch = Some(Sketch {
+                    bodies,
+                    enemy: *against,
+                    body: 0,
+                    arm: 0,
+                    best: None,
+                });
+            }
+        }
+        let stock = self.in_stores();
+        for (need, category, enemy) in [
+            (Need::Ground, Category::Vehicles, &enemy),
+            (Need::People, Category::Infantry, &enemy),
+            (Need::Sky, Category::Vehicles, &sky),
+            (Need::Hover, Category::Vtol, &walls),
+            (Need::Bomb, Category::TacticalAir, &walls),
+            (Need::Ship, Category::Naval, &coast),
+        ] {
+            let kinds = UnitKind::all().chain(self.production.own.iter().copied());
+            let kinds = kinds.filter(|k| {
+                let def = k.def();
+                def.category == category
+                    && k.fights()
+                    && def.domain != Domain::Deep
+                    && def.chassis != Chassis::Worker
+                    && !def.repairs
+                    && view.nations.lacks_for(self.owner, *k).is_none()
+            });
+            let mut worth: Vec<(UnitKind, f32)> = kinds
+                .map(|k| (k, self.worth(k, enemy, &rates, stock[2])))
+                .collect();
+            worth.sort_by(|a, b| b.1.total_cmp(&a.1));
+            worth.truncate(KINDS);
+            // What is much worse than the best is not made at all.
+            let best = worth.first().map_or(0.0, |w| w.1);
+            worth.retain(|w| w.1 > best * 0.4);
+            let sum: f32 = worth.iter().map(|w| w.1).sum();
+            worth.iter_mut().for_each(|w| w.1 /= sum.max(1e-9));
+            self.production.best[need as usize] = worth;
+        }
+    }
+
+    fn worth(&self, kind: UnitKind, enemy: &Mix, rates: &Rates, chips: i32) -> f32 {
+        let def = kind.def();
+        // What takes chips is no use while there are none, and who cannot keep up comes too late.
+        let scarce = if def.cost.goods[2] > chips { 0.3 } else { 1.0 };
+        let slow = if kind.is_person() || kind.sails() || def.speed > 14.0 {
+            1.0
+        } else {
+            0.4
+        };
+        value(kind, enemy, price(def, rates)) * scarce * slow
+    }
+
+    /// Goes on putting together a vehicle that is better against this enemy than those in the catalog.
+    fn draw(&mut self, view: &View, orders: &mut Orders) {
+        let rates = self.rates(view);
+        let Some(mut sketch) = self.production.sketch.take() else {
+            return;
+        };
+        let Some(&chassis) = sketch.bodies.get(sketch.body) else {
+            if let Some((_, design)) = sketch.best {
+                self.keep(design, orders);
+            }
+            return;
+        };
+        if view
+            .nations
+            .lacks_for_chassis(self.owner, chassis)
+            .is_some()
+        {
+            sketch.body += 1;
+            self.production.sketch = Some(sketch);
+            return;
+        }
+        let all = designs::weapons(chassis).iter().copied();
+        let arms: Vec<Weapon> = all.filter(|w| !w.is_manual()).collect();
+        let room = Design::bare(chassis).room().0.min(4);
+        // As many as there is room for, of one or two kinds.
+        for first in arms.iter().skip(sketch.arm).take(ARMS) {
+            for second in &arms {
+                for count in 1..=room {
+                    let mut design = Design::bare(chassis);
+                    (0..count).for_each(|_| design.arm(*first));
+                    (count..room).for_each(|_| design.arm(*second));
+                    // Numbers of units are for ever, so only the best becomes one.
+                    let def = UnitDef::of(&design, "");
+                    if def.speed < 14.0 {
+                        continue;
+                    }
+                    let worth = worth(&Punch::of(&def), &sketch.enemy, price(&def, &rates));
+                    if sketch.best.as_ref().is_none_or(|b| worth > b.0) {
+                        sketch.best = Some((worth, design));
+                    }
+                }
+            }
+        }
+        sketch.arm += ARMS;
+        if sketch.arm >= arms.len() {
+            (sketch.body, sketch.arm) = (sketch.body + 1, 0);
+        }
+        self.production.sketch = Some(sketch);
+    }
+
+    fn keep(&mut self, design: Design, orders: &mut Orders) {
+        let Some(kind) = UnitKind::own(&design) else {
+            return;
+        };
+        if !self.production.own.contains(&kind) {
+            self.production.own.push(kind);
+            orders.push(Command::Design(Job::Keep {
+                owner: self.owner,
+                design,
+            }));
+        }
+    }
+}

@@ -1,0 +1,261 @@
+//! Everything besides the army and the economy: research, dealings with the others, rockets, and what stands guard at
+//! home.
+
+use super::super::outcome::Character;
+use super::senses::Mark;
+use super::{Mind, Orders, View};
+use crate::sim::OWNERS;
+use crate::sim::buildings::BuildingKind;
+use crate::sim::nation::relations::{Pact, Stance};
+use crate::sim::nation::{Job, perks::Perk};
+use crate::sim::orders::Command;
+use crate::sim::units::TICKS;
+use crate::sim::weapons::NUCLEAR_RADIUS;
+use bevy::math::Vec2;
+use std::sync::atomic::Ordering::Relaxed;
+
+/// Science pays for one step after the other. What comes first is what helps at once.
+const GENERAL: [Perk; 12] = [
+    Perk::FREE_MARKET,
+    // Forced labour: factories need a quarter less time.
+    Perk(39),
+    Perk::MARTIAL_LAW,
+    // Shock and awe.
+    Perk(54),
+    Perk::ORBITAL_PROGRAM,
+    Perk::MOTORIZATION,
+    Perk::ARMORED_CORPS,
+    Perk::WAR_ECONOMY,
+    // Heavy plating, autoloaders.
+    Perk(35),
+    Perk(45),
+    Perk::AIR_FORCE,
+    // Blitzkrieg.
+    Perk(20),
+];
+const RAIDER: [Perk; 8] = [
+    Perk(39),
+    Perk::MARTIAL_LAW,
+    Perk::MOTORIZATION,
+    Perk(54),
+    Perk::ARMORED_CORPS,
+    Perk::FREE_MARKET,
+    Perk::WAR_ECONOMY,
+    Perk(20),
+];
+const WARDEN: [Perk; 9] = [
+    Perk::FREE_MARKET,
+    // Global trade, attrition.
+    Perk(1),
+    Perk(55),
+    Perk::ORBITAL_PROGRAM,
+    Perk::MARTIAL_LAW,
+    Perk::WAR_ECONOMY,
+    Perk::FORTIFICATION,
+    Perk::QUALITY,
+    Perk(65),
+];
+const AIRMAN: [Perk; 9] = [
+    Perk::FREE_MARKET,
+    Perk::HEAVY_AIRFRAMES,
+    Perk::CHIP_FOUNDRIES,
+    // Air superiority.
+    Perk(58),
+    Perk::STEALTH_AIRFRAMES,
+    Perk::AIR_SUPREMACY,
+    Perk::CLOSE_AIR_SUPPORT,
+    Perk::ORBITAL_PROGRAM,
+    Perk::AIR_FORCE,
+];
+
+/// Own things this far away from where a rocket falls are safe.
+const SAFE: f32 = NUCLEAR_RADIUS + 60.0;
+
+/// What a building is worth to its owner, roughly in money.
+pub fn weight(kind: BuildingKind) -> f32 {
+    let cost = &kind.def().cost;
+    let [steel, oil, chips] = cost.goods;
+    let goods = 8 * steel + 9 * oil + 20 * chips;
+    (cost.money + 7 * cost.people + goods) as f32
+}
+
+impl Mind {
+    /// Plans the next thing to research when nothing is planned.
+    pub fn study(&mut self, view: &View, orders: &mut Orders) {
+        self.talk(view, orders);
+        let nation = &view.nations.side[self.owner as usize];
+        if nation.labs == 0 || nation.active.is_some() || !nation.queue.is_empty() {
+            return;
+        }
+        let plan: &[Perk] = match self.traits.character {
+            Character::Raider => &RAIDER,
+            Character::Warden => &WARDEN,
+            Character::Airman => &AIRMAN,
+            Character::General | Character::Old => &GENERAL,
+        };
+        let useful = |p: &Perk| nation.may_plan(*p);
+        let next = plan.iter().copied().find(useful).or_else(|| {
+            let own = nation.regime().0;
+            let more = |p: &Perk| useful(p) && p.def().allows.is_empty() && p.def().lane as u8 != 7;
+            Perk::all()
+                .filter(more)
+                .min_by_key(|p| (p.def().regime != own, p.def().tier, p.0))
+        });
+        if let Some(perk) = next {
+            orders.push(Command::Nation(Job::Research {
+                owner: self.owner,
+                perk,
+            }));
+        }
+    }
+
+    /// How strong it takes somebody for: by what it has seen of him, and as strong as itself if that is nothing.
+    fn might(&self, owner: u8) -> f32 {
+        if owner == self.owner {
+            return (self.senses.men.len() + 8 * self.senses.houses.len()) as f32;
+        }
+        let marks = self.senses.marks.iter().filter(|m| m.owner == owner);
+        let foes = self.senses.foes.iter().filter(|f| f.owner == owner);
+        let seen = (foes.count() + 8 * marks.count()) as f32;
+        seen.max(self.senses.peak[owner as usize])
+    }
+
+    /// Whoever is weak looks for help against the strongest, and is glad of peace.
+    fn talk(&mut self, view: &View, orders: &mut Orders) {
+        let me = self.owner;
+        let mut worth = [0.0; OWNERS];
+        for o in 0..OWNERS as u8 {
+            worth[o as usize] = self.might(o);
+            if o != me {
+                self.senses.peak[o as usize] = worth[o as usize];
+            }
+        }
+        // Of whom nothing is known, much is expected.
+        let own = worth[me as usize];
+        let worth = worth.map(|w| if w < 40.0 { own } else { w });
+        let is_in = |o: u8| view.outcome.is_in(o);
+        let foes = |o: &u8| self.senses.enemies >> *o & 1 != 0;
+        let foes: Vec<u8> = (0..OWNERS as u8).filter(foes).collect();
+        let value = |o: u8| worth[o as usize];
+        for offer in view.nations.offers.iter().filter(|o| o.to == me) {
+            let by = offer.by;
+            let mut others = foes.iter().filter(|o| **o != by);
+            let yes = match offer.pact {
+                Pact::Peace => own < 0.8 * value(by) || others.any(|o| value(*o) >= value(by)),
+                Pact::Alliance => {
+                    let shared = view.relations.enemies(by);
+                    others.any(|o| shared >> o & 1 != 0 && value(*o) >= 0.8 * own)
+                }
+            };
+            orders.push(Command::Nation(Job::Answer { owner: me, by, yes }));
+        }
+        // Not more often than twice a minute.
+        if self.senses.tick < self.asked + (30.0 * TICKS) as u32 {
+            return;
+        }
+        self.asked = self.senses.tick;
+        let by_worth = |a: &u8, b: &u8| value(*a).total_cmp(&value(*b));
+        let Some(strongest) = foes.iter().copied().max_by(by_worth) else {
+            // Nobody is left but those it is at peace with, and only one side can win.
+            let rest = (0..OWNERS as u8).filter(|o| view.relations.stance(me, *o) == Stance::Peace);
+            if let Some(on) = rest.filter(|o| is_in(*o)).max_by(by_worth) {
+                orders.push(Command::Nation(Job::War { owner: me, on }));
+            }
+            return;
+        };
+        let alone = view.relations.friends[me as usize] == 1 << me;
+        let weakest = foes.iter().copied().filter(|o| *o != strongest);
+        if let Some(to) = weakest.min_by(by_worth)
+            && alone
+            && own < 0.7 * value(strongest)
+        {
+            orders.push(Command::Nation(Job::Offer {
+                owner: me,
+                to,
+                pact: Pact::Alliance,
+            }));
+        }
+    }
+
+    /// Seconds of the match after which it has rockets, if it wants any at all.
+    pub fn wants_rockets(&self) -> bool {
+        let from = self.traits.rockets;
+        from.is_some_and(|s| self.senses.tick as f32 / TICKS > s)
+    }
+
+    /// The place where one explosion of that size does the most harm, and how much.
+    pub fn crowded(&self, reach: f32) -> Option<(Vec2, f32)> {
+        /// Places that are looked at: the most valuable buildings.
+        const MOST: usize = 40;
+        let marks = &self.senses.marks;
+        let harm = |p: Vec2| -> f32 {
+            let near = |m: &&Mark| m.at.distance(p) < reach;
+            let walls: f32 = marks.iter().filter(near).map(|m| weight(m.kind)).sum();
+            // Whoever moves is gone by the time it falls.
+            walls + self.senses.money_near(p, reach) * 0.5
+        };
+        let safe = |p: Vec2| {
+            let men = self.senses.men.iter().filter(|m| !m.kind.flies());
+            self.senses.houses.iter().all(|h| h.b.at.distance(p) > SAFE)
+                && men.filter(|m| m.at.distance(p) < SAFE).count() < 3
+        };
+        let mut places: Vec<&Mark> = marks.iter().collect();
+        places.sort_by(|a, b| weight(b.kind).total_cmp(&weight(a.kind)));
+        let places = places.into_iter().take(MOST).filter(|m| safe(m.at));
+        places
+            .map(|m| (m.at, harm(m.at)))
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+    }
+
+    /// Rockets go where the most stands together.
+    pub fn launch(&mut self, view: &View, orders: &mut Orders) {
+        let owner = self.owner as usize;
+        if view.tasks.ready[owner].load(Relaxed) == 0 || !self.wants_rockets() {
+            return;
+        }
+        if let Some((at, harm)) = self.crowded(NUCLEAR_RADIUS * 0.8)
+            && harm > 400.0
+        {
+            orders.push(Command::Launch {
+                owner: self.owner,
+                at,
+            });
+        }
+    }
+
+    /// Turrets and bunkers it wants by now, with what they are worth to it among all it could build.
+    pub fn guards(&self, view: &View) -> Vec<(f32, BuildingKind)> {
+        use BuildingKind::*;
+        let mut list = Vec::new();
+        let minutes = self.minutes();
+        let have = |kind| self.senses.have(kind) as f32;
+        let walls = self.traits.walls;
+        let flies = self.senses.foes.iter().any(|f| f.kind.flies());
+        // They stop rockets as well, which everybody has sooner or later.
+        let sky = if minutes < 4.0 && !flies {
+            0.0
+        } else {
+            (minutes / 4.0 + if flies { 2.0 } else { 0.0 }) * walls
+        };
+        if have(AntiAir) < sky.min(10.0) {
+            list.push((0.016, AntiAir));
+        }
+        if minutes > 3.0 && have(Bunker) < (2.0 + minutes / 6.0 * walls).min(10.0) {
+            list.push((0.011, Bunker));
+        }
+        if minutes > 5.0 && have(SentryGun) < (minutes / 6.0 * walls - 1.0).min(8.0) {
+            list.push((0.01, SentryGun));
+        }
+        let silos = match self.traits.level {
+            super::super::outcome::Level::Hard | super::super::outcome::Level::Brutal => 3.0,
+            _ => 1.0,
+        };
+        if self.wants_rockets() && have(MissileSilo) < silos {
+            list.push((0.02, MissileSilo));
+        }
+        if view.nations.may_launch(self.owner) && have(LaunchPad) < 1.0 && self.traits.answers {
+            list.push((0.013, LaunchPad));
+        }
+        list
+    }
+}

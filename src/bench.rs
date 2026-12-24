@@ -1,27 +1,25 @@
 //! `lso_bevy bench [spiral|goals|clash|war|sea|air] [units ...]`: how long a tick takes, without a picture.
-//! `lso_bevy bench match [minutes]`: how two machines get on against each other.
+//! `lso_bevy bench match [minutes] ...`: machines against each other, in `matches`.
 //!
 //! `spiral` and `goals` are the C# version's `SpiralPush` and `NavGoals` on the same course: 60 ticks to warm
 //! up, 300 measured, budget 50 ms.
 
 use crate::nav::Nav;
-use crate::sim::base::Rules;
-use crate::sim::economy::Economy;
 use crate::sim::maps;
 use crate::sim::outcome::Setup;
-use crate::sim::pit::Pits;
 use crate::sim::travel::Route;
-use crate::sim::units::TICKS;
-use crate::sim::{Building, Scenario, Settings, Stats, Timing};
+use crate::sim::{Scenario, Settings, Stats, Timing};
 use std::collections::BTreeMap;
 use std::time::Instant;
 
 const BUDGET: f32 = 50.0;
 
 pub fn run(args: &[&str]) {
+    if args.contains(&"duel") {
+        return crate::matches::duels(args);
+    }
     if args.contains(&"match") {
-        let minutes = args.iter().find_map(|a| a.parse().ok()).unwrap_or(20);
-        return play(minutes);
+        return crate::matches::run(args);
     }
     if let Some(at) = args.iter().position(|a| *a == "map") {
         return map(&args[at + 1..]);
@@ -113,69 +111,6 @@ fn memory() -> u64 {
         .ok()
         .and_then(|a| String::from_utf8(a.stdout).ok()?.trim().parse::<u64>().ok());
     bytes.unwrap_or(0) >> 20
-}
-
-/// A match of two machines, one line per side every other minute.
-fn play(minutes: u32) {
-    let settings = Settings {
-        repeatable: true,
-        ..Settings::default()
-    };
-    let mut sim = Scenario::Skirmish.start(settings);
-    sim.world.resource_mut::<Rules>().machine[0] = true;
-    println!(
-        "min side  money   +/s  men   +/s  steel  oil chips | made: steel  oil chips | dig haul idle | buildings sites pits deepest | units lost | tick ms avg  max"
-    );
-    for minute in 1..=minutes {
-        let mut times = Vec::new();
-        let mut worst = (0.0, "");
-        for _ in 0..(60.0 * TICKS) as u32 {
-            sim.step();
-            let timing = sim.world.resource::<Timing>();
-            times.push(timing.total());
-            for (part, ms) in &timing.parts {
-                if *ms > worst.0 {
-                    worst = (*ms, part);
-                }
-            }
-        }
-        if minute % 2 != 0 {
-            continue;
-        }
-        let average = times.iter().sum::<f32>() / times.len() as f32;
-        let mut query = sim.world.query::<&Building>();
-        let buildings: Vec<Building> = query.iter(&sim.world).copied().collect();
-        let stats = sim.world.resource::<Stats>();
-        let pits = &sim.world.resource::<Pits>().0;
-        for (owner, side) in sim.world.resource::<Economy>().side[..2].iter().enumerate() {
-            let own = || buildings.iter().filter(|b| b.owner as usize == owner);
-            let own_pits = || pits.iter().filter(|p| p.owner as usize == owner);
-            println!(
-                "{minute:>3} {owner:>4} {:>6.0} {:>5.1} {:>4.0} {:>5.1} {:>6} {:>4} {:>5} | {:>11} {:>4} {:>5} | {:>3} {:>4} {:>4} | {:>9} {:>5} {:>4} {:>7.1} | {:>5} {:>4} | {average:>11.2} {:>4.1} {}",
-                side.money,
-                side.income[0],
-                side.people,
-                side.income[1],
-                side.stock[0],
-                side.stock[1],
-                side.stock[2],
-                side.made[0],
-                side.made[1],
-                side.made[2],
-                side.crew.digging,
-                side.crew.hauling,
-                side.crew.idle,
-                own().filter(|b| b.done).count(),
-                own().filter(|b| !b.done).count(),
-                own_pits().count(),
-                own_pits().map(|p| p.depth).fold(0.0, f32::max),
-                stats.units[owner],
-                stats.lost[owner],
-                worst.0,
-                worst.1,
-            );
-        }
-    }
 }
 
 fn measure(

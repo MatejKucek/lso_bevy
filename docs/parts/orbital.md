@@ -40,7 +40,7 @@ K (or the button "Orbit" at the top) opens the sheet. In the C# version it is H,
 
 ## Different from the C# version, or left out
 
-- The machine does not use it.
+- The machine uses it as `machine.md` says.
 - In the C# version a laser spares only its owner.
 - The missile of a hunter cannot be seen, only the explosion.
 - The sheet has a page button where the C# version scrolls.

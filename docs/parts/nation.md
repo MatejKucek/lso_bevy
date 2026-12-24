@@ -48,7 +48,7 @@ order is one `nation::Job`, sent as `Command::Nation(job)`; the machine sends th
 
 ## Left out, compared with C#
 
-- The machine weighing perks by its economy and army; it takes the cheapest of its own regime first, then others.
+- The machine weighing perks by its economy and army; each character has a list of its own.
 - Missile guidance does not make flares worse, only turns better.
 - Speed on the ground, at take-off and on the approach of aircraft is always the usual one.
 

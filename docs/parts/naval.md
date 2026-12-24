@@ -28,13 +28,13 @@ Everything else works as on land: move, attack-move, stop, attack, groups, rally
 - New ships start on the water side of the yard and gather at its rally point, if that is in the same water.
 - Seats: a person 1, vehicles 10 to 15. Vehicles only ride on surface ships. Whoever is aboard is neither seen
   nor hit, and dies with the carrier. Who does not fit walks along.
-- The machine sends idle warships against the nearest enemy when it has 6 of them. It builds none.
+- The machine builds shipyards and warships and lands troops: `machine.md`.
 
 `transport::set_down` puts a passenger anywhere at any height, for helicopters and paratroops.
 
 ## Left out compared with the original
 
-- The machine building shipyards, rigs and fleets, and landing troops. Its army stays on its own shore.
+- Submarines and carriers of the machine.
 - Amphibious bodies: the original has the rules, but no factory builds one.
 - Transports hold 60 seats at most, counted in people, instead of 24 slots.
 - Waves and wakes.

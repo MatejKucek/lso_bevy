@@ -1,4 +1,5 @@
-//! Buildings: placing them, and an opponent that builds up his base and sends what he has in waves.
+//! Buildings: placing them, and the old, simple opponent that builds up his base and sends what he has in waves.
+//! The one that plays today is in `machine`.
 
 use super::air::Flight;
 use super::airfield;
@@ -9,7 +10,7 @@ use super::fight::Gun;
 use super::frame::Frame;
 use super::nation::{powers::Powers, science::Rest};
 use super::orders::{self, Command, Inbox, Ordered};
-use super::outcome::Level;
+use super::outcome::{Character, Level};
 use super::pit::{self, Pit, Pits};
 use super::ships::{self, Helm};
 use super::terrain::Terrain;
@@ -31,6 +32,7 @@ pub struct Rules {
     /// Owners that are played by the machine.
     pub machine: [bool; OWNERS],
     pub level: [Level; OWNERS],
+    pub character: [Character; OWNERS],
     /// Seconds between two waves, and units a wave needs.
     pub wave_every: f32,
     pub wave_least: usize,
@@ -46,10 +48,28 @@ impl Default for Rules {
             unit_limit: 2000,
             machine: [false; OWNERS],
             level: [Level::Medium; OWNERS],
+            character: [Character::default(); OWNERS],
             wave_every: 40.0,
             wave_least: 40,
             pace: 1.0,
             rally: [None; OWNERS],
+        }
+    }
+}
+
+impl Rules {
+    /// The simple machine of this file plays this owner, and not the one of `machine`.
+    pub fn is_old(&self, owner: usize) -> bool {
+        self.machine[owner] && self.character[owner] == Character::Old
+    }
+
+    /// How many times the money and people of others this owner gets: only the hardest opponent has an advantage
+    /// that is not in how it plays.
+    pub fn gift(&self, owner: usize) -> f32 {
+        if self.machine[owner] && self.level[owner] == Level::Brutal {
+            1.5
+        } else {
+            1.0
         }
     }
 }
@@ -325,7 +345,7 @@ pub fn think(
             Level::Hard => 30,
             Level::Brutal => 20,
         };
-        if !rules.machine[owner as usize] || !turn.is_multiple_of(every) {
+        if !rules.is_old(owner as usize) || !turn.is_multiple_of(every) {
             continue;
         }
         let own = || buildings.iter().filter(|b| b.owner == owner);
@@ -442,7 +462,7 @@ pub fn attack(
     let sides = (0..OWNERS as u8).flat_map(|owner| [(owner, false), (owner, true)]);
     for (owner, sails) in sides {
         let turn = nav.tick + u32::from(owner) * 37;
-        if !rules.machine[owner as usize] || !turn.is_multiple_of(every) {
+        if !rules.is_old(owner as usize) || !turn.is_multiple_of(every) {
             continue;
         }
         let Some((at, unit, _, route, gun)) = units.contiguous_iter_mut().unwrap().next() else {

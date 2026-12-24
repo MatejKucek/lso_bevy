@@ -3,7 +3,7 @@
 //! the earth away and has ramps and graded roads; here only the work counts.
 
 use super::super::pit::Pit;
-use super::super::terrain::{STEP, Terrain};
+use super::super::terrain::{FORD, STEP, Terrain};
 use super::super::{Building, Events, Land};
 use crate::nav::Nav;
 use bevy::math::{IVec2, Vec2, ivec2};
@@ -238,8 +238,13 @@ pub fn pad(land: &mut Land, at: Vec2, half: Vec2) -> Option<(Vec2, Vec2)> {
     let (lo, hi) = corners(FAR);
     Arc::make_mut(&mut land.terrain).shape(lo, hi, true, |c, now| {
         let p = c.as_vec2() * step;
+        // What is under water stays: a yard needs the sea in front of it. And no dry land goes under.
+        if now <= -FORD {
+            return now;
+        }
         let far = (p.distance(p.clamp(at - half, at + half)) - 3.0).max(0.0);
-        now.clamp(height - far * RAMP, height + far * RAMP)
+        let level = now.clamp(height - far * RAMP, height + far * RAMP);
+        level.max(now.min(0.2))
     });
     Some((at - half - FAR, at + half + FAR))
 }

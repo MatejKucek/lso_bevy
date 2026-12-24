@@ -39,4 +39,3 @@ Names: plains, random, quad, strait, islands, highland, valley, metropolis. Size
 - The real maps (World, Europe) and the desert and snow of the original.
 - Houses do not show on the small map.
 - The quarters of "quad" have the same forms; the small roughness of the ground differs.
-- The machine builds no shipyards: on strait and islands it has the harbour it gets at the start.

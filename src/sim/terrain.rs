@@ -14,7 +14,7 @@ const STEEP: f32 = 1.19;
 /// How far around a levelled place the slopes may go.
 pub const FLATTEN_REACH: f32 = 60.0;
 /// Deepest water they cross, in metres.
-const FORD: f32 = 0.6;
+pub const FORD: f32 = 0.6;
 
 /// Steps along the side of a tile, and heights: those on the edge are in both tiles, so that everything about one
 /// step is found in one of them.

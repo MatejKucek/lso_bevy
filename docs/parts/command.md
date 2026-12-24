@@ -59,4 +59,4 @@ Pictures: `lso_bevy shot command|designs <file>`; `lso_bevy controls` plays thro
 - Equipment that has no effect in this version yet: chaff, smoke launchers, active protection, towed decoys, radar
   warners. Weapons are offered only on bodies from which they can be used; the original offers all everywhere.
 - Changing the weapons of units that exist, typing names for designs, saving them beyond the match.
-- The machine player uses none of this yet; all of it is there for him as commands.
+- The machine uses groups, ferries and designs of its own, but neither fronts, operations nor templates.

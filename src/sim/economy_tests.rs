@@ -333,7 +333,14 @@ fn the_machine_builds_up_and_attacks() {
         unit_limit: 400,
     });
     let start = buildings(&mut sim).len();
-    run(&mut sim, 600.0);
+    run(&mut sim, 540.0);
+    // It leaves when it is strong enough, and then has a long way to go.
+    for _ in 0..24 {
+        if sim.world.resource::<Stats>().lost[0] > 10 {
+            break;
+        }
+        run(&mut sim, 10.0);
+    }
     let list = buildings(&mut sim);
     let own = |owner: u8| list.iter().filter(|b| b.1.owner == owner).count();
     let machine = &sim.world.resource::<Economy>().side[1];
@@ -350,25 +357,38 @@ fn the_machine_builds_up_and_attacks() {
     );
     assert!(own(1) >= start / 2 + 6, "{} buildings", own(1));
     assert!(machine.made[0] > 300, "{:?}", machine.made);
-    assert!(stats.lost[1] > 10, "nobody attacked");
+    // The other side only stands there, so whatever it has lost was attacked.
+    assert!(stats.lost[0] > 10, "nobody attacked");
     assert!(stats.units[1] + stats.lost[1] > 250, "{:?}", stats.units);
 }
 
 #[test]
 fn trips_name_every_carrier_on_its_way() {
-    use super::work::trips;
+    use super::work::{Trip, trips};
     let mut sim = Scenario::Skirmish.start(Settings::default());
     run(&mut sim, 40.0);
     let mut list = Vec::new();
-    trips(&mut sim.world, &mut list);
-    let mut works = sim.world.query::<&Work>();
-    let on_way = works
-        .iter(&sim.world)
-        .filter(|w| matches!(w.task, Task::Fetch | Task::Bring | Task::Smelt))
-        .count();
-    let named: usize = list.iter().map(|t| usize::from(t.count)).sum();
-    assert!(on_way > 5 && list.len() < on_way, "{list:?}");
-    assert_eq!(named, on_way);
+    // Until some of them happen to be on the same way.
+    for _ in 0..60 {
+        run(&mut sim, 1.0);
+        list.clear();
+        trips(&mut sim.world, &mut list);
+        let mut works = sim.world.query::<&Work>();
+        let on_way = works
+            .iter(&sim.world)
+            .filter(|w| matches!(w.task, Task::Fetch | Task::Bring | Task::Smelt))
+            .count();
+        let named: usize = list.iter().map(|t| usize::from(t.count)).sum();
+        assert_eq!(named, on_way);
+        let way = |t: &Trip| (t.owner, t.good, t.from, t.to);
+        for (i, a) in list.iter().enumerate() {
+            assert!(list[..i].iter().all(|b| way(a) != way(b)), "{list:?}");
+        }
+        if on_way > 5 && list.len() < on_way {
+            break;
+        }
+    }
+    assert!(list.iter().any(|t| t.count > 1), "{list:?}");
     let places: Vec<Vec2> = buildings(&mut sim).iter().map(|b| b.1.at).collect();
     assert!(list.iter().all(|t| places.contains(&t.to)));
 }

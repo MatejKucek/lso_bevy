@@ -49,6 +49,7 @@ are from Poly Haven (CC0).
 | Roads, walls, gates, trenches, bunkers, territory, market, repair, demolition, level ground | `src/sim/works` | [works](docs/parts/works.md) |
 | Ships, submarines, oil rigs, transports | `src/sim/ships.rs`, `transport.rs` | [naval](docs/parts/naval.md) |
 | Planes, helicopters, airfields, carriers, paratroopers | `src/sim/air.rs`, `airfield.rs`, `para.rs` | [air](docs/parts/air.md) |
+| Computer players that use nearly all of this: five characters, four levels | `src/sim/machine` | [machine](docs/parts/machine.md) |
 | Sky, weather, water, wakes, wrecks, ranges and danger over the picture, statistics | `src/render/weather.rs`, `water.rs`, `overlays.rs`, `src/game/score.rs` | [look](docs/parts/look.md) |
 | Menu, order buttons, groups, news, speed, end of a match | `src/game` | [interface](docs/parts/interface.md) |
 | Simulation on its own thread; instanced units with baked animation, four levels of detail | `src/sim/runner.rs`, `src/render` | |
@@ -111,8 +112,7 @@ an earlier run of `front`, with other programs busy, had a p99 of 20.1.
 
 ## What is missing
 
-**Opponent**: `Sim/Ai`. The one here builds from a fixed list, attacks in waves, does some research and answers offers;
-it uses none of the other newer parts. A better one is being written.
-
-What each part leaves out compared with C# is written in `docs/parts`. The C# version has neither sound nor saved games, so
-they are not here either.
+All large systems of the C# version have a part here, but not every part is whole: what each one leaves out is written at
+its end in `docs/parts`. The largest gaps are the real maps (World, Europe) and what the computer players do not do yet
+(walls, submarines, carriers, paratroopers, help for allies). The C# version has neither sound nor saved games, so they are
+not here either.

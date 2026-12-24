@@ -1,0 +1,582 @@
+//! War on land. Whoever is free gathers in front of the base; when they are strong enough for the weakest place of the
+//! enemy they go there together, and come back when it goes wrong. Whoever comes near the base is met by all who
+//! are there.
+
+use super::power::{Mix, Punch};
+use super::sites::{beside, home_region};
+use super::{Mind, Orders, View};
+use crate::sim::buildings::BuildingKind;
+use crate::sim::groups;
+use crate::sim::orders::Command;
+use crate::sim::travel::Mode;
+use crate::sim::units::{TICKS, UnitKind};
+use bevy::ecs::entity::EntityHashSet;
+use bevy::math::Vec2;
+use bevy::prelude::Entity;
+
+/// An enemy this close to an own building is a danger.
+const CLOSE: f32 = 750.0;
+/// Around a place this is what one has to fight there.
+const FIELD: f32 = 650.0;
+/// Ticks after which it counts only half of what it once met.
+const FORGETS: f32 = 200.0 * TICKS;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Plan {
+    /// On its way to a place of the enemy, or fighting there.
+    Attack,
+    /// Back to the others.
+    Retreat,
+}
+
+/// A place where an enemy may live.
+struct Guess {
+    at: Vec2,
+    /// Looks at it in a row in which nothing stood there; with two of them it is ruled out for a while.
+    looks: u8,
+    until: u32,
+    /// Scouts that did not come back from there.
+    lost: u32,
+    sent: u32,
+}
+
+/// Units that have left together.
+pub struct Squad {
+    pub number: u8,
+    pub units: Vec<Entity>,
+    pub plan: Plan,
+    pub goal: Vec2,
+    /// Tick in which it got its last order.
+    pub(super) since: u32,
+    /// It has come over the water and cannot walk home.
+    pub(super) across: bool,
+}
+
+#[derive(Default)]
+pub struct Planner {
+    /// Somebody is at the base, and where.
+    pub alarmed: bool,
+    pub threat: Option<Vec2>,
+    pub squads: Vec<Squad>,
+    guesses: Vec<Guess>,
+    /// Those who look for the enemy, and where they go.
+    pub scouts: Vec<(Entity, Vec2)>,
+    /// Tick of the last order to those who defend, and where they went.
+    met: Option<(Vec2, u32)>,
+    /// Where the free ones gather.
+    pub rally: Option<Vec2>,
+    /// The most it has met in one place, which is forgotten slowly. It expects as much wherever it has not looked.
+    fear: Mix,
+    /// How it would end if those who are free attacked now.
+    odds: f32,
+    /// Everybody who is in a squad, looks around or crosses the sea.
+    pub(super) taken: EntityHashSet,
+}
+
+impl Mind {
+    /// What it is about, for the log of a match.
+    pub fn report(&self) -> String {
+        let free = self.free().len();
+        let squads: Vec<String> = self
+            .war
+            .squads
+            .iter()
+            .map(|s| {
+                let from = if s.across { " from the sea" } else { "" };
+                format!("{} {:?} at {:.0}{from}", s.units.len(), s.plan, s.goal)
+            })
+            .collect();
+        let afloat = self.at_sea().len();
+        format!(
+            "free {free}, fear {:.0}, foes {}, marks {}, alarmed {}, odds {:.2}, crossing {afloat}, squads: {}",
+            self.war.fear.strength(),
+            self.senses.foes.len(),
+            self.senses.marks.len(),
+            self.war.alarmed,
+            self.war.odds,
+            squads.join("; "),
+        )
+    }
+
+    /// One look at the war.
+    pub fn command(&mut self, view: &View, orders: &mut Orders) {
+        if self.war.rally.is_none() {
+            self.war.fear = super::production::stranger();
+        }
+        let mut fear = Mix::default();
+        fear.join(
+            &self.war.fear,
+            0.5f32.powf(self.traits.every as f32 / FORGETS),
+        );
+        self.war.fear = fear;
+        self.count_taken();
+        self.gather(view, orders);
+        self.scout(view, orders);
+        self.lead(view, orders);
+        self.defend(view, orders);
+        self.attack(view, orders);
+    }
+
+    /// Remembers who has something to do, before anybody is chosen for something else.
+    fn count_taken(&mut self) {
+        let mut taken = std::mem::take(&mut self.war.taken);
+        taken.clear();
+        for squad in &self.war.squads {
+            taken.extend(squad.units.iter().copied());
+        }
+        taken.extend(self.war.scouts.iter().map(|s| s.0));
+        taken.extend(self.at_sea());
+        self.war.taken = taken;
+    }
+
+    /// Those who fight on land and belong to nobody.
+    pub(super) fn free(&self) -> Vec<usize> {
+        let taken = &self.war.taken;
+        let men = self.senses.men.iter().enumerate();
+        men.filter(|(_, m)| m.kind.fights() && m.kind.walks() && !taken.contains(&m.id))
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// The factories send everybody to the same place in front of the base.
+    fn gather(&mut self, view: &View, orders: &mut Orders) {
+        if self.war.rally.is_some() {
+            return;
+        }
+        let front = self.front(view);
+        let map = &*view.nav.map;
+        let home = self.senses.home;
+        let place = home + front * 230.0;
+        let at = map.nearest_free(place, home_region(map, home), 200);
+        let at = at.unwrap_or(place);
+        self.war.rally = Some(at);
+        orders.push(Command::Rally {
+            owner: self.owner,
+            building: None,
+            at,
+        });
+    }
+
+    /// Where an enemy may have his base: opposite the own one, beside it, and between those.
+    fn guess(&self, view: &View) -> Vec<Guess> {
+        let size = view.nav.map.size();
+        let middle = size * 0.5;
+        let out = self.home - middle;
+        let turn = |degrees: f32| middle + Vec2::from_angle(degrees.to_radians()).rotate(out);
+        let mut all = vec![
+            turn(180.0),
+            middle + Vec2::new(-out.x, out.y),
+            middle + Vec2::new(out.x, -out.y),
+            turn(90.0),
+            turn(-90.0),
+            middle + Vec2::new(out.x, 0.0),
+            middle + Vec2::new(0.0, out.y),
+            middle - Vec2::new(out.x, 0.0),
+            middle - Vec2::new(0.0, out.y),
+        ];
+        all.retain(|p| {
+            let on_map = p.min(size - *p).min_element() > 150.0;
+            on_map && p.distance(self.home) > 700.0
+        });
+        let new = |at| Guess {
+            at,
+            looks: 0,
+            until: 0,
+            lost: 0,
+            sent: 0,
+        };
+        all.into_iter().map(new).collect()
+    }
+
+    /// Looks whether anything stands where an enemy may live.
+    fn rule_out(&mut self, view: &View) {
+        if self.war.guesses.is_empty() {
+            self.war.guesses = self.guess(view);
+        }
+        let friends = view.relations.friends[self.owner as usize];
+        let tick = self.senses.tick;
+        for guess in &mut self.war.guesses {
+            let marks = &self.senses.marks;
+            let anybody = marks.iter().any(|m| m.at.distance(guess.at) < 500.0);
+            if view.vision.at(guess.at) & friends != 0 && !anybody {
+                guess.looks = guess.looks.saturating_add(1);
+                if guess.looks > 1 {
+                    guess.until = tick + (400.0 * TICKS) as u32;
+                    guess.lost = 0;
+                }
+            } else {
+                guess.looks = 0;
+            }
+        }
+    }
+
+    /// Where the enemy probably is, as long as it has not seen any of his buildings: where scouts were lost, or
+    /// else where he may live.
+    pub(super) fn suspect(&self) -> Option<Vec2> {
+        let tick = self.senses.tick;
+        let open = self.war.guesses.iter().filter(|g| g.until <= tick);
+        // Of equals the first one, which is the likeliest.
+        open.min_by_key(|g| std::cmp::Reverse(g.lost)).map(|g| g.at)
+    }
+
+    /// The next place to look for the enemy: where he may live, then wherever nobody has been for long.
+    fn unknown(&mut self, view: &View, from: Vec2, flies: bool) -> Option<Vec2> {
+        let map = &*view.nav.map;
+        let region = home_region(map, self.senses.home);
+        let tick = self.senses.tick;
+        let reach = |p: Vec2| {
+            if flies {
+                Some(p)
+            } else {
+                beside(map, p, region)
+            }
+        };
+        let open = self.war.guesses.iter_mut().filter(|g| g.until <= tick);
+        let first = open.min_by_key(|g| g.sent);
+        if let Some(guess) = first
+            && let Some(at) = reach(guess.at)
+        {
+            guess.sent += 1;
+            return Some(at);
+        }
+        let size = map.size();
+        let friends = view.relations.friends[self.owner as usize];
+        let places = (0..40).filter_map(|_| {
+            let p = Vec2::new(self.chance(), self.chance()) * (size - 200.0) + 100.0;
+            let news = view.vision.known_at(p) & friends == 0;
+            let far = p.distance(from) + if news { 0.0 } else { size.x };
+            Some((far, reach(p)?))
+        });
+        let places: Vec<(f32, Vec2)> = places.collect();
+        let best = places.into_iter().min_by(|a, b| a.0.total_cmp(&b.0));
+        best.map(|b| b.1)
+    }
+
+    /// Fast ones look where the enemy lives, and what he has.
+    fn scout(&mut self, view: &View, orders: &mut Orders) {
+        self.rule_out(view);
+        let men = &self.senses.men;
+        let guesses = &mut self.war.guesses;
+        self.war.scouts.retain(|(id, goal)| {
+            let Some(man) = men.iter().find(|m| m.id == *id) else {
+                let close = guesses.iter_mut().find(|g| g.at.distance(*goal) < 300.0);
+                if let Some(guess) = close {
+                    guess.lost += 1;
+                }
+                return false;
+            };
+            !man.rests && man.at.distance(*goal) > 200.0
+        });
+        // As long as nobody has been found, two look; later one now and then.
+        let known = !self.senses.marks.is_empty();
+        let wanted = if known { 0 } else { 2 };
+        if self.war.scouts.len() >= wanted {
+            return;
+        }
+        // An aircraft is there and back before a car has set off.
+        let free = self.free().into_iter().map(|i| self.senses.men[i]);
+        let wings = self.senses.men.iter().copied();
+        let wings = wings.filter(|m| m.kind.flies() && m.kind.fights() && m.prey.is_none());
+        let scouts = &self.war.scouts;
+        let fast = free.chain(wings).filter(|m| {
+            m.kind.def().speed > 22.0 && !m.fights && scouts.iter().all(|s| s.0 != m.id)
+        });
+        let speed = |k: UnitKind| k.def().speed;
+        let Some(man) = fast.max_by(|a, b| speed(a.kind).total_cmp(&speed(b.kind))) else {
+            return;
+        };
+        if let Some(goal) = self.unknown(view, man.at, man.kind.flies()) {
+            self.war.scouts.push((man.id, goal));
+            self.war.taken.insert(man.id);
+            orders.push(Command::Go {
+                units: vec![man.id],
+                goal,
+                mode: Mode::Move,
+            });
+        }
+    }
+
+    fn mix_of(&self, units: &[usize]) -> Mix {
+        let mut mix = Mix::default();
+        for i in units {
+            let man = &self.senses.men[*i];
+            mix.add(&Punch::of_unit(man.kind), man.health);
+        }
+        mix
+    }
+
+    /// Everybody who is free goes for whoever comes near the base.
+    fn defend(&mut self, _view: &View, orders: &mut Orders) {
+        let senses = &self.senses;
+        let ground = senses
+            .foes
+            .iter()
+            .filter(|f| !f.kind.flies() && !f.kind.sails());
+        let near = |p: Vec2| {
+            let far = senses.houses.iter().map(|h| h.b.at.distance(p));
+            far.fold(f32::MAX, f32::min)
+        };
+        // Most of them are nowhere near the base, which is seen at once.
+        let places = senses.houses.iter().map(|h| h.b.at);
+        let low = places.clone().fold(Vec2::MAX, Vec2::min) - CLOSE;
+        let high = places.fold(Vec2::MIN, Vec2::max) + CLOSE;
+        let inside = |p: Vec2| p.cmpge(low).all() && p.cmple(high).all();
+        let fresh =
+            ground.filter(|f| inside(f.at) && senses.tick - f.tick < 200 && f.kind.is_soldier());
+        let threat = fresh
+            .map(|f| (near(f.at), f.at))
+            .filter(|(far, _)| *far < CLOSE)
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        let Some((_, at)) = threat else {
+            self.war.alarmed = false;
+            self.war.threat = None;
+            self.war.met = None;
+            return;
+        };
+        self.war.threat = Some(at);
+        let foes = self.senses.enemy_near(at, 400.0, false);
+        let own = self.free();
+        let mix = self.mix_of(&own);
+        // A single car is no reason to stop building.
+        self.war.alarmed = mix.against(&foes) < 6.0;
+        let stale = self.war.met.is_none_or(|(place, tick)| {
+            place.distance(at) > 150.0 || self.senses.tick - tick > 200
+        });
+        if !stale {
+            return;
+        }
+        let units: Vec<Entity> = own
+            .iter()
+            .map(|i| &self.senses.men[*i])
+            .filter(|m| !m.fights && m.at.distance(at) < 1800.0)
+            .map(|m| m.id)
+            .collect();
+        if !units.is_empty() {
+            self.war.met = Some((at, self.senses.tick));
+            orders.push(Command::Go {
+                units,
+                goal: at,
+                mode: Mode::Attack,
+            });
+        }
+    }
+
+    /// Decides for those who are out what they do next.
+    fn lead(&mut self, view: &View, orders: &mut Orders) {
+        let tick = self.senses.tick;
+        let rally = self.war.rally.unwrap_or(self.senses.home);
+        let mut squads = std::mem::take(&mut self.war.squads);
+        let mut middles = Vec::new();
+        for squad in &mut squads {
+            let men: Vec<usize> = {
+                let all = self.senses.men.iter().enumerate();
+                let own: EntityHashSet = squad.units.iter().copied().collect();
+                all.filter(|(_, m)| own.contains(&m.id))
+                    .map(|(i, _)| i)
+                    .collect()
+            };
+            squad.units = men.iter().map(|i| self.senses.men[*i].id).collect();
+            if men.is_empty() {
+                middles.push(Vec2::ZERO);
+                continue;
+            }
+            let count = men.len() as f32;
+            let middle = men.iter().map(|i| self.senses.men[*i].at).sum::<Vec2>() / count;
+            middles.push(middle);
+            let fighting = men.iter().filter(|i| self.senses.men[**i].fights).count();
+            let resting = men.iter().filter(|i| self.senses.men[**i].rests).count();
+            if squad.plan == Plan::Retreat {
+                if middle.distance(rally) < 250.0 || resting * 2 > men.len() {
+                    squad.units.clear();
+                }
+                continue;
+            }
+            // Whoever else of ours is there helps.
+            let around = self.senses.men.iter().enumerate();
+            let around = around.filter(|(_, m)| {
+                m.kind.fights() && m.kind.walks() && m.at.distance(middle) < FIELD
+            });
+            let around: Vec<usize> = around.map(|(i, _)| i).collect();
+            let mix = self.mix_of(&around);
+            let foes = self.senses.enemy_near(middle, FIELD, false);
+            if foes.strength() > self.war.fear.strength() {
+                self.war.fear = foes;
+            }
+            let odds = mix.against(&foes);
+            if odds < 0.45 && fighting > 0 && !squad.across {
+                squad.plan = Plan::Retreat;
+                squad.since = tick;
+                orders.push(Command::Go {
+                    units: squad.units.clone(),
+                    goal: rally,
+                    mode: Mode::Move,
+                });
+                continue;
+            }
+            let stands = resting * 3 > men.len() * 2 && fighting * 4 < men.len();
+            let near = |m: &super::senses::Mark| m.at.distance(squad.goal) < 60.0;
+            let gone = !self.senses.marks.iter().any(near);
+            let old = tick - squad.since > (30.0 * TICKS) as u32;
+            if (stands || (gone && old && !self.senses.marks.is_empty()))
+                && fighting * 3 < men.len()
+            {
+                let next = self.target(view, middle, &mix).map(|t| t.0);
+                let next = next.or_else(|| {
+                    let lost = self.senses.marks.is_empty() && stands;
+                    lost.then(|| self.unknown(view, middle, false)).flatten()
+                });
+                if let Some(goal) = next {
+                    squad.goal = goal;
+                    squad.since = tick;
+                    orders.push(Command::Go {
+                        units: squad.units.clone(),
+                        goal,
+                        mode: Mode::Attack,
+                    });
+                }
+            }
+        }
+        // Those who meet on the way to the same place go on as one.
+        for b in (1..squads.len()).rev() {
+            let meets = (0..b).find(|a| {
+                let same =
+                    squads[*a].plan == squads[b].plan && squads[*a].across == squads[b].across;
+                same && middles[*a].distance(middles[b]) < 450.0
+                    && !squads[*a].units.is_empty()
+                    && !squads[b].units.is_empty()
+            });
+            if let Some(a) = meets {
+                let units = std::mem::take(&mut squads[b].units);
+                orders.push(Command::Group(groups::Job::Form {
+                    owner: self.owner,
+                    number: squads[a].number,
+                    units: units.clone(),
+                    add: true,
+                }));
+                orders.push(Command::Go {
+                    units: units.clone(),
+                    goal: squads[a].goal,
+                    mode: if squads[a].plan == Plan::Attack {
+                        Mode::Attack
+                    } else {
+                        Mode::Move
+                    },
+                });
+                squads[a].units.extend(units);
+            }
+        }
+        squads.retain(|s| !s.units.is_empty());
+        self.war.squads = squads;
+    }
+
+    /// The place of the enemy that is worth the most for what it takes to get there, and how it would end.
+    fn target(&self, view: &View, from: Vec2, mix: &Mix) -> Option<(Vec2, f32)> {
+        let map = &*view.nav.map;
+        let region = home_region(map, from);
+        let marks = self.senses.marks.iter().filter(|m| !m.kind.is_wall());
+        let mut near: Vec<_> = marks.map(|m| (m.at.distance(from), m)).collect();
+        near.sort_by(|a, b| a.0.total_cmp(&b.0));
+        near.iter()
+            .take(24)
+            .filter(|(_, m)| beside(map, m.at, region).is_some())
+            .map(|(far, m)| {
+                let mut there = self.senses.enemy_near(m.at, FIELD, false);
+                if there.strength() < self.war.fear.strength() {
+                    there = self.war.fear;
+                }
+                let odds = mix.against(&there);
+                let worth = match m.kind {
+                    BuildingKind::Bunker | BuildingKind::SentryGun => 0.6,
+                    BuildingKind::VehicleFactory | BuildingKind::AerialFactory => 1.5,
+                    BuildingKind::MissileSilo => 2.0,
+                    _ => 1.0,
+                };
+                (worth * odds.min(6.0) / (400.0 + far), m.at, odds)
+            })
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, at, odds)| (at, odds))
+    }
+
+    /// Sends those who have gathered, if they are strong enough.
+    fn attack(&mut self, view: &View, orders: &mut Orders) {
+        if self.war.alarmed || self.war.squads.len() >= 3 {
+            return;
+        }
+        let free: Vec<usize> = self
+            .free()
+            .into_iter()
+            .filter(|i| {
+                let m = &self.senses.men[*i];
+                m.kind.def().speed > 10.0 && m.health > 0.4 && !m.fights
+            })
+            .collect();
+        let least = if self.war.squads.is_empty() { 16 } else { 8 };
+        if free.len() < least {
+            return;
+        }
+        let mix = self.mix_of(&free);
+        let rally = self.war.rally.unwrap_or(self.senses.home);
+        let goal = match self.target(view, rally, &mix) {
+            Some((goal, odds)) => {
+                self.war.odds = odds;
+                // More of them follow those who are there already.
+                let helps = self
+                    .war
+                    .squads
+                    .iter()
+                    .any(|s| s.goal.distance(goal) < 900.0);
+                let nerve = self.traits.nerve * if helps { 0.5 } else { 1.0 };
+                let full = free.len() > 80;
+                (odds > nerve * nerve || full).then_some(goal)
+            }
+            // One group goes and looks where he probably is.
+            None => {
+                let mut there = super::production::stranger();
+                there.join(&super::production::stranger(), self.minutes() / 8.0);
+                if there.strength() < self.war.fear.strength() {
+                    there = self.war.fear;
+                }
+                self.war.odds = mix.against(&there);
+                let out: usize = self.war.squads.iter().map(|s| s.units.len()).sum();
+                let looks = self.senses.marks.is_empty() && out * 2 < free.len();
+                let sure = self.war.odds > self.traits.nerve || free.len() > 80;
+                let map = &*view.nav.map;
+                let region = home_region(map, rally);
+                let walks = |p: &Vec2| beside(map, *p, region).is_some();
+                (looks && sure)
+                    .then(|| self.suspect())
+                    .flatten()
+                    .filter(walks)
+            }
+        };
+        let Some(goal) = goal else { return };
+        let units: Vec<Entity> = free.iter().map(|i| self.senses.men[*i].id).collect();
+        let used = |n: &u8| self.war.squads.iter().any(|s| s.number == *n);
+        let number = (1..=9).find(|n| !used(n)).unwrap_or(1);
+        let owner = self.owner;
+        orders.push(Command::Group(groups::Job::Form {
+            owner,
+            number,
+            units: units.clone(),
+            add: false,
+        }));
+        orders.push(Command::Group(groups::Job::Together {
+            owner,
+            number,
+            on: true,
+        }));
+        orders.push(Command::Go {
+            units: units.clone(),
+            goal,
+            mode: Mode::Attack,
+        });
+        self.war.squads.push(Squad {
+            number,
+            units,
+            plan: Plan::Attack,
+            goal,
+            since: self.senses.tick,
+            across: false,
+        });
+    }
+}

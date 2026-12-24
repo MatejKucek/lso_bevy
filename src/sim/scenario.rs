@@ -257,6 +257,7 @@ fn match_of(setup: Setup, settings: Settings) -> Sim {
             if let Seat::Machine(level) = setup.seats[owner] {
                 rules.machine[owner] = true;
                 rules.level[owner] = level;
+                rules.character[owner] = setup.characters[owner];
             }
             settle(world, owner as u8, home, front.dot(vec2(1.0, -1.0)) < 0.0);
             world.resource_mut::<Economy>().side[owner].money = f64::from(setup.money);
@@ -569,6 +570,32 @@ fn air(count: usize, settings: Settings) -> Sim {
     });
     for order in orders {
         sim.send(order);
+    }
+    sim
+}
+
+/// Two blocks of one kind each, that go for each other on flat ground.
+pub fn duel(a: (UnitKind, usize), b: (UnitKind, usize), settings: Settings) -> Sim {
+    let chunks = IVec2::splat(2048 / CHUNK);
+    let land = Land::new(Arc::new(Terrain::flat(chunks)), Vec::new());
+    let mut sim = Sim::new(land, chunks, settings);
+    let places = [vec2(500.0, 1024.0), vec2(1500.0, 1024.0)];
+    for (owner, (kind, count)) in [a, b].into_iter().enumerate() {
+        let (at, goal) = (places[owner], places[1 - owner]);
+        let pitch = 2.0 * kind.def().radius + 1.75;
+        let columns = (2.0 * count as f32).sqrt().ceil().max(1.0) as usize;
+        let list = (0..count).map(|i| {
+            let (x, y) = ((i / columns) as f32, (i % columns) as f32);
+            let p = at + vec2(x, y - columns as f32 * 0.5) * pitch;
+            base::unit(kind, owner as u8, p, (goal - at).to_angle())
+        });
+        let list: Vec<_> = list.collect();
+        let ids: Vec<Entity> = sim.world.spawn_batch(list).collect();
+        sim.send(Command::Go {
+            units: ids,
+            goal,
+            mode: Mode::Attack,
+        });
     }
     sim
 }

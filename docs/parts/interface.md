@@ -16,7 +16,7 @@
 - Only units with such an order are in `Plans`; without any, the system returns at once.
 - A side is out when its last building (walls do not count) is gone, or when it gives up. Armies without a base
   fight to the last unit. The original has no rule for this apart from giving up.
-- Weaker opponents think less often; nobody gets extra money.
+- Weaker opponents think less often; only on the level Brutal they get half as much money and people again.
 
 Not ported: named operations with several groups and a common start, border patrols, automatic replacement of
 losses in a patrol, saving the settings.

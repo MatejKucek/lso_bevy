@@ -120,7 +120,7 @@ pub fn study(
 /// Ticks between two looks of the machine at its plan.
 const EVERY: u32 = 400;
 
-/// The machine goes one way: the lowest steps of its regime first, then what is left of the others.
+/// The old machine goes one way: the lowest steps of its regime first, then what is left of the others.
 pub fn choose(
     nav: Res<Nav>,
     rules: Res<Rules>,
@@ -137,7 +137,7 @@ pub fn choose(
     if !nav.tick.is_multiple_of(EVERY) {
         return;
     }
-    for owner in (0..OWNERS).filter(|o| rules.machine[*o]) {
+    for owner in (0..OWNERS).filter(|o| rules.is_old(*o)) {
         let nation = &nations.side[owner];
         let me = owner as u8;
         if nation.labs == 0 || nation.active.is_some() || !nation.queue.is_empty() {

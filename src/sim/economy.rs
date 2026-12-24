@@ -150,9 +150,10 @@ pub fn bring_forth(
     let sides = economy.side.iter_mut().zip(0..);
     for (((side, owner), count), stock) in sides.zip(count).zip(stock) {
         let series = |n: i32| (1.0 - DECAY.powi(n)) / (1.0 - DECAY);
+        let gift = rules.gift(owner as usize);
         side.income = [
-            MONEY * series(count[0]) * f64::from(rules.pace * powers.of(owner, Stat::Money)),
-            PEOPLE * series(count[1]) * f64::from(powers.of(owner, Stat::People)),
+            MONEY * series(count[0]) * f64::from(gift * rules.pace * powers.of(owner, Stat::Money)),
+            PEOPLE * series(count[1]) * f64::from(gift * powers.of(owner, Stat::People)),
         ];
         side.money += side.income[0] * f64::from(DT);
         side.people += side.income[1] * f64::from(DT);

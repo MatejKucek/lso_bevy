@@ -21,6 +21,7 @@ pub mod frame;
 pub mod fronts;
 pub mod groups;
 pub mod layouts;
+pub mod machine;
 pub mod maps;
 pub mod mines;
 pub mod nation;
@@ -549,6 +550,7 @@ impl Sim {
         world.init_resource::<operations::Operations>();
         world.init_resource::<layouts::Layouts>();
         world.init_resource::<designs::Designs>();
+        world.init_resource::<machine::Machine>();
         works::prepare(&mut world);
         nation::prepare(&mut world);
         world.init_resource::<orbital::Orbit>();
@@ -631,7 +633,7 @@ impl Sim {
                 (score::keep, timed("score")).chain(),
                 (nation::systems(), timed("nation")).chain(),
                 (vision::look, vision::scan, timed("vision")).chain(),
-                (base::think, base::attack, timed("machine")).chain(),
+                (machine::think, base::think, base::attack, timed("machine")).chain(),
             )
                 .chain(),
         );

@@ -2,6 +2,7 @@
 
 pub mod bench;
 pub mod game;
+pub mod matches;
 pub mod nav;
 pub mod render;
 pub mod sim;

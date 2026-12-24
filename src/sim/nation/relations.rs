@@ -145,7 +145,7 @@ impl Nations {
     }
 }
 
-/// The machine answers offers, and from time to time makes one itself: whoever is weak looks for help against the
+/// The old machine answers offers, and from time to time makes one itself: whoever is weak looks for help against the
 /// strongest (`AiDirectorPlanner.DiplomacyMove`).
 pub fn answer(
     nav: Res<Nav>,
@@ -158,7 +158,7 @@ pub fn answer(
     buildings: Query<&Building>,
 ) {
     let turn = |owner: usize| (nav.tick + owner as u32 * 70).is_multiple_of(EVERY);
-    let looks = |owner: usize| rules.machine[owner] && nav.tick > EVERY && turn(owner);
+    let looks = |owner: usize| rules.is_old(owner) && nav.tick > EVERY && turn(owner);
     if nations.offers.is_empty() && !(0..OWNERS).any(looks) {
         return;
     }
@@ -176,7 +176,7 @@ pub fn answer(
     let foes = |owner: u8| foes(owner).filter(|o| outcome.is_in(*o) && worth(*o) > 0.0);
 
     for offer in &nations.offers {
-        if !rules.machine[offer.to as usize] || nav.tick != offer.tick + THINKS {
+        if !rules.is_old(offer.to as usize) || nav.tick != offer.tick + THINKS {
             continue;
         }
         let (me, by) = (offer.to, offer.by);

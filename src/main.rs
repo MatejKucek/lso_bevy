@@ -44,7 +44,9 @@ lso_bevy clash [units]                          watch two armies
 lso_bevy air [aircraft]                         two airfields fight each other
 lso_bevy arms                                   a small battle with all special weapons
 lso_bevy bench [spiral|goals|clash|war|sea|air] [units ...] [repeatable]
-lso_bevy bench match [minutes]                  two machines against each other
+lso_bevy bench match [minutes] [maps:plains,quad] [seeds:1,2] [a:General] [b:Old] [both] [log]
+    machines against each other, several matches at the same time, and a table of how they ended
+lso_bevy bench duel [money]                     every kind of land unit against every other
 lso_bevy bench map <name> [km] [units]          armies that cross a map, and how much memory it takes
 lso_bevy controls [sea]                         tries keys and mouse, without a window
 lso_bevy shot <view> <file.png> [seconds] [units] [minutes before]

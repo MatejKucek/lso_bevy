@@ -121,10 +121,42 @@ impl Level {
     pub const ALL: [Self; 4] = [Self::Easy, Self::Medium, Self::Hard, Self::Brutal];
 }
 
+/// What kind of opponent a machine is. How good it is at that is its `Level`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Character {
+    /// A bit of everything.
+    #[default]
+    General,
+    /// Comes early and never stops.
+    Raider,
+    /// Bunkers, guns and rockets; comes late, but with all it has.
+    Warden,
+    /// Puts its money into aircraft.
+    Airman,
+    /// The simple one there was before.
+    Old,
+}
+
+impl Character {
+    pub const ALL: [Self; 5] = [
+        Self::General,
+        Self::Raider,
+        Self::Warden,
+        Self::Airman,
+        Self::Old,
+    ];
+
+    pub fn name(self) -> &'static str {
+        ["General", "Raider", "Warden", "Airman", "Old"][self as usize]
+    }
+}
+
 /// What a match is to be like.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Setup {
     pub seats: [Seat; OWNERS],
+    /// Only of those that the machine plays.
+    pub characters: [Character; OWNERS],
     /// Owners with the same number above 0 are allies.
     pub teams: [u8; OWNERS],
     pub map: Choice,
@@ -141,6 +173,7 @@ impl Default for Setup {
         seats[1] = Seat::Machine(Level::Medium);
         Self {
             seats,
+            characters: [Character::default(); OWNERS],
             teams: [0; OWNERS],
             map: Choice::default(),
             seed: 7,

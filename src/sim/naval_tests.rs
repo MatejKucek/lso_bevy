@@ -254,6 +254,23 @@ fn buildings_need_their_kind_of_ground() {
 }
 
 #[test]
+fn levelling_the_ground_for_a_yard_leaves_the_sea() {
+    let mut sim = start(coast());
+    let at = vec2(385.0, 500.0);
+    let half = BuildingKind::Shipyard.def().half;
+    sim.install(|world| {
+        world.resource_scope(|world, mut land: Mut<Land>| {
+            let (min, max) = works::level::pad(&mut land, at, half).expect("a slope");
+            land.sea_changed(&mut world.resource_mut::<Sea>(), min, max);
+            assert!((land.terrain.height(at) - 5.0).abs() < 3.0);
+        });
+        let sea = &world.resource::<Sea>().0.map;
+        let way = base::water_beside(sea, BuildingKind::Shipyard, at).expect("water");
+        assert!(!sea.blocked(at + way * 40.0) && way.x > 0.9);
+    });
+}
+
+#[test]
 fn a_yard_puts_ships_into_the_water() {
     let mut sim = start(coast());
     let yard = vec2(385.0, 500.0);

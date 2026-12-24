@@ -10,7 +10,7 @@ use crate::render::units::COLORS;
 use crate::render::weather::Weather;
 use crate::sim::maps;
 use crate::sim::orders::Command;
-use crate::sim::outcome::{Level, Seat, Setup};
+use crate::sim::outcome::{Character, Level, Seat, Setup};
 use crate::sim::relief;
 use crate::sim::runner::{self, Runner};
 use crate::sim::units::TICKS;
@@ -28,6 +28,8 @@ use std::sync::mpsc::{Receiver, channel};
 pub enum Choice {
     Seat(usize),
     Team(usize),
+    /// What a computer player likes.
+    Character(usize),
     Map(usize),
     Size,
     Land,
@@ -217,6 +219,11 @@ pub fn setup_screen(
                     };
                     let mut cell = line.spawn((button(Press::Menu(Choice::Team(i))), card(110.0, 34.0)));
                     cell.with_child(text(team, 15.0, TEXT));
+                    if matches!(setup.seats[i], Seat::Machine(_)) {
+                        let press = Press::Menu(Choice::Character(i));
+                        let mut cell = line.spawn((button(press), card(110.0, 34.0)));
+                        cell.with_child(text(setup.characters[i].name(), 15.0, TEXT));
+                    }
                 });
             }
         });
@@ -316,6 +323,9 @@ pub fn set_up(
             Choice::Seat(PLAYER_SEAT) => {}
             Choice::Seat(i) => plan.0.seats[i] = next(&kinds, plan.0.seats[i], back),
             Choice::Team(i) => plan.0.teams[i] = next(&[0, 1, 2, 3, 4], plan.0.teams[i], back),
+            Choice::Character(i) => {
+                plan.0.characters[i] = next(&Character::ALL, plan.0.characters[i], back);
+            }
             Choice::Land => {
                 let seed = plan.0.seed;
                 plan.0.seed = if back {

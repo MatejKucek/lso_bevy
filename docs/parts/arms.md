@@ -50,4 +50,4 @@ ammunition say what is set. The line about the selection counts experienced unit
 - An EMP stops land vehicles, too, but neither ships nor aircraft; those only lose radar and jammer. Mines of the C# version need an engineer; here the infantry with mines does it all.
 - Interceptors aim ahead properly, and none is wasted on an ICBM that is still climbing.
 - No cruise missile fits a stock unit yet, so its rounds are not to be had. EMP comes from bombs.
-- Orbital weapons are in `orbital.md`. No damage from fallout. The machine does not use any of this yet.
+- Orbital weapons are in `orbital.md`. No damage from fallout. Of all this the machine uses rockets, missile defence and turrets.

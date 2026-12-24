@@ -1,7 +1,7 @@
 use super::super::base::{self, Rules};
 use super::super::fight::Gun;
 use super::super::orders::Command;
-use super::super::outcome::{Level, Seat, Setup};
+use super::super::outcome::{Character, Level, Seat, Setup};
 use super::super::rounds::Target;
 use super::super::scenario;
 use super::super::terrain::Terrain;
@@ -421,7 +421,10 @@ fn the_machine_makes_friends_against_somebody_stronger() {
             unit(&mut sim, UnitKind::WORKER, owner, at);
         }
     }
-    sim.world.resource_mut::<Rules>().machine[1..3].fill(true);
+    let rules = &mut *sim.world.resource_mut::<Rules>();
+    rules.machine[1..3].fill(true);
+    // The others only know what they have seen; this is about the way of the old one.
+    rules.character[1..3].fill(Character::Old);
     sim.step();
     let offer = |to: u8, pact| Job::Offer { owner: 0, to, pact };
     order(&mut sim, offer(1, Pact::Alliance));
