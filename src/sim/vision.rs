@@ -23,6 +23,9 @@ const ROOF: f32 = 14.0;
 const BODY: f32 = 2.0;
 /// Every side's view is worked out anew this often.
 const EVERY: u32 = 8;
+/// From at least this many cells a side looks around in one tick. If it has more of them than that, they are spread
+/// over the ticks until its next turn, so that no tick has to do all the work of a large army.
+const SLICE: usize = 1024;
 /// Ticks between two sweeps of a radar.
 const SWEEP: u32 = 8;
 /// How far a building site sees.
@@ -40,8 +43,13 @@ pub struct Vision {
     ground: Vec<f32>,
     /// The farthest that anybody sees from each cell, in eighths of a metre, and the height of those eyes.
     eyes: Vec<AtomicU32>,
+    /// Bits of the owners who have found a cell in the view that is being worked out.
     mark: Vec<AtomicU8>,
-    viewers: Vec<(u32, f32, f32)>,
+    /// For each owner the cells somebody looks from, how far and from what height; and how many of them are done.
+    viewers: [Vec<(u32, f32, f32)>; OWNERS],
+    done: [usize; OWNERS],
+    /// Bits of the owners whose view is being worked out.
+    busy: u8,
     /// Bits of the owners who see anything at all.
     awake: u8,
     disc: Vec<Ray>,
@@ -71,7 +79,9 @@ impl Vision {
             ground: vec![0.0; count],
             eyes: (0..count).map(|_| AtomicU32::new(0)).collect(),
             mark: (0..count).map(|_| AtomicU8::new(0)).collect(),
-            viewers: Vec::new(),
+            viewers: default(),
+            done: [0; OWNERS],
+            busy: 0,
             awake: 0,
             disc: disc((FARTHEST / CELL) as i32),
         };
@@ -127,15 +137,23 @@ impl Vision {
         self.eyes[self.index(p)].fetch_max(value, Relaxed);
     }
 
+    fn mark(&self, cell: usize, bit: u8) {
+        let mark = &self.mark[cell];
+        // Most are marked already, and looking is cheaper than writing.
+        if mark.load(Relaxed) & bit == 0 {
+            mark.fetch_or(bit, Relaxed);
+        }
+    }
+
     /// Marks everything around this place, as it is seen from straight above.
-    fn look_down(&self, at: Vec2, reach: f32) {
+    fn look_down(&self, at: Vec2, reach: f32, bit: u8) {
         let lo = ((at - reach) / CELL).floor().as_ivec2().max(IVec2::ZERO);
         let hi = ((at + reach) / CELL).floor().as_ivec2().min(self.size - 1);
         for y in lo.y..=hi.y {
             for x in lo.x..=hi.x {
                 let middle = (ivec2(x, y).as_vec2() + 0.5) * CELL;
                 if middle.distance_squared(at) <= reach * reach {
-                    self.mark[(y * self.size.x + x) as usize].store(1, Relaxed);
+                    self.mark((y * self.size.x + x) as usize, bit);
                 }
             }
         }
@@ -143,7 +161,13 @@ impl Vision {
 
     /// Marks what is seen from the middle of a cell: a cell is hidden if one in front of it stands higher
     /// in the view.
-    fn sweep(&self, from: u32, reach: f32, eyes: f32, smoke: &Smoke, scratch: &mut Scratch) {
+    fn sweep(
+        &self,
+        (from, reach, eyes): (u32, f32, f32),
+        bit: u8,
+        smoke: &Smoke,
+        scratch: &mut Scratch,
+    ) {
         let middle = ivec2(from as i32 % self.size.x, from as i32 / self.size.x);
         let eyes = self.ground[from as usize] + eyes;
         let Scratch { slope, clouds } = scratch;
@@ -169,13 +193,13 @@ impl Vision {
             if clouds.iter().any(smoky) {
                 // Nothing within or behind smoke is seen, except at arm's length.
                 if ray.distance < CELL * 1.5 {
-                    self.mark[i].store(1, Relaxed);
+                    self.mark(i, bit);
                 }
                 slope.push(f32::MAX);
                 continue;
             }
             if (ground + BODY) / away >= before || ray.distance < CELL * 1.5 {
-                self.mark[i].store(1, Relaxed);
+                self.mark(i, bit);
             }
             slope.push(before.max(ground / away));
         }
@@ -216,7 +240,7 @@ fn disc(radius: i32) -> Vec<Ray> {
         .collect()
 }
 
-/// Works out what one side sees, another one each tick.
+/// Works out what one side sees, beginning with another one each tick.
 pub fn look(
     nav: Res<Nav>,
     land: Res<Land>,
@@ -233,14 +257,16 @@ pub fn look(
     if vision.open {
         return;
     }
-    // In the first tick everybody opens their eyes.
-    let owners = if nav.tick <= 1 {
+    // In the first tick, which is number 2, everybody opens their eyes.
+    let first = nav.tick <= 2;
+    let owners = if first {
         0..OWNERS as u8
     } else {
         let owner = (nav.tick % EVERY) as u8;
         owner..owner + 1
     };
     for owner in owners {
+        let bit = 1 << owner;
         vision.eyes.par_iter_mut().with_min_len(8192).for_each(|e| {
             *e.get_mut() = 0;
         });
@@ -277,10 +303,9 @@ pub fn look(
             }
         }
         for (at, reach) in orbit.eyes(owner) {
-            vision.look_down(at, reach);
+            vision.look_down(at, reach, bit);
             nobody = false;
         }
-        let bit = 1 << owner;
         if nobody && vision.awake & bit == 0 {
             continue;
         }
@@ -289,33 +314,56 @@ pub fn look(
         } else {
             vision.awake | bit
         };
-        let mut viewers = std::mem::take(&mut vision.viewers);
+        vision.busy |= bit;
+        vision.done[owner as usize] = 0;
+        let viewers = &mut vision.viewers[owner as usize];
         viewers.clear();
         viewers.extend(vision.eyes.iter_mut().zip(0..).filter_map(|(e, i)| {
             let value = *e.get_mut();
             (value > 0).then(|| (i, (value >> 12) as f32 / 8.0, (value & 4095) as f32))
         }));
+    }
+
+    let mut ready = 0;
+    for owner in 0..OWNERS {
+        let bit = 1 << owner;
+        if vision.busy & bit == 0 {
+            continue;
+        }
         let view = &*vision;
-        viewers
+        let (all, from) = (&view.viewers[owner], view.done[owner]);
+        let slice = SLICE.max(all.len().div_ceil(EVERY as usize));
+        let to = if first {
+            all.len()
+        } else {
+            all.len().min(from + slice)
+        };
+        all[from..to]
             .par_iter()
             .with_min_len(16)
-            .for_each_init(Scratch::default, |scratch, (cell, reach, eyes)| {
-                view.sweep(*cell, *reach, *eyes, &smoke, scratch)
+            .for_each_init(Scratch::default, |scratch, viewer| {
+                view.sweep(*viewer, bit, &smoke, scratch)
             });
-        viewers.clear();
-        vision.viewers = viewers;
-        (&mut vision.visible, &mut vision.known, &mut vision.mark)
-            .into_par_iter()
-            .with_min_len(8192)
-            .for_each(|(visible, known, mark)| {
-                if std::mem::take(mark.get_mut()) != 0 {
-                    *visible |= bit;
-                    *known |= bit;
-                } else {
-                    *visible &= !bit;
-                }
-            });
+        let finished = to == all.len();
+        vision.done[owner] = to;
+        if finished {
+            vision.busy &= !bit;
+            ready |= bit;
+        }
     }
+    if ready == 0 {
+        return;
+    }
+    (&mut vision.visible, &mut vision.known, &mut vision.mark)
+        .into_par_iter()
+        .with_min_len(8192)
+        .for_each(|(visible, known, mark)| {
+            let mark = mark.get_mut();
+            let found = *mark & ready;
+            *mark &= !ready;
+            *visible = *visible & !ready | found;
+            *known |= found;
+        });
 }
 
 /// A radar, sonar or jammer.

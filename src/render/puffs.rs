@@ -107,7 +107,8 @@ const SIZES: [usize; 3] = [512, 4096, 24_576];
 pub struct Puffs {
     buffer: Handle<ShaderBuffer>,
     meshes: [Entity; 3],
-    order: Vec<(f32, u32)>,
+    /// For each one how near it is, and below that its number in the list.
+    order: Vec<u64>,
     sorted: Vec<Puff>,
 }
 
@@ -175,14 +176,16 @@ impl Puffs {
         self.order.extend(list.iter().zip(0..).map(|(p, i)| {
             // Marks lie below everything.
             let far = if p.is_mark() { 1e12 } else { 0.0 };
-            (far + p.at.distance_squared(eye), i)
+            let far = far + p.at.distance_squared(eye);
+            // The bits of positive numbers are in the same order as the numbers, and whole ones are sorted faster.
+            u64::from(!far.to_bits()) << 32 | i
         }));
-        self.order.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+        self.order.sort_unstable();
         // If there are too many the farthest are left out.
         let extra = self.order.len().saturating_sub(SIZES[2]);
         self.sorted.clear();
         let order = self.order[extra..].iter();
-        self.sorted.extend(order.map(|o| list[o.1 as usize]));
+        self.sorted.extend(order.map(|o| list[*o as u32 as usize]));
         let size = SIZES.iter().position(|s| *s >= self.sorted.len());
         let size = size.filter(|_| !self.sorted.is_empty());
         for (i, id) in self.meshes.iter().enumerate() {

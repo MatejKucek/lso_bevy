@@ -80,35 +80,32 @@ A run with `repeatable` gives the same battle bit for bit, whatever the number o
 
 ## Numbers
 
-23 December 2026, i7-13700, RTX 3060, 1920 × 1080, 4× MSAA, one run each with above-normal priority while other
-programs were using most of the processor. Milliseconds. They are from the version before ships, aircraft, base works, special weapons, research, maps, battle groups, satellites and weather; measured
-in turns with and without each part, ships add 0.5 ms and base works 1 ms to the tick of the battle below. The tables
-will be measured again when all parts are in.
+24 December 2026, i7-13700, RTX 3060, 1920 × 1080, 4× MSAA, above-normal priority, no other program busy. Milliseconds.
 
-A tick with 100,000 units, on the 10 km course of the C# bench (`SpiralPush`, `NavGoals`), budget 50:
+A tick with 100,000 units, on the 10 km course of the C# bench (`SpiralPush`, `NavGoals`), budget 50, one run each:
 
 | | Bevy average | p95 | p99 | C# average | p95 | p99 |
 |---|---|---|---|---|---|---|
-| all to one point (`spiral`) | 18.4 | 22.8 | 26.1 | 49.7 | 51.5 | 53.0 |
-| everybody to a place of his own (`goals`) | 19.9 | 22.5 | 23.8 | 35.8 | 39.0 | 47.2 |
-| two armies in battle (`clash`) | 13.7 | 14.8 | 15.2 | not measured | | |
-| the same with a working base behind each (`war`) | 14.0 | 15.1 | 15.8 | not measured | | |
+| all to one point (`spiral`) | 23.4 | 26.1 | 28.0 | 49.7 | 51.5 | 53.0 |
+| everybody to a place of his own (`goals`) | 23.5 | 26.8 | 28.4 | 35.8 | 39.0 | 47.2 |
+| two armies in battle (`clash`) | 19.1 | 21.6 | 22.8 | not measured | | |
+| the same with a working base behind each (`war`) | 21.3 | 25.1 | 27.0 | not measured | | |
 
-This is not a comparison of equals. The C# version knows ships, aircraft, roads and much more, and pays for
-some of it in every tick. The Bevy numbers contain searching for targets (about 5 ms), which the C# bench does not list.
-In `goals` the C# version still had 74,000 units waiting for a route at the end, this one none.
+This is not a comparison of equals: the two do not do the same work in a tick. In `goals` the C# version still had 74,000
+units waiting for a route at the end, this one none. With other programs using the whole processor these ticks take about
+4 ms more. All that came after the economy (sight, fog, radar, ships, aircraft and the rest) costs about 5 ms.
 
-A frame, with the simulation running beside it:
+A frame, with the simulation running beside it; the first three are medians of three runs:
 
-| | drawn | p50 | p95 | p99 | graphics card | tick p95 |
-|---|---|---|---|---|---|---|
-| `shot map`, 100,000 units | 106,000 | 10.3 | 12.2 | 13.1 | 6.1 | 21.8 |
-| `shot clash`, 100,000 units | 121,000 | 11.5 | 14.1 | 14.8 | 6.4 | 21.4 |
-| `shot front`, 20,000 units up close | 12,000 | 9.1 | 10.9 | 12.0 | 7.6 | 6.7 |
-| `shot base`, after three minutes of building | 184 | 10.0 | 11.7 | 15.9 | 6.4 | 1.6 |
+| | p50 | p95 | p99 | graphics card |
+|---|---|---|---|---|
+| `shot map`, 100,000 units | 10.3 | 13.6 | 16.0 | 3.3 |
+| `shot clash`, 100,000 units | 12.4 | 16.1 | 18.7 | 5.3 |
+| `shot front`, 20,000 units up close | 9.1 | 14.1 | 16.3 | 9.9 |
+| `shot base`, one minute | 7.3 | 8.6 | 9.3 | 3.5 |
 
-The goal of the C# version is p99 ≤ 16.7; all four meet it. Frame times depend on what else uses the graphics card:
-an earlier run of `front`, with other programs busy, had a p99 of 20.1.
+The goal of the C# version is p99 ≤ 16.7. `clash` misses it by 2 ms; simulation and picture share the processor there. In
+`front` one single frame of each run takes 0.1 to 0.3 s.
 
 ## What is missing
 

@@ -383,6 +383,17 @@ pub fn draw(
     traces.effects.list.clear();
     remember(battle, &mut traces, &shapes, &eye);
     let now = time.elapsed_secs();
+    // Explosions and trails go with the clock of the game.
+    let dt = if runner.is_paused() {
+        0.0
+    } else {
+        time.delta_secs() * runner.speed()
+    };
+    traces.wrecks.retain_mut(|w| {
+        w.age += dt;
+        w.age < WRECK_STAYS
+    });
+    let wrecks = &traces.wrecks;
     let terrain = &*battle.terrain;
     let map = battle.snapshot.map.as_deref();
     let share = battle.share;
@@ -391,7 +402,16 @@ pub fn draw(
 
     let (shapes, eye_ref, empty) = (&*shapes, &eye, mass.lists());
     let (empty, chosen, engineers) = (&empty, &selection.units, &*engineers);
-    let made: Vec<(Lists, Heap)> = ComputeTaskPool::get().scope(|scope| {
+    let made: Vec<(Lists, Heap, Vec<Puff>)> = ComputeTaskPool::get().scope(|scope| {
+        for chunk in wrecks.chunks(1024) {
+            scope.spawn(async move {
+                let (mut lists, mut soft) = (empty.clone(), Vec::new());
+                for wreck in chunk {
+                    show_wreck(wreck, shapes, eye_ref, &mut lists, &mut soft);
+                }
+                (lists, Heap::default(), soft)
+            });
+        }
         for chunk in units.chunks(2048) {
             scope.spawn(async move {
                 let mut lists = empty.clone();
@@ -539,23 +559,22 @@ pub fn draw(
                         heap.icons.push(Icon::bar(spot, wide, left));
                     }
                 }
-                (lists, heap)
+                (lists, heap, Vec::new())
             });
         }
     });
-    let (mut parts, heaps): (Vec<Lists>, Vec<Heap>) = made.into_iter().unzip();
+    let (mut parts, mut heaps) = (Vec::new(), Vec::new());
+    for (lists, heap, soft) in made {
+        parts.push(lists);
+        heaps.push(heap);
+        traces.effects.list.extend(soft);
+    }
     let mut under = Vec::new();
     let mut over = Vec::new();
     building_signs(battle, &selection, &eye, &mut under, &mut over);
     let mut extra = mass.lists();
     let seen = |p: Vec2| battle.snapshot.visible_to(friends, p);
     let rounds = battle.snapshot.rounds.iter();
-    // Explosions and trails go with the clock of the game.
-    let dt = if runner.is_paused() {
-        0.0
-    } else {
-        time.delta_secs() * runner.speed()
-    };
     // An ICBM is seen by everybody.
     let shown =
         |r: &&RoundView| friends >> r.owner & 1 != 0 || r.weapon == Weapon::Icbm || seen(r.at.xz());
@@ -814,59 +833,58 @@ fn show_traces(traces: &mut Traces, dt: f32, shapes: &Shapes, eye: &Eye, lists: 
         t.age += dt;
         landed < 0.35
     });
-    traces.wrecks.retain_mut(|w| {
-        w.age += dt;
-        let look = &shapes.looks[w.kind.index()];
-        let model = shapes.levels[look.body];
-        if let Some(pixels) = eye.pixels(w.at, look.size) {
-            let level = LEVEL_PIXELS
-                .iter()
-                .position(|p| pixels > *p)
-                .unwrap_or(LEVELS - 1);
-            // Ships go down where they are, and what was in the air falls.
-            let sunk = if w.kind.sails() {
-                (w.age / 9.0).powi(2) * look.size
+}
+
+fn show_wreck(w: &Wreck, shapes: &Shapes, eye: &Eye, lists: &mut Lists, soft: &mut Vec<Puff>) {
+    let look = &shapes.looks[w.kind.index()];
+    let model = shapes.levels[look.body];
+    if let Some(pixels) = eye.pixels(w.at, look.size) {
+        let level = LEVEL_PIXELS
+            .iter()
+            .position(|p| pixels > *p)
+            .unwrap_or(LEVELS - 1);
+        // Ships go down where they are, and what was in the air falls.
+        let sunk = if w.kind.sails() {
+            (w.age / 9.0).powi(2) * look.size
+        } else {
+            ((w.age - WRECK_STAYS + 5.0) / 5.0).max(0.0) * look.size
+        };
+        let falls = (w.height - 4.9 * w.age * w.age).max(0.0);
+        let at = w.at + Vec3::Y * (falls - sunk);
+        if w.kind.is_person() {
+            if level == BOX {
+                return;
+            }
+            let (a, b, mix) = DEATH.once(w.age);
+            let tint = Tint::new(COLORS[w.owner as usize] * 0.4, 0.0);
+            lists[model[level]].push(Copy::new(at, w.yaw, 1.0, tint).posed(a, b, mix));
+        } else {
+            let tint = Tint::new(Vec3::splat(0.01), 0.0);
+            lists[model[level]].push(Copy::new(at, w.yaw, 1.0, tint));
+            // Over every third a column of smoke, thinner with time.
+            let puffs = if w.at.x.to_bits().is_multiple_of(3) && pixels > 2.0 {
+                12
             } else {
-                ((w.age - WRECK_STAYS + 5.0) / 5.0).max(0.0) * look.size
+                0
             };
-            let falls = (w.height - 4.9 * w.age * w.age).max(0.0);
-            let at = w.at + Vec3::Y * (falls - sunk);
-            if w.kind.is_person() {
-                if level == BOX {
-                    return w.age < WRECK_STAYS;
-                }
-                let (a, b, mix) = DEATH.once(w.age);
-                let tint = Tint::new(COLORS[w.owner as usize] * 0.4, 0.0);
-                lists[model[level]].push(Copy::new(at, w.yaw, 1.0, tint).posed(a, b, mix));
-            } else {
-                let tint = Tint::new(Vec3::splat(0.01), 0.0);
-                lists[model[level]].push(Copy::new(at, w.yaw, 1.0, tint));
-                // Over every third a column of smoke, thinner with time.
-                let puffs = if w.at.x.to_bits() % 3 == 0 && pixels > 2.0 {
-                    12
-                } else {
-                    0
-                };
-                // Under it the fire that it comes from.
-                if puffs > 0 && w.age < WRECK_STAYS * 0.6 && at.y >= w.at.y - look.size * 0.3 {
-                    let flicker = 0.8 + 0.2 * (w.age * 11.0 + w.yaw).sin();
-                    let size = look.size * 0.42 * flicker;
-                    let place = at + Vec3::Y * look.size * 0.45;
-                    soft.push(Puff::new(place, size, FIRE, 0.7, 7.0, w.age * 1.7));
-                }
-                for i in 0..puffs {
-                    let t = (w.age * 0.22 + i as f32 / puffs as f32).fract();
-                    let lasts = if w.kind.sails() { 14.0 } else { WRECK_STAYS };
-                    let fade = (1.0 - w.age / lasts).max(0.0);
-                    let drift = vec3(t * 5.0, 1.5 + t * 16.0, (i as f32 * 2.4).sin() * t * 1.5);
-                    let size = look.size * (0.30 + t * 0.85);
-                    let cover = (1.0 - t) * (t * 8.0).min(1.0) * fade * 0.75;
-                    let turn = i as f32 * 1.9 + w.yaw + t;
-                    let from = at.with_y(at.y.max(w.at.y - look.size));
-                    soft.push(Puff::new(from + drift, size, SOOT, cover, 0.0, turn));
-                }
+            // Under it the fire that it comes from.
+            if puffs > 0 && w.age < WRECK_STAYS * 0.6 && at.y >= w.at.y - look.size * 0.3 {
+                let flicker = 0.8 + 0.2 * (w.age * 11.0 + w.yaw).sin();
+                let size = look.size * 0.42 * flicker;
+                let place = at + Vec3::Y * look.size * 0.45;
+                soft.push(Puff::new(place, size, FIRE, 0.7, 7.0, w.age * 1.7));
+            }
+            for i in 0..puffs {
+                let t = (w.age * 0.22 + i as f32 / puffs as f32).fract();
+                let lasts = if w.kind.sails() { 14.0 } else { WRECK_STAYS };
+                let fade = (1.0 - w.age / lasts).max(0.0);
+                let drift = vec3(t * 5.0, 1.5 + t * 16.0, (i as f32 * 2.4).sin() * t * 1.5);
+                let size = look.size * (0.30 + t * 0.85);
+                let cover = (1.0 - t) * (t * 8.0).min(1.0) * fade * 0.75;
+                let turn = i as f32 * 1.9 + w.yaw + t;
+                let from = at.with_y(at.y.max(w.at.y - look.size));
+                soft.push(Puff::new(from + drift, size, SOOT, cover, 0.0, turn));
             }
         }
-        w.age < WRECK_STAYS
-    });
+    }
 }

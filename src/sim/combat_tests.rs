@@ -74,6 +74,46 @@ fn hills_hide_what_is_behind_them() {
     assert_eq!(vision.at(vec2(620.0, 512.0)) & 1, 1);
 }
 
+/// A side with somebody in very many places needs several ticks to look around, and sees the same.
+#[test]
+fn a_large_army_sees_the_same_in_several_ticks() {
+    let chunks = IVec2::splat(16);
+    let hills = Terrain::from_heights(chunks, |p| {
+        10.0 + 9.0 * ((p.x / 90.0).sin() + (p.y / 70.0).cos())
+    });
+    let land = Land::new(Arc::new(hills), Vec::new());
+    let settings = Settings {
+        threads: 4,
+        nav_threads: 2,
+        repeatable: true,
+        unit_limit: 0,
+    };
+    let mut sim = Sim::new(land, chunks, settings);
+    let rifle = UnitKind::find(Chassis::LightInfantry, "Rifle").unwrap();
+    let cell = vision::CELL;
+    let men = (0..26 * 64).map(|i| {
+        let at = (ivec2(i % 26, i / 26).as_vec2() + 0.5) * cell;
+        base::unit(rifle, 0, at, 0.0)
+    });
+    let men: Vec<_> = men.collect();
+    let men: Vec<Entity> = sim.world.spawn_batch(men).collect();
+    // In the first tick everybody looks at once.
+    sim.step();
+    let once = sim.world.resource::<Vision>().visible.clone();
+    let seen = once.iter().filter(|v| **v & 1 != 0).count();
+    assert!(seen > 1664 && seen < 4000, "{seen} cells");
+    run(&mut sim, 1.0);
+    assert!(sim.world.resource::<Vision>().visible == once);
+    // All gone but one: the rest is dark after the next look.
+    for id in &men[1..] {
+        sim.world.despawn(*id);
+    }
+    run(&mut sim, 1.0);
+    let left = sim.world.resource::<Vision>().visible.iter();
+    let left = left.filter(|v| **v & 1 != 0).count();
+    assert!(left > 0 && left < 400, "{left} cells");
+}
+
 #[test]
 fn direct_fire_needs_a_free_line_and_shells_do_not() {
     let fight = |role: &str| {
