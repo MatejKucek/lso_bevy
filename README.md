@@ -46,7 +46,7 @@ applies to them. Many other models and textures are made from purchased packs. T
 | Targets, turrets, guns, missiles, artillery, armour table, all units and weapons with the numbers of C# | `src/sim/fight.rs`, `rounds.rs`, `weapons.rs`, `units.rs` | |
 | Kinds of ammunition, smoke, mines, missile defence, ICBMs, stances, experience | `src/sim/arms.rs`, `ammo.rs`, `mines.rs`, `defence.rs`, `smoke.rs` | [arms](docs/parts/arms.md) |
 | 66 steps of research, four regimes, war, peace, alliances, gifts, up to eight players | `src/sim/nation` | [nation](docs/parts/nation.md) |
-| Eight maps from 2 to 32 km: rivers, mountains, islands, forests, towns | `src/sim/maps.rs`, `relief.rs`, `city.rs`, `src/render/land.rs` | [maps](docs/parts/maps.md) |
+| The Earth and 13 other maps from 2 to 32 km, four climates: rivers, mountains, islands, forests, towns | `src/sim/maps.rs`, `earth.rs`, `relief.rs`, `city.rs`, `src/render/land.rs` | [maps](docs/parts/maps.md) |
 | Battle groups, fronts, operations, ferries, templates for bases, own unit designs | `src/sim/groups.rs`, `fronts.rs`, `operations.rs`, `ferry.rs`, `layouts.rs`, `designs.rs` | [command](docs/parts/command.md) |
 | Launch pads, satellites that see, burn, bomb or hunt, and their defence | `src/sim/orbital`, `src/game/orbital.rs` | [orbital](docs/parts/orbital.md) |
 | Goods, money, people, production, pits, workers and trucks | `src/sim/economy.rs`, `work.rs`, `pit.rs` | below |
@@ -114,6 +114,6 @@ The goal of the C# version is p99 ≤ 16.7. `clash` misses it by 2 ms; simulatio
 ## What is missing
 
 All large systems of the C# version have a part here, but not every part is whole: what each one leaves out is written at
-its end in `docs/parts`. The largest gaps are the real maps (World, Europe) and what the computer players do not do yet
+its end in `docs/parts`. The largest gaps are the map of Europe and what the computer players do not do yet
 (walls, submarines, carriers, paratroopers, help for allies). The C# version has neither sound nor saved games, so they are
 not here either.

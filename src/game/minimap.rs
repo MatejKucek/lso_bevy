@@ -6,7 +6,7 @@ use super::select::Pointer;
 use super::{Battle, PLAYER, orbital};
 use crate::render::units::COLORS;
 use crate::sim::OWNERS;
-use crate::sim::terrain::{STEP, Terrain};
+use crate::sim::terrain::Terrain;
 use bevy::asset::RenderAssetUsages;
 use bevy::math::{ivec2, vec2};
 use bevy::prelude::*;
@@ -77,15 +77,44 @@ pub fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
     });
 }
 
-fn side_of(terrain: &Terrain) -> f32 {
-    (terrain.steps * STEP) as f32
+/// How the land lies in a square picture: a map that is wider than high has a free strip above and below it.
+#[derive(Clone, Copy)]
+pub struct Fit {
+    /// Pixels to a metre.
+    pub scale: f32,
+    /// Pixel of the corner of the map.
+    pub corner: Vec2,
+    size: Vec2,
 }
 
+impl Fit {
+    pub fn new(size: Vec2, side: usize) -> Self {
+        let scale = side as f32 / size.max_element();
+        Self {
+            scale,
+            corner: (Vec2::splat(side as f32) - size * scale) * 0.5,
+            size,
+        }
+    }
+
+    pub fn pixel(&self, place: Vec2) -> Vec2 {
+        self.corner + place * self.scale
+    }
+
+    /// The place under a pixel, unless that is beside the map.
+    pub fn place(&self, pixel: Vec2) -> Option<Vec2> {
+        let p = (pixel - self.corner) / self.scale;
+        (p.cmpge(Vec2::ZERO).all() && p.cmplt(self.size).all()).then_some(p)
+    }
+}
+
+/// What lies beside the map.
+pub const BESIDE: [u8; 4] = [10, 12, 14, 255];
+
 /// Place in the world under this point of the window, if that is on the map.
-fn under(window: &Window, at: Vec2, side: f32) -> Option<Vec2> {
+fn under(window: &Window, at: Vec2, size: Vec2) -> Option<Vec2> {
     let corner = vec2(MARGIN, window.height() - MARGIN - SIDE as f32);
-    let share = (at - corner) / SIDE as f32;
-    (share.min_element() >= 0.0 && share.max_element() < 1.0).then(|| share * side)
+    Fit::new(size, SIDE).place(at - corner)
 }
 
 /// On the map the pointer is where the map says, and the left button moves the camera.
@@ -97,8 +126,8 @@ pub fn point(
     mut pointer: ResMut<Pointer>,
     mut rig: Single<&mut Rig>,
 ) {
-    let side = side_of(&battle.terrain);
-    let place = window.and_then(|w| under(*w, w.cursor_position()?, side));
+    let size = battle.terrain.size();
+    let place = window.and_then(|w| under(*w, w.cursor_position()?, size));
     pointer.on_map = place.is_some();
     if !buttons.pressed(MouseButton::Left) {
         map.dragged = false;
@@ -120,39 +149,45 @@ pub fn point(
 
 /// Colours of the land seen from above, from this row on.
 fn paint(terrain: &Terrain, first: usize, out: &mut [[u8; 4]]) {
-    let scale = side_of(terrain) / SIDE as f32;
+    let fit = Fit::new(terrain.size(), SIDE);
     for (i, texel) in out.iter_mut().enumerate() {
-        let p = (vec2((i % SIDE) as f32, (first + i / SIDE) as f32) + 0.5) * scale;
+        let Some(p) = fit.place(vec2((i % SIDE) as f32, (first + i / SIDE) as f32) + 0.5) else {
+            *texel = BESIDE;
+            continue;
+        };
         let height = terrain.height(p);
-        *texel = color(height, terrain.top(p) - height, terrain.normal(p));
+        let wet = terrain.top(p) - height;
+        *texel = color(height, wet, terrain.normal(p), terrain.clime(p));
     }
 }
 
 /// The colour of land at this height, of which so much is under water.
-fn color(height: f32, wet: f32, normal: Vec3) -> [u8; 4] {
+/// The climate is that of `Terrain::clime`.
+pub fn color(height: f32, wet: f32, normal: Vec3, clime: Vec3) -> [u8; 4] {
     if wet > 0.3 {
         let deep = (wet / 12.0).min(1.0);
         return rgb(vec3(0.10, 0.20, 0.27).lerp(vec3(0.04, 0.10, 0.16), deep));
     }
     // Slopes towards the upper left are light.
     let light = 0.75 + (normal.x * -0.5 + normal.z * -0.5) * 1.1;
+    let [dry, cold, ash] = clime.to_array();
     let high = (height / 180.0).clamp(0.0, 1.0);
-    rgb(vec3(0.25, 0.29, 0.19).lerp(vec3(0.42, 0.40, 0.37), high) * light.clamp(0.35, 1.3))
+    let low = vec3(0.25, 0.29, 0.19)
+        .lerp(vec3(0.55, 0.42, 0.26), dry)
+        .lerp(vec3(0.17, 0.21, 0.14), ash);
+    let rock = vec3(0.42, 0.40, 0.37)
+        .lerp(vec3(0.50, 0.30, 0.20), dry)
+        .lerp(vec3(0.16, 0.15, 0.16), ash);
+    // As in `ground.wesl`: the colder, the lower the snow begins.
+    let line = SNOW.lerp(SNOW_COLD, cold);
+    let snow = ((height - line) / 70.0).clamp(0.0, 1.0) * (normal.y * 3.0 - 1.6).clamp(0.0, 1.0);
+    let land = low.lerp(rock, high).lerp(Vec3::splat(0.74), snow);
+    rgb(land * light.clamp(0.35, 1.3))
 }
 
-/// The same picture of heights `step` metres apart, `side` in a row.
-pub fn shade(heights: &[f32], side: usize, step: f32) -> Vec<[u8; 4]> {
-    let at = |x: usize, y: usize| heights[y.min(side - 1) * side + x.min(side - 1)];
-    (0..heights.len())
-        .map(|i| {
-            let (x, y) = (i % side, i / side);
-            let across = at(x.saturating_sub(1), y) - at(x + 1, y);
-            let down = at(x, y.saturating_sub(1)) - at(x, y + 1);
-            let normal = vec3(across, 2.0 * step, down).normalize();
-            color(heights[i], -heights[i], normal)
-        })
-        .collect()
-}
+/// Height at which snow begins to lie, and that where it is as cold as can be.
+const SNOW: f32 = 235.0;
+const SNOW_COLD: f32 = -45.0;
 
 fn rgb(color: Vec3) -> [u8; 4] {
     let c = (color.clamp(Vec3::ZERO, Vec3::ONE) * 255.0).as_u8vec3();
@@ -172,8 +207,8 @@ pub fn draw(
     if map.part == 0 && map.since < EVERY {
         return;
     }
-    let side = side_of(&battle.terrain);
-    let scale = SIDE as f32 / side;
+    let fit = Fit::new(battle.terrain.size(), SIDE);
+    let (scale, far) = (fit.scale, battle.terrain.size().max_element() * 3.0);
     let state = &battle.snapshot;
     if map.part == 0 {
         map.since = 0.0;
@@ -188,7 +223,7 @@ pub fn draw(
         if (u.seen.eyes | u.seen.found) & friends != 0 {
             let half = if u.unit.kind.is_person() { 0.5 } else { 0.8 };
             let color = colors[u.unit.owner as usize];
-            block(&mut map.paper, u.at * scale, Vec2::splat(half), color);
+            block(&mut map.paper, fit.pixel(u.at), Vec2::splat(half), color);
         }
     }
     map.part = (map.part + 1) % PARTS;
@@ -196,7 +231,7 @@ pub fn draw(
         return;
     }
     orbital::on_map(state, &space, scale, |p, color| {
-        block(&mut map.paper, p * scale, Vec2::ZERO, color);
+        block(&mut map.paper, fit.pixel(p), Vec2::ZERO, color);
     });
 
     // What the camera shows.
@@ -211,10 +246,10 @@ pub fn draw(
         let long = if way.y < -0.02 {
             -ray.origin.y / way.y
         } else {
-            side * 3.0
+            far
         };
-        let p = ray.origin + way * long.min(side * 3.0);
-        Some(vec2(p.x, p.z) * scale)
+        let p = ray.origin + way * long.min(far);
+        Some(fit.pixel(vec2(p.x, p.z)))
     });
     for i in 0..4 {
         if let (Some(a), Some(b)) = (corners[i], corners[(i + 1) % 4]) {
@@ -240,12 +275,18 @@ fn draw_land(battle: &Battle, map: &mut Minimap) {
     }
     let state = &battle.snapshot;
     let friends = state.relations.friends[PLAYER as usize];
-    let cells = state.cells.as_uvec2();
-    let (wide, high) = (cells.x as usize, cells.y as usize);
+    let fit = Fit::new(battle.terrain.size(), SIDE);
+    let share = state.cells.as_vec2() / battle.terrain.size();
+    let wide = state.cells.x as usize;
     for (y, row) in map.paper.chunks_exact_mut(SIDE).enumerate() {
         let land = &map.land[y * SIDE..(y + 1) * SIDE];
         for (x, texel) in row.iter_mut().enumerate() {
-            let cell = y * high / SIDE * wide + x * wide / SIDE;
+            let Some(p) = fit.place(vec2(x as f32, y as f32) + 0.5) else {
+                *texel = BESIDE;
+                continue;
+            };
+            let cell = (p * share).as_uvec2();
+            let cell = cell.y as usize * wide + cell.x as usize;
             let light = match (state.visible.get(cell), state.known.get(cell)) {
                 (Some(v), _) if v & friends != 0 => 256,
                 (_, Some(k)) if k & friends != 0 => 140,
@@ -256,16 +297,16 @@ fn draw_land(battle: &Battle, map: &mut Minimap) {
             *texel = [c[0], c[1], c[2], 255];
         }
     }
-    let scale = SIDE as f32 / side_of(&battle.terrain);
+    let scale = fit.scale;
     for pit in &state.pits {
         let half = Vec2::splat(pit.radius * 0.7 * scale);
-        block(&mut map.paper, pit.at * scale, half, [92, 66, 44, 255]);
+        block(&mut map.paper, fit.pixel(pit.at), half, [92, 66, 44, 255]);
     }
     for (_, b, _) in &state.buildings {
         if b.noticed & friends != 0 {
             let half = (b.kind.def().half * scale).max(Vec2::splat(1.5));
             let color = shine(b.owner as usize, 0.85);
-            block(&mut map.paper, b.at * scale, half, color);
+            block(&mut map.paper, fit.pixel(b.at), half, color);
         }
     }
 }

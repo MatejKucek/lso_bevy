@@ -65,19 +65,41 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let steep = 1.0 - n.y;
     let rock = mix(top, wall, smoothstep(0.25, 0.5, steep));
 
+    // The climate: deserts, the north, and land of lava and ash.
+    var clime = vec2(0.0);
+    @if(VERTEX_UVS_B) {
+        clime = in.uv_b;
+    }
+    let arid = clamp(clime.x, 0.0, 1.0);
+    let ash = clamp(-clime.x, 0.0, 1.0);
+    let cold = clamp(clime.y, 0.0, 1.0);
+
     // Dry and lush meadows, and bare earth between them.
     let dry = grass * vec3(1.45, 1.3, 1.05) + vec3(0.012, 0.010, 0.0);
     let lush = grass * vec3(0.95, 0.95, 0.8);
     var color = mix(lush, dry, smoothstep(0.35, 0.65, wide));
     color = mix(color, sand * vec3(0.72, 0.62, 0.48), smoothstep(0.60, 0.75, fine * 0.6 + wide * 0.45));
+    // Sand and gravel; moss and heath, paler than grass; black sand with a little green left.
+    let desert = sand * mix(vec3(1.12, 0.86, 0.58), vec3(1.05, 0.66, 0.42), smoothstep(0.35, 0.7, wide));
+    color = mix(color, desert, smoothstep(0.15, 0.75, arid + (fine - 0.5) * 0.3));
+    color = mix(color, color * vec3(0.92, 0.88, 0.95), cold);
+    let cinder = rock * vec3(0.17, 0.16, 0.17);
+    color = mix(color, mix(cinder, lush * 0.75, smoothstep(0.5, 0.72, fine * 0.5 + wide * 0.5) * 0.7), ash);
     let stony = smoothstep(0.16, 0.30, steep + (fine - 0.5) * 0.18)
         + smoothstep(120.0, 230.0, p.y + (fine - 0.5) * 90.0) * 0.8;
-    color = mix(color, rock * vec3(0.62, 0.58, 0.54), clamp(stony, 0.0, 1.0));
-    color = mix(color, vec3(0.62, 0.65, 0.70), smoothstep(235.0, 290.0, p.y + (fine - 0.5) * 80.0) * smoothstep(0.42, 0.25, steep));
+    // In the desert the layers of the stone show in the walls.
+    let band = noise(vec2(p.y * 0.16 + (wide - 0.5) * 2.0, 9.0)) * 0.6 + noise(vec2(p.y * 0.55, 3.0)) * 0.4;
+    let red = mix(vec3(0.72, 0.36, 0.20), vec3(1.05, 0.72, 0.46), smoothstep(0.3, 0.7, band));
+    let stone = mix(mix(vec3(0.62, 0.58, 0.54), red, arid), vec3(0.20, 0.19, 0.20), ash);
+    color = mix(color, rock * stone, clamp(stony, 0.0, 1.0));
+    // The colder, the lower the snow begins (`minimap::color` does the same).
+    let line = mix(235.0, -45.0, cold);
+    let frost = smoothstep(0.0, 55.0, p.y - line + (fine - 0.5) * 80.0) * smoothstep(0.42, 0.25, steep);
+    color = mix(color, vec3(0.62, 0.65, 0.70), frost);
     // Dug ground: brown earth in layers, of which the pale ones hold little and the red ones much ore.
     let dug = smoothstep(0.02, 0.8, in.uv.x);
     let shore = (1.0 - dug) * (1.0 - smoothstep(1.2, 4.0, p.y + (fine - 0.5) * 2.5));
-    color = mix(color, sand * 0.95, shore * (1.0 - clamp(stony, 0.0, 1.0)));
+    color = mix(color, sand * mix(vec3(0.95), vec3(0.24, 0.23, 0.24), ash), shore * (1.0 - clamp(stony, 0.0, 1.0)));
     color *= mix(1.0, 0.35, smoothstep(0.3, -2.5, p.y) * (1.0 - dug));
     // Woods: moss and shade near by, from far away the tops of the trees.
     let wood = clamp(-in.uv.x, 0.0, 1.0);

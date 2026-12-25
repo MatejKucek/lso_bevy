@@ -8,7 +8,7 @@ use crate::game::overlays::{Layer, Layers};
 use crate::game::select::Selection;
 use crate::game::{Battle, PLAYER};
 use crate::sim::runner::{Snapshot, UnitView};
-use crate::sim::terrain::{STEP, Terrain};
+use crate::sim::terrain::Terrain;
 use crate::sim::units::AWACS_RADAR;
 use crate::sim::weapons::{Weapon, layer};
 use crate::sim::works::territory::{CELL, NOBODY};
@@ -58,7 +58,7 @@ fn outline(
     let Some(field) = Field::of_circles(&circles) else {
         return;
     };
-    let side = Vec2::splat((terrain.steps * STEP) as f32);
+    let side = terrain.size();
     field.trace(|a, b| {
         if a.cmpge(Vec2::ZERO).all() && a.cmplt(side).all() {
             lines.push((lifted(terrain, a), lifted(terrain, b), color));
@@ -270,8 +270,7 @@ const DEEP: f32 = 1300.0;
 fn front(state: &Snapshot, terrain: &Terrain, lines: &mut Vec<(Vec3, Vec3, Color)>) {
     let friends = state.relations.friends[PLAYER as usize];
     let enemies = state.relations.enemies(PLAYER);
-    let side = (terrain.steps * STEP) as f32;
-    let size = IVec2::splat((side / CELL).ceil() as i32);
+    let size = (terrain.size() / CELL).ceil().as_ivec2();
     let mut near = vec![[f32::MAX; 2]; (size.x * size.y) as usize];
     let mut stands = |c: IVec2, owner: u8| {
         let c = c.clamp(IVec2::ZERO, size - 1);

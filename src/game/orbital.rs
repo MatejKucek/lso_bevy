@@ -17,7 +17,7 @@ use crate::sim::orbital::{
 };
 use crate::sim::orders::Command;
 use crate::sim::runner::{Runner, Snapshot};
-use crate::sim::terrain::{STEP, Terrain};
+use crate::sim::terrain::Terrain;
 use crate::sim::weapons::Weapon;
 use bevy::math::vec3;
 use bevy::prelude::*;
@@ -117,7 +117,7 @@ pub fn is_linked(state: &Snapshot) -> bool {
 }
 
 fn map_size(terrain: &Terrain) -> Vec2 {
-    Vec2::splat((terrain.steps * STEP) as f32)
+    terrain.size()
 }
 
 /// Whether this satellite can be what is aimed at.

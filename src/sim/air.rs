@@ -1733,7 +1733,7 @@ impl Mover<'_> {
         let fast = Vec2::from(fast) * DT;
         m.tilt += (lean - m.tilt).clamp(-fast, fast);
         // Out over the edge of the map only as far as a turn takes.
-        let size = Vec2::splat((self.land.terrain.steps * super::terrain::STEP) as f32);
+        let size = self.land.terrain.size();
         let edge = if hovers { 0.0 } else { 2000.0 };
         m.at = m.at.clamp(Vec2::splat(-edge), size + edge);
         m

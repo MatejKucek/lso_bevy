@@ -11,7 +11,8 @@ use super::travel::{Mode, Order, Route};
 use super::units::{Chassis, UnitKind};
 use super::vision::Vision;
 use super::{
-    Land, OWNERS, Sea, Settings, Sim, airfield, city, course, orders, terrain::Terrain, transport,
+    Land, OWNERS, Sea, Settings, Sim, airfield, city, course, earth, orders, terrain::Terrain,
+    transport,
 };
 use crate::nav::{CHUNK, Nav, NavMap};
 use bevy::math::{IVec2, Vec2, vec2};
@@ -226,8 +227,7 @@ pub const SEATS: [Vec2; OWNERS] = [
 
 fn match_of(setup: Setup, settings: Settings) -> Sim {
     let owners: Vec<usize> = setup.owners().collect();
-    let homes = setup.map.seats(setup.seed);
-    let bases: Vec<Vec2> = owners.iter().map(|o| homes[*o]).collect();
+    let bases = setup.bases();
     let chunks = setup.map.chunks();
     let terrain = setup.map.terrain(setup.seed, &bases);
     let towns = city::towns(&setup.map);
@@ -245,7 +245,7 @@ fn match_of(setup: Setup, settings: Settings) -> Sim {
         world.resource_mut::<Outcome>().counts = true;
         let middle = chunks.as_vec2() * CHUNK as f32 * 0.5;
         for owner in owners {
-            let home = homes[owner];
+            let home = setup.home(owner);
             let front = match setup.map.map().style {
                 // Straight to the sea.
                 Style::Strait => Vec2::X * (middle.x - home.x).signum(),
@@ -263,7 +263,13 @@ fn match_of(setup: Setup, settings: Settings) -> Sim {
             world.resource_mut::<Economy>().side[owner].money = f64::from(setup.money);
             army(world, owner as u8, home + front * 230.0, front, 80, None);
             if setup.map.map().by_sea {
-                harbour(world, owner as u8, home, front);
+                harbour(world, owner as u8, home, front, None);
+            } else if setup.map.map().style == Style::World {
+                let sea = world.resource::<Sea>().0.map.clone();
+                let ocean = sea.region(earth::ocean(setup.map.extent()));
+                if let Some(out) = way_to(&sea, home, ocean) {
+                    harbour(world, owner as u8, home, out, ocean);
+                }
             }
             let mut buildings = world.query::<&mut super::Building>();
             for mut b in buildings.iter_mut(world) {
@@ -308,7 +314,7 @@ fn strait(settings: Settings) -> Sim {
             world.resource_mut::<Rules>().rally[owner] = Some(home + out * 180.0);
             settle(world, owner as u8, home, owner == 1);
             army(world, owner as u8, home + out * 230.0, out, 40, None);
-            harbour(world, owner as u8, home, out);
+            harbour(world, owner as u8, home, out, None);
         }
         let mut buildings = world.query::<&mut super::Building>();
         for mut building in buildings.iter_mut(world) {
@@ -320,8 +326,19 @@ fn strait(settings: Settings) -> Sim {
     sim
 }
 
-/// Shipyard, storage and oil rig on the coast in direction `out` of the base, and the first ships.
-fn harbour(world: &mut World, owner: u8, home: Vec2, out: Vec2) {
+/// The direction in which this water is nearest, if it is not too far for a harbour.
+fn way_to(sea: &NavMap, home: Vec2, water: Option<u32>) -> Option<Vec2> {
+    let ways = (0..32).map(|i| Vec2::from_angle(i as f32 / 32.0 * std::f32::consts::TAU));
+    let shores = ways.filter_map(|out| {
+        let away = coast(sea, home, out, water)?.distance(home);
+        (away < 2200.0).then_some((out, away))
+    });
+    Some(shores.min_by(|a, b| a.1.total_cmp(&b.1))?.0)
+}
+
+/// Shipyard, storage and oil rig on the coast in direction `out` of the base, and the first ships. `water` is the region
+/// of the sea it has to be, if there are lakes and rivers too.
+fn harbour(world: &mut World, owner: u8, home: Vec2, out: Vec2, water: Option<u32>) {
     let list = [
         (BuildingKind::Shipyard, -110.0, 2.0),
         (BuildingKind::Storage, 40.0, -2.0),
@@ -331,7 +348,7 @@ fn harbour(world: &mut World, owner: u8, home: Vec2, out: Vec2) {
         let map = world.resource::<Nav>().map.clone();
         let sea = world.resource::<Sea>().0.map.clone();
         let row = home + out.perp() * aside;
-        let Some(shore) = coast(&sea, row, out) else {
+        let Some(shore) = coast(&sea, row, out, water) else {
             continue;
         };
         // The yard as far out as it stands on land, the storage right at the water, the rig out at sea.
@@ -348,7 +365,7 @@ fn harbour(world: &mut World, owner: u8, home: Vec2, out: Vec2) {
         }
     }
     let sea = world.resource::<Sea>().0.map.clone();
-    let Some(middle) = coast(&sea, home, out) else {
+    let Some(middle) = coast(&sea, home, out, water) else {
         return;
     };
     let fleet = [
@@ -372,11 +389,11 @@ fn harbour(world: &mut World, owner: u8, home: Vec2, out: Vec2) {
     world.spawn_batch(list);
 }
 
-/// The first place on the way `out` that is deep enough for a ship.
-fn coast(sea: &NavMap, from: Vec2, out: Vec2) -> Option<Vec2> {
+/// The first place on the way `out` that is deep enough for a ship, and in this water if one is given.
+fn coast(sea: &NavMap, from: Vec2, out: Vec2, water: Option<u32>) -> Option<Vec2> {
     let way = (0..3000).map(|i| from + out * i as f32);
     way.take_while(|p| p.cmpgt(Vec2::ZERO).all() && p.cmplt(sea.size()).all())
-        .find(|p| !sea.blocked(*p))
+        .find(|p| !sea.blocked(*p) && (water.is_none() || sea.region(*p) == water))
 }
 
 fn fleets(count: usize, settings: Settings) -> Sim {

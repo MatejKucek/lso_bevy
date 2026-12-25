@@ -9,7 +9,7 @@ use crate::game::camera::ON_LAND;
 use crate::game::{Battle, PLAYER};
 use crate::sim::Building;
 use crate::sim::buildings::BuildingKind;
-use crate::sim::terrain::{STEP, Terrain};
+use crate::sim::terrain::Terrain;
 use crate::sim::vision;
 use crate::sim::works::roads::{DECK, HALF, Road};
 use crate::sim::works::territory::{CELL, NOBODY};
@@ -441,7 +441,7 @@ pub fn borders(
         state.known.get(i).is_none_or(|k| k & friends != 0)
     };
     let mut lines = GizmoAsset::default();
-    let size = Vec2::splat((battle.terrain.steps * STEP) as f32) - 2.0;
+    let size = battle.terrain.size() - 2.0;
     let mut owners: Vec<u8> = works.claims.clone();
     owners.sort_unstable();
     owners.dedup();

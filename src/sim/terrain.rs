@@ -26,10 +26,10 @@ type Tile = [f32; ROW * ROW];
 /// map is.
 #[derive(Clone)]
 pub struct Terrain {
-    /// Steps along a side; there is one height more.
-    pub steps: i32,
-    /// Tiles along a side.
-    across: i32,
+    /// Steps along each side; there is one height more.
+    pub steps: IVec2,
+    /// Tiles along each side.
+    across: IVec2,
     heights: Vec<Arc<Tile>>,
     /// Heights before anybody dug.
     natural: Vec<Arc<Tile>>,
@@ -40,12 +40,27 @@ pub struct Terrain {
 /// What grows on the land; only the picture shows it.
 #[derive(Default)]
 pub struct Cover {
-    /// Cells of `COVER` metres along a side, and how dense the forest is in each.
-    pub across: i32,
+    /// Cells of `COVER` metres along each side, and how dense the forest is in each.
+    pub across: IVec2,
     pub forest: Vec<u8>,
+    /// The climate in each cell (see `Terrain::clime`), or once for all of them.
+    pub clime: Vec<[u8; 3]>,
 }
 
 pub const COVER: f32 = 32.0;
+
+impl Cover {
+    /// The four cells around a place, and where it lies between them.
+    fn around(&self, p: Vec2) -> ([usize; 4], Vec2) {
+        let q = (p / COVER - 0.5).clamp(Vec2::ZERO, self.across.as_vec2() - 1.0);
+        let c = q.as_ivec2();
+        let cells = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(dx, dy)| {
+            let c = (c + ivec2(dx, dy)).min(self.across - 1);
+            (c.y * self.across.x + c.x) as usize
+        });
+        (cells, q.fract())
+    }
+}
 
 fn hash(x: i32, y: i32, seed: u32) -> f32 {
     let mut h = (x as u32).wrapping_mul(0x9E37_79B1) ^ (y as u32).wrapping_mul(0x85EB_CA77) ^ seed;
@@ -111,8 +126,8 @@ fn distance_to_line(p: Vec2, line: &[Vec2]) -> f32 {
 impl Terrain {
     pub fn flat(chunks: IVec2) -> Self {
         Self {
-            steps: chunks.x * CHUNK / STEP,
-            across: 0,
+            steps: chunks * CHUNK / STEP,
+            across: IVec2::ZERO,
             heights: Vec::new(),
             natural: Vec::new(),
             flat: true,
@@ -253,21 +268,21 @@ impl Terrain {
 
     /// The tile with this corner and its place in there; places off the map count as on its edge.
     fn find(&self, x: i32, y: i32) -> (usize, usize) {
-        let at = ivec2(x, y).clamp(IVec2::ZERO, IVec2::splat(self.steps));
-        let tile = (at / TILE).min(IVec2::splat(self.across - 1));
+        let at = ivec2(x, y).clamp(IVec2::ZERO, self.steps);
+        let tile = (at / TILE).min(self.across - 1);
         let d = at - tile * TILE;
         (
-            (tile.y * self.across + tile.x) as usize,
+            (tile.y * self.across.x + tile.x) as usize,
             d.y as usize * ROW + d.x as usize,
         )
     }
 
     /// Land at this height everywhere, that can be dug into.
     pub fn plain(chunks: IVec2, height: f32) -> Self {
-        let steps = chunks.x * CHUNK / STEP;
+        let steps = chunks * CHUNK / STEP;
         let across = (steps + TILE - 1) / TILE;
         let tile = Arc::new([height; ROW * ROW]);
-        let heights = vec![tile; (across * across) as usize];
+        let heights = vec![tile; across.element_product() as usize];
         Self {
             steps,
             across,
@@ -281,7 +296,7 @@ impl Terrain {
     /// Land with the height that `shape` gives for each place.
     pub fn from_heights(chunks: IVec2, shape: impl Fn(Vec2) -> f32 + Sync) -> Self {
         let mut land = Self::plain(chunks, 0.0);
-        let across = land.across;
+        let across = land.across.x;
         let tiles = land.heights.par_iter_mut().enumerate();
         tiles.for_each(|(tile, heights)| {
             let corner = ivec2(tile as i32 % across, tile as i32 / across) * TILE;
@@ -298,17 +313,17 @@ impl Terrain {
 
     /// Gives the corners from `lo` to `hi` new heights: now, and by nature.
     fn edit(&mut self, lo: IVec2, hi: IVec2, new: impl Fn(IVec2, f32, f32) -> (f32, f32)) {
-        let (lo, hi) = (lo.max(IVec2::ZERO), hi.min(IVec2::splat(self.steps)));
+        let (lo, hi) = (lo.max(IVec2::ZERO), hi.min(self.steps));
         if self.flat || lo.cmpgt(hi).any() {
             return;
         }
         // A corner on the edge of a tile is also the last one of the tile before.
         let first = (lo - 1).max(IVec2::ZERO) / TILE;
-        let last = (hi / TILE).min(IVec2::splat(self.across - 1));
+        let last = (hi / TILE).min(self.across - 1);
         for ty in first.y..=last.y {
             for tx in first.x..=last.x {
                 let corner = ivec2(tx, ty) * TILE;
-                let tile = (ty * self.across + tx) as usize;
+                let tile = (ty * self.across.x + tx) as usize;
                 let (heights, natural) = (&mut self.heights[tile], &mut self.natural[tile]);
                 let (from, to) = (
                     (lo - corner).max(IVec2::ZERO),
@@ -355,7 +370,12 @@ impl Terrain {
 
     /// How many times larger than 4 km the map is, at least 1.
     pub fn scale(&self) -> f32 {
-        ((self.steps * STEP) as f32 / 4096.0).max(1.0)
+        (self.size().max_element() / 4096.0).max(1.0)
+    }
+
+    /// Metres along each side.
+    pub fn size(&self) -> Vec2 {
+        (self.steps * STEP).as_vec2()
     }
 
     /// How thick the wood is at this place, from 0 to 1.
@@ -364,14 +384,25 @@ impl Terrain {
         if cover.forest.is_empty() {
             return 0.0;
         }
-        let q = (p / COVER - 0.5).clamp(Vec2::ZERO, Vec2::splat(cover.across as f32 - 1.0));
-        let (c, f) = (q.as_ivec2(), q.fract());
-        let at = |dx: i32, dy: i32| {
-            let c = (c + ivec2(dx, dy)).min(IVec2::splat(cover.across - 1));
-            f32::from(cover.forest[(c.y * cover.across + c.x) as usize]) / 255.0
-        };
-        let row = |dy: i32| at(0, dy) + (at(1, dy) - at(0, dy)) * f.x;
-        row(0) + (row(1) - row(0)) * f.y
+        let (cells, f) = cover.around(p);
+        let [a, b, c, d] = cells.map(|i| f32::from(cover.forest[i]) / 255.0);
+        a.lerp_to(b, f.x).lerp_to(c.lerp_to(d, f.x), f.y)
+    }
+
+    /// The climate at this place, each from 0 to 1: how dry it is, how cold, and how much of the ground is lava and
+    /// ash. All 0 is meadows and woods.
+    pub fn clime(&self, p: Vec2) -> Vec3 {
+        let cover = &*self.cover;
+        let read = |c: [u8; 3]| Vec3::from(c.map(f32::from)) / 255.0;
+        match cover.clime[..] {
+            [] => Vec3::ZERO,
+            [all] => read(all),
+            _ => {
+                let (cells, f) = cover.around(p);
+                let [a, b, c, d] = cells.map(|i| read(cover.clime[i]));
+                a.lerp(b, f.x).lerp(c.lerp(d, f.x), f.y)
+            }
+        }
     }
 
     /// Gives the corners from `lo` to `hi` a new height. If this is how it stays, nothing tells afterwards that
@@ -480,11 +511,11 @@ impl Terrain {
         if self.flat {
             return 0.0;
         }
-        let q = (p / STEP as f32).clamp(Vec2::ZERO, Vec2::splat(self.steps as f32 - 0.001));
+        let q = (p / STEP as f32).clamp(Vec2::ZERO, self.steps.as_vec2() - 0.001);
         const SIDE: usize = TILE as usize;
         let (x, y) = (q.x as usize, q.y as usize);
         let f = q - vec2(x as f32, y as f32);
-        let tile = &*self.heights[y / SIDE * self.across as usize + x / SIDE];
+        let tile = &*self.heights[y / SIDE * self.across.x as usize + x / SIDE];
         let row = y % SIDE * ROW + x % SIDE;
         let (a, b) = (tile[row], tile[row + 1]);
         let (c, d) = (tile[row + ROW], tile[row + ROW + 1]);

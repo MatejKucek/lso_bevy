@@ -5,7 +5,7 @@
 //! up, 300 measured, budget 50 ms.
 
 use crate::nav::Nav;
-use crate::sim::maps;
+use crate::sim::maps::Choice;
 use crate::sim::outcome::Setup;
 use crate::sim::travel::Route;
 use crate::sim::{Scenario, Settings, Stats, Timing};
@@ -66,18 +66,17 @@ pub fn run(args: &[&str]) {
 /// Two armies that cross a map: how long the land takes to make, a tick, and how much memory there is.
 fn map(args: &[&str]) {
     let number = |i: usize, or: usize| args.get(i).and_then(|a| a.parse().ok()).unwrap_or(or);
-    let Some(map) = args.first().and_then(|name| maps::find(name)) else {
+    let size = number(1, 4) as i32;
+    let Some(map) = args.first().and_then(|n| Choice::named(n, Some(size))) else {
         return println!("which map?");
     };
-    let mut setup = Setup::default();
-    setup.map.map = map;
-    setup.map.size = number(1, 4) as i32;
+    let setup = Setup {
+        map,
+        seed: map.map().seed,
+        ..Setup::default()
+    };
     let count = number(2, 20_000);
-    println!(
-        "{} of {} km, {count} units",
-        maps::LIST[map].name,
-        setup.map.size
-    );
+    println!("{} of {} km, {count} units", map.map().name, setup.map.size);
     let start = Instant::now();
     let land = setup
         .map

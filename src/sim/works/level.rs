@@ -68,7 +68,7 @@ pub fn fits<'a>(
 ) -> Result<(), &'static str> {
     let size = area.max - area.min;
     let edge = ((APRON + 1) * STEP) as f32;
-    let map = Vec2::splat((terrain.steps * STEP) as f32);
+    let map = terrain.size();
     let apart =
         |min: Vec2, max: Vec2| min.cmpgt(area.max + edge).any() || max.cmplt(area.min - edge).any();
     if size.min_element() < SMALLEST {

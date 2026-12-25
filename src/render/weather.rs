@@ -6,7 +6,6 @@ use super::veil::Veil;
 use crate::game::camera::Rig;
 use crate::game::menu::Options;
 use crate::game::{Battle, Stage};
-use crate::sim::terrain::STEP;
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::light::atmosphere::{Falloff, PhaseFunction, ScatteringMedium, ScatteringTerm};
@@ -258,7 +257,7 @@ pub fn blow(
     let wind = Vec2::new(11.0, 4.0) * seconds;
     let numbers = [
         seconds,
-        (battle.terrain.steps * STEP) as f32,
+        battle.terrain.size().x,
         wind.x,
         wind.y,
         look.cover,

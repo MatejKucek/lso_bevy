@@ -93,6 +93,7 @@ impl Plugin for GamePlugin {
             .init_resource::<select::Pings>()
             .init_resource::<ui::Taps>()
             .init_resource::<menu::Plan>()
+            .init_resource::<menu::Shown>()
             .init_resource::<menu::Coming>()
             .init_resource::<menu::Over>()
             .init_resource::<menu::Options>()

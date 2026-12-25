@@ -34,7 +34,6 @@ use lso_bevy::sim::orbital::{Orbit, Payload, Phase as Orbiting, SatKind, Task};
 use lso_bevy::sim::plans::Aim;
 use lso_bevy::sim::runner::UnitView;
 use lso_bevy::sim::scenario::{BASES, SHORES};
-use lso_bevy::sim::terrain::STEP;
 use lso_bevy::sim::units::{Chassis, Domain, UnitKind};
 use lso_bevy::sim::weapons::Weapon;
 use lso_bevy::sim::{Building, Sim, base};
@@ -934,7 +933,7 @@ fn play(world: &mut World) {
                 window.set_cursor_position(Some(seen.expect("in the picture")));
             }
             Do::PointMap(at) => {
-                let side = battle(world).terrain.steps as f32 * STEP as f32;
+                let side = battle(world).terrain.size().x;
                 let mut window = world.get_mut::<Window>(window).unwrap();
                 let corner = vec2(MARGIN, window.height() - MARGIN - SIDE as f32);
                 window.set_cursor_position(Some(corner + *at / side * SIDE as f32));

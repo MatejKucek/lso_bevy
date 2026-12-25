@@ -6,9 +6,10 @@
 
 use super::OWNERS;
 use super::city::towns;
-use super::maps::{Choice, Style};
+use super::earth::{self, Earth};
+use super::maps::{Choice, Clime, Style};
 use super::terrain::{COVER, Cover, Terrain, layers, ridges, smooth};
-use bevy::math::{IVec2, Vec2, ivec2, vec2};
+use bevy::math::{IVec2, Vec2, Vec3, ivec2, vec2};
 use rayon::prelude::*;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -19,18 +20,18 @@ use std::sync::Arc;
 const WAY: f32 = 0.4;
 const SLIDES: f32 = 1.43;
 /// Bed of a river, and of the places where one can cross it.
-const BED: f32 = -2.4;
-const SHALLOW: f32 = -0.3;
+pub(super) const BED: f32 = -2.4;
+pub(super) const SHALLOW: f32 = -0.3;
 /// Radius of the level ground of a base, and where the land is as it was again.
 const COURT: f32 = 290.0;
 const AROUND: f32 = 640.0;
 
 pub fn make(choice: &Choice, seed: u32, bases: &[Vec2]) -> Terrain {
     let form = Form::new(choice, seed, bases);
-    let side = choice.side();
+    let size = choice.extent();
     // Water and stones are followed on a grid that keeps the work bearable on the largest maps.
     let cell = if choice.size > 16 { 32.0 } else { 16.0 };
-    let mut grid = Grid::new(side, cell, |p| form.height(p));
+    let mut grid = Grid::new(size, cell, |p| form.height(p));
     let mut flow = grid.coarse();
     let before = flow.heights.clone();
     let rounds = if choice.size > 8 { 30 } else { 45 };
@@ -39,7 +40,7 @@ pub fn make(choice: &Choice, seed: u32, bases: &[Vec2]) -> Terrain {
         .iter_mut()
         .zip(&before)
         .for_each(|(h, old)| *h -= old);
-    let middle = Vec2::splat(side * 0.5);
+    let middle = size * 0.5;
     grid.map(|p, h| {
         if h <= 0.0 {
             return h;
@@ -58,7 +59,7 @@ pub fn make(choice: &Choice, seed: u32, bases: &[Vec2]) -> Terrain {
         (h + cut).max(0.5)
     });
     slide(&mut grid, 20);
-    let mut calm = Grid::new(side, cell, |_| 0.0);
+    let mut calm = Grid::new(size, cell, |_| 0.0);
     if form.rivers {
         rivers(&mut grid, &flow, &courses);
     }
@@ -68,16 +69,33 @@ pub fn make(choice: &Choice, seed: u32, bases: &[Vec2]) -> Terrain {
     for (middle, radius) in &form.towns {
         flatten(&mut grid, &mut calm, *middle, *radius, radius * 1.5, 0.85);
     }
-    if !choice.map().by_sea {
+    if form.style == Style::World {
+        // By land only on the same continent.
+        let seats = choice.seats(seed);
+        for continent in [0, 2, 7].map(earth::continent) {
+            let there = |b: &&Vec2| continent.iter().any(|i| seats[*i] == **b);
+            let bases: Vec<Vec2> = bases.iter().filter(there).copied().collect();
+            connect(&mut grid, &mut calm, &bases);
+        }
+    } else if !choice.map().by_sea {
         connect(&mut grid, &mut calm, bases);
     }
+    let dunes = choice.clime == Clime::Desert && form.style != Style::World;
     let land = Terrain::from_heights(choice.chunks(), |p| {
         let h = grid.smooth_at(p);
         let slope = grid.slope(p);
         let still = 1.0 - calm.at(p);
         // The finest forms: rough on the slopes, hardly anything where one builds.
         let rough = (0.5 + 5.0 * smooth(0.12, 0.7, slope)) * still * smooth(0.5, 5.0, h.abs());
-        h + layers(p / 47.0, 3, seed.wrapping_add(900)) * rough
+        let h = h + layers(p / 47.0, 3, seed.wrapping_add(900)) * rough;
+        if !dunes || h < 4.0 {
+            return h;
+        }
+        // Long waves of sand across the wind, in some places only.
+        let sway = layers(p / 420.0, 3, seed.wrapping_add(940));
+        let there = smooth(0.0, 0.3, layers(p / 1300.0, 2, seed.wrapping_add(950)));
+        let wave = (p.dot(vec2(0.8, 0.6)) / 58.0 + sway * 7.0).sin() * 0.5 + 0.5;
+        h + wave * wave * 7.0 * there * still * smooth(0.45, 0.2, slope) * smooth(4.0, 9.0, h)
     });
     // Woods keep as far from a town as from a base.
     let mut open: Vec<Vec2> = bases.to_vec();
@@ -87,15 +105,15 @@ pub fn make(choice: &Choice, seed: u32, bases: &[Vec2]) -> Terrain {
         open.extend(ring.map(|way| *middle + way));
         open.push(*middle);
     }
-    with_forest(land, choice.forest, seed, &open)
+    with_forest(land, choice, seed, &open)
 }
 
-/// Heights of `count` × `count` places all over the map, as they are before rain and rivers. It takes no time, so that one
-/// can look at a map before it is made.
-pub fn sketch(choice: &Choice, seed: u32, bases: &[Vec2], count: usize) -> Vec<f32> {
-    let step = choice.side() / count as f32;
-    let place = |i: usize| (vec2((i % count) as f32, (i / count) as f32) + 0.5) * step;
-    let all = (0..count * count).into_par_iter();
+/// Heights of `count.x` × `count.y` places all over the map, as they are before rain and rivers. It takes no time, so
+/// that one can look at a map before it is made.
+pub fn sketch(choice: &Choice, seed: u32, bases: &[Vec2], count: IVec2) -> Vec<f32> {
+    let step = choice.extent() / count.as_vec2();
+    let place = |i: i32| (ivec2(i % count.x, i / count.x).as_vec2() + 0.5) * step;
+    let all = (0..count.element_product()).into_par_iter();
     if choice.map().style == Style::Plains {
         let height = Terrain::hills(choice.chunks(), bases, 0.0, seed);
         return all.map(|i| height(place(i))).collect();
@@ -104,21 +122,40 @@ pub fn sketch(choice: &Choice, seed: u32, bases: &[Vec2], count: usize) -> Vec<f
     all.map(|i| form.height(place(i))).collect()
 }
 
-/// Square grid of numbers over the whole map, in metres.
+/// The climate at the same places as those of `sketch`.
+pub fn climes(choice: &Choice, seed: u32, count: IVec2) -> Vec<Vec3> {
+    let all = (0..count.element_product()).into_par_iter();
+    if choice.map().style != Style::World {
+        let one = choice.clime.numbers().0;
+        return all.map(|_| one).collect();
+    }
+    let earth = Earth::new(choice.extent(), seed);
+    let step = choice.extent() / count.as_vec2();
+    all.map(|i| {
+        let c = ivec2(i % count.x, i / count.x);
+        earth.clime((c.as_vec2() + 0.5) * step).0
+    })
+    .collect()
+}
+
+/// Grid of numbers over the whole map, in metres.
 struct Grid {
+    /// Places in a row, and rows.
     side: usize,
+    rows: usize,
     cell: f32,
     heights: Vec<f32>,
 }
 
 impl Grid {
-    fn new(side: f32, cell: f32, value: impl Fn(Vec2) -> f32 + Sync) -> Self {
+    fn new(size: Vec2, cell: f32, value: impl Fn(Vec2) -> f32 + Sync) -> Self {
         let mut grid = Self {
-            side: (side / cell) as usize + 1,
+            side: (size.x / cell) as usize + 1,
+            rows: (size.y / cell) as usize + 1,
             cell,
             heights: Vec::new(),
         };
-        grid.heights = vec![0.0; grid.side * grid.side];
+        grid.heights = vec![0.0; grid.side * grid.rows];
         grid.map(|p, _| value(p));
         grid
     }
@@ -136,11 +173,12 @@ impl Grid {
 
     /// Every other place of it.
     fn coarse(&self) -> Self {
-        let side = self.side / 2 + 1;
+        let (side, rows) = (self.side / 2 + 1, self.rows / 2 + 1);
         Self {
             side,
+            rows,
             cell: self.cell * 2.0,
-            heights: (0..side * side)
+            heights: (0..side * rows)
                 .map(|i| self.heights[i / side * 2 * self.side + i % side * 2])
                 .collect(),
         }
@@ -151,12 +189,14 @@ impl Grid {
     }
 
     fn get(&self, at: IVec2) -> f32 {
-        let at = at.clamp(IVec2::ZERO, IVec2::splat(self.side as i32 - 1));
+        let last = ivec2(self.side as i32 - 1, self.rows as i32 - 1);
+        let at = at.clamp(IVec2::ZERO, last);
         self.heights[at.y as usize * self.side + at.x as usize]
     }
 
     fn split(&self, p: Vec2) -> (IVec2, Vec2) {
-        let q = (p / self.cell).clamp(Vec2::ZERO, Vec2::splat(self.side as f32 - 1.001));
+        let last = vec2(self.side as f32, self.rows as f32) - 1.001;
+        let q = (p / self.cell).clamp(Vec2::ZERO, last);
         (q.as_ivec2(), q.fract())
     }
 
@@ -199,14 +239,14 @@ impl Grid {
     /// The places within `reach` of `p` and how far away each is.
     fn around(&self, p: Vec2, reach: f32) -> impl Iterator<Item = (usize, f32)> + use<> {
         let (side, cell) = (self.side, self.cell);
-        let last = side as f32 - 1.0;
+        let last = vec2(self.side as f32, self.rows as f32) - 1.0;
         let lo = ((p - reach) / cell)
             .ceil()
-            .clamp(Vec2::ZERO, Vec2::splat(last))
+            .clamp(Vec2::ZERO, last)
             .as_uvec2();
         let hi = ((p + reach) / cell)
             .floor()
-            .clamp(Vec2::ZERO, Vec2::splat(last))
+            .clamp(Vec2::ZERO, last)
             .as_uvec2();
         (lo.y..=hi.y).flat_map(move |y| {
             (lo.x..=hi.x).filter_map(move |x| {
@@ -217,11 +257,17 @@ impl Grid {
     }
 }
 
+/// How far from the middle the bases of the maps that are round lie, as a share of the side.
+pub const RING: f32 = 0.37;
+
 /// The large forms of one map.
 struct Form<'a> {
     style: Style,
+    /// The longer side, and both.
     side: f32,
+    size: Vec2,
     seed: u32,
+    earth: Option<Earth>,
     bases: &'a [Vec2],
     /// Middle and radius of each.
     towns: Vec<(Vec2, f32)>,
@@ -263,14 +309,15 @@ fn distance_to_line(p: Vec2, line: &[Vec2]) -> f32 {
     nearest.fold(f32::MAX, f32::min).sqrt()
 }
 
-fn mix(a: f32, b: f32, share: f32) -> f32 {
+pub(super) fn mix(a: f32, b: f32, share: f32) -> f32 {
     a + (b - a) * share
 }
 
 impl<'a> Form<'a> {
     fn new(choice: &Choice, seed: u32, bases: &'a [Vec2]) -> Self {
         let (side, style) = (choice.side(), choice.map().style);
-        let middle = Vec2::splat(side * 0.5);
+        let size = choice.extent();
+        let middle = size * 0.5;
         let lanes = bases
             .iter()
             .map(|base| {
@@ -293,7 +340,9 @@ impl<'a> Form<'a> {
         let mut form = Self {
             style,
             side,
+            size,
             seed,
+            earth: (style == Style::World).then(|| Earth::new(size, seed)),
             bases,
             towns: towns(choice),
             lanes,
@@ -370,6 +419,9 @@ impl<'a> Form<'a> {
     }
 
     fn height(&self, p: Vec2) -> f32 {
+        if let Some(earth) = &self.earth {
+            return earth.height(p, self.bases);
+        }
         let warp = vec2(self.noise(p, 1400.0, 3, 4), self.noise(p, 1400.0, 3, 5));
         let warp = if self.style == Style::Quad {
             // What bends the lines must turn with the quarters: outwards and around the middle.
@@ -384,13 +436,17 @@ impl<'a> Form<'a> {
             Style::Islands => self.islands(p, q),
             Style::Highland => self.highland(p, q),
             Style::Valley => self.valley(p, q),
+            Style::Canyons => self.canyons(p, q),
+            Style::Alpine => self.alpine(p, q),
+            Style::Fjords => self.fjords(p, q),
+            Style::Caldera => self.caldera(p, q),
             _ => self.natural(p, q),
         };
         if self.style == Style::Islands || self.style == Style::Strait || h < 0.0 {
             return h;
         }
         // The rim rises, so that the map has an end one can see.
-        let rim = p.min(self.side - p).min_element();
+        let rim = p.min(self.size - p).min_element();
         h + (1.0 - smooth(0.0, 110.0, rim)) * 26.0
     }
 
@@ -417,10 +473,22 @@ impl<'a> Form<'a> {
             self.coast(q) - self.sea
         };
         level = mix(level, level.max(0.12), open);
+        // Small islands off the coast.
+        let quad = self.style == Style::Quad;
+        if !quad && level < 0.0 && level > -0.16 {
+            let rock = self.noise(p, 230.0, 3, 12) - 0.42;
+            level = level.max((rock * 0.4).min(0.02));
+        }
         if level < 0.0 {
             return (level * 90.0).max(-26.0) - 2.0 * (1.0 - (level * 60.0).exp());
         }
-        let shore = 7.0 * (1.0 - (-level * 60.0).exp());
+        // Most shores are flat, and some fall into the sea as cliffs.
+        let cliff = if quad {
+            0.0
+        } else {
+            smooth(0.10, 0.3, self.noise(p, 1300.0, 2, 13)) * (1.0 - open)
+        };
+        let shore = 7.0 * (1.0 - (-level * 60.0).exp()) + cliff * 24.0 * smooth(0.0, 0.02, level);
         let inland = smooth(0.01, 0.2, level);
         let hills = self.noise(q, 1100.0, 6, 6);
         let hills = (hills + 0.32).max(hills * 0.15) * self.hills + 5.0;
@@ -473,7 +541,7 @@ impl<'a> Form<'a> {
         let mut inland = f32::MIN;
         for i in 0..OWNERS {
             let seat =
-                middle + Vec2::from_angle((i as f32 / 8.0 + 0.0625) * TAU) * self.side * 0.37;
+                middle + Vec2::from_angle((i as f32 / 8.0 + 0.0625) * TAU) * self.side * RING;
             let near = self.bases.iter().any(|b| b.distance(seat) < 1.0);
             // On the smallest map there is only room for those of the players.
             if !near && self.side < 3000.0 {
@@ -486,7 +554,7 @@ impl<'a> Form<'a> {
             };
             inland = inland.max(home * if near { 1.0 } else { 0.8 } - place.distance(seat));
         }
-        let peak = (self.side * 0.15).min(self.side * 0.37 - home - 250.0);
+        let peak = (self.side * 0.15).min(self.side * RING - home - 250.0);
         let high = peak - bent.distance(middle);
         inland = inland.max(high);
         if inland < 0.0 {
@@ -537,6 +605,101 @@ impl<'a> Form<'a> {
         h.min(depth + (bed - wide).max(0.0) * 0.17)
     }
 
+    /// How open the land is in the wild styles, whose ways are narrow: around the bases, on the lanes to the middle and
+    /// on one from each base to the next.
+    fn free(&self, p: Vec2, wide: f32) -> f32 {
+        let away = p - self.size * 0.5;
+        let turn = away.to_angle();
+        let sway = (turn * 5.0 + (self.seed % 31) as f32).sin() * 0.02 + (turn * 9.0).sin() * 0.012;
+        let ring = (away.length() - self.side * (RING + sway)).abs();
+        let lanes = self.lanes.iter().map(|l| distance_to_line(p, l));
+        let lane = lanes.fold(ring, f32::min) + self.noise(p, 300.0, 3, 14) * 90.0;
+        let base = 1.0 - smooth(COURT + 40.0, COURT + 330.0, self.away_from_bases(p));
+        base.max(1.0 - smooth(wide, wide * 2.2 + 90.0, lane))
+    }
+
+    /// Table mountains of two storeys, and the sandy ground between them on which everything goes on.
+    fn canyons(&self, p: Vec2, q: Vec2) -> f32 {
+        let wave = (self.side * 0.2).clamp(750.0, 2000.0);
+        let free = self.free(p, (self.side * 0.014).clamp(55.0, 140.0));
+        let level = (self.noise(q, wave, 3, 1).abs() * 4.6 + self.noise(q, 300.0, 3, 8) * 0.22)
+            * (1.0 - free);
+        // Here and there a wall has fallen down, and one can get up.
+        let ramp = smooth(0.12, 0.32, self.noise(p, 520.0, 2, 9)) * 0.42;
+        let first = smooth(0.20, 0.26 + ramp, level);
+        let second = smooth(0.62, 0.67 + ramp, level);
+        let floor = 11.0 + (self.noise(q, 420.0, 5, 6) * 14.0 + 3.0).max(0.0) * (1.0 - free * 0.6);
+        let top = self.noise(q, 260.0, 4, 10) * 7.0 * first;
+        floor + first * 58.0 + second * 64.0 + top
+    }
+
+    /// Mountains everywhere but on the lanes, with snow on them.
+    fn alpine(&self, p: Vec2, q: Vec2) -> f32 {
+        let free = self.free(p, (self.side * 0.022).clamp(70.0, 230.0));
+        let middle = 1.0 - smooth(0.05, 0.11, p.distance(self.size * 0.5) / self.side);
+        let up = 1.0 - free.max(middle);
+        let crests = self.crests(q, (self.side * 0.3).clamp(900.0, 1700.0), 7);
+        let tall = (self.side * 0.09).clamp(260.0, 560.0);
+        let hills = (self.noise(q, 600.0, 5, 6) * 26.0 + 6.0).max(0.0);
+        10.0 + hills * (0.3 + 0.7 * up) + up * (tall * 0.12 + crests.powf(1.35) * tall)
+    }
+
+    /// High land into which the sea reaches from the edge, between each two bases.
+    fn fjords(&self, p: Vec2, q: Vec2) -> f32 {
+        let away = p - self.size * 0.5;
+        let far = away.length();
+        let bent = away.to_angle() / TAU + self.noise(p, self.side * 0.16, 3, 8) * 0.022;
+        // Between the seats, which lie at a sixteenth of a turn and every eighth from there.
+        let share = (bent * 8.0).fract().rem_euclid(1.0);
+        let aside = share.min(1.0 - share) / 8.0 * TAU * far;
+        let start = self.side * (0.17 + 0.03 * self.noise(p, self.side * 0.3, 2, 9));
+        let wide = self.side * 0.05 * smooth(start, self.side * 0.52, far).powf(0.7);
+        let rough = self.noise(p, 300.0, 4, 10) * 46.0;
+        let inland = aside - wide + rough * smooth(0.0, 200.0, far - start);
+        let inland = inland.max(start - far);
+        let home = self.away_from_bases(p);
+        let inland = inland.max(COURT + 20.0 - home);
+        if inland < 0.0 {
+            return (inland * 0.35).max(-28.0) - 2.0 * (1.0 - (inland / 14.0).exp());
+        }
+        let free = self.free(p, (self.side * 0.016).clamp(60.0, 170.0));
+        let wall = smooth(0.0, 150.0, inland) * (1.0 - free);
+        let tall = (self.side * 0.05).clamp(130.0, 330.0);
+        let crests = self.crests(q, 1100.0, 7);
+        let beach = 7.0 * (1.0 - (-inland / 30.0).exp());
+        let hills =
+            (self.noise(q, 500.0, 5, 6) * 18.0 + 5.0).max(0.0) * smooth(20.0, 200.0, inland);
+        beach + hills + wall * tall * (0.45 + crests * 0.9)
+    }
+
+    /// The rest of an old volcano: a lake with a young one in it, and a wall around it that is open towards each base.
+    fn caldera(&self, p: Vec2, q: Vec2) -> f32 {
+        let (side, middle) = (self.side, self.size * 0.5);
+        let bend = vec2(self.noise(p, 700.0, 4, 8), self.noise(p, 700.0, 4, 9)) * side * 0.03;
+        let far = (p + bend).distance(middle) / side;
+        let lake = (0.125 - far) * side;
+        let cone = 0.05 - far;
+        if lake > 0.0 && cone < 0.0 {
+            let out = lake.min(-cone * side);
+            return -(out * 0.14).min(24.0) - 2.0 * (1.0 - (-out / 16.0).exp());
+        }
+        if cone >= 0.0 {
+            let up = cone / 0.05;
+            let tall = side * 0.036;
+            return 1.0 + up.powf(1.3) * tall - smooth(0.80, 0.95, up) * tall * 0.3;
+        }
+        let free = self.free(p, (side * 0.018).clamp(60.0, 170.0));
+        let wall = (far - 0.215) / if far < 0.215 { 0.030 } else { 0.055 };
+        let tall = (side * 0.055).clamp(140.0, 360.0);
+        let crests = self.crests(q, 900.0, 7);
+        let rim = (-wall * wall).exp() * tall * (0.55 + crests * 0.7);
+        // Old streams of lava lie as low ridges on the plain outside.
+        let lava = self.crests(q, 1400.0, 11).powf(3.0) * 60.0 * smooth(0.26, 0.34, far);
+        let beach = 7.0 * (1.0 - (lake / 30.0).exp());
+        let hills = (self.noise(q, 700.0, 5, 6) * 22.0 + 6.0).max(0.0);
+        beach + hills * smooth(0.13, 0.17, far) * (1.0 - free * 0.6) + (rim + lava) * (1.0 - free)
+    }
+
     /// Where the river of the valley is.
     fn river(&self, x: f32) -> f32 {
         let start = (self.seed % 89) as f32;
@@ -548,8 +711,8 @@ impl<'a> Form<'a> {
 /// Lets it rain again and again on the coarse land: water runs down, joins and cuts in, the deeper the more there
 /// is. Returns for each place where its water goes, and how much comes along, in cells.
 fn rain(land: &mut Grid, rounds: u32, strength: f32) -> Vec<(u32, f32)> {
-    let side = land.side;
-    let count = side * side;
+    let (side, rows) = (land.side, land.rows);
+    let count = side * rows;
     let mut order: Vec<u32> = Vec::with_capacity(count);
     let mut into = vec![(0u32, 1.0f32); count];
     let mut filled = vec![0f32; count];
@@ -572,7 +735,7 @@ fn rain(land: &mut Grid, rounds: u32, strength: f32) -> Vec<(u32, f32)> {
         .into_iter()
         .filter_map(move |(dx, dy)| {
             let (nx, ny) = (x + dx, y + dy);
-            let on = nx >= 0 && ny >= 0 && nx < side as i32 && ny < side as i32;
+            let on = nx >= 0 && ny >= 0 && nx < side as i32 && ny < rows as i32;
             let far = if dx != 0 && dy != 0 {
                 std::f32::consts::SQRT_2
             } else {
@@ -589,7 +752,7 @@ fn rain(land: &mut Grid, rounds: u32, strength: f32) -> Vec<(u32, f32)> {
         filled.fill(f32::MAX);
         for i in 0..count {
             let (x, y) = (i % side, i / side);
-            let edge = x == 0 || y == 0 || x == side - 1 || y == side - 1;
+            let edge = x == 0 || y == 0 || x == side - 1 || y == rows - 1;
             if edge || land.heights[i] <= 0.0 {
                 filled[i] = land.heights[i];
                 into[i].0 = i as u32;
@@ -645,11 +808,11 @@ fn rain(land: &mut Grid, rounds: u32, strength: f32) -> Vec<(u32, f32)> {
         }
         // Earth creeps down between the valleys.
         let old = land.heights.clone();
-        let rows = land.heights.par_chunks_mut(side).enumerate();
-        rows.for_each(|(y, row)| {
+        let lines = land.heights.par_chunks_mut(side).enumerate();
+        lines.for_each(|(y, row)| {
             for (x, h) in row.iter_mut().enumerate() {
                 let i = y * side + x;
-                if old[i] > 0.0 && x > 0 && y > 0 && x + 1 < side && y + 1 < side {
+                if old[i] > 0.0 && x > 0 && y > 0 && x + 1 < side && y + 1 < rows {
                     let mean = (old[i - 1] + old[i + 1] + old[i - side] + old[i + side]) * 0.25;
                     *h += (mean - *h) * 0.08;
                 }
@@ -661,19 +824,19 @@ fn rain(land: &mut Grid, rounds: u32, strength: f32) -> Vec<(u32, f32)> {
 
 /// Slopes on which stones do not stay give away to those below.
 fn slide(land: &mut Grid, rounds: u32) {
-    let side = land.side;
+    let (side, rows) = (land.side, land.rows);
     let give = SLIDES * land.cell;
     let around = [(1, 0), (-1, 0), (0, 1), (0, -1)];
     for _ in 0..rounds {
         let old = land.heights.clone();
-        let rows = land.heights.par_chunks_mut(side).enumerate();
-        rows.for_each(|(y, row)| {
+        let lines = land.heights.par_chunks_mut(side).enumerate();
+        lines.for_each(|(y, row)| {
             for (x, h) in row.iter_mut().enumerate() {
                 let here = old[y * side + x];
                 let mut sum = 0.0;
                 for (dx, dy) in around {
                     let (nx, ny) = (x as i32 + dx, y as i32 + dy);
-                    if nx < 0 || ny < 0 || nx >= side as i32 || ny >= side as i32 {
+                    if nx < 0 || ny < 0 || nx >= side as i32 || ny >= rows as i32 {
                         continue;
                     }
                     // What one loses here the other gets there, by the same rule.
@@ -781,14 +944,14 @@ fn connect(land: &mut Grid, calm: &mut Grid, bases: &[Vec2]) {
     let Some((first, others)) = bases.split_first() else {
         return;
     };
-    let side = land.side;
+    let (side, rows) = (land.side, land.rows);
     let cell = land.cell;
     let node = |p: Vec2| {
         let c = (p / cell).round().as_uvec2();
         c.y as usize * side + c.x as usize
     };
-    let mut way = vec![f32::MAX; side * side];
-    let mut from = vec![u32::MAX; side * side];
+    let mut way = vec![f32::MAX; side * rows];
+    let mut from = vec![u32::MAX; side * rows];
     let mut heap = BinaryHeap::new();
     let key = |way: f32, i: usize| Reverse(((way * 4.0) as u64) << 32 | i as u64);
     let start = node(*first);
@@ -813,7 +976,7 @@ fn connect(land: &mut Grid, calm: &mut Grid, bases: &[Vec2]) {
         for (dx, dy) in around {
             let (nx, ny) = (x + dx, y + dy);
             // Not along the edge of the map.
-            if nx < 6 || ny < 6 || nx >= side as i32 - 6 || ny >= side as i32 - 6 {
+            if nx < 6 || ny < 6 || nx >= side as i32 - 6 || ny >= rows as i32 - 6 {
                 continue;
             }
             let n = ny as usize * side + nx as usize;
@@ -831,7 +994,7 @@ fn connect(land: &mut Grid, calm: &mut Grid, bases: &[Vec2]) {
     }
     let reach = 90.0f32;
     let core = 26.0;
-    let mut nearest = vec![(f32::MAX, 0f32); side * side];
+    let mut nearest = vec![(f32::MAX, 0f32); side * rows];
     for base in others {
         let mut line = vec![node(*base)];
         while let Some(before) = line.last().map(|i| from[*i]).filter(|i| *i != u32::MAX) {
@@ -870,19 +1033,39 @@ fn connect(land: &mut Grid, calm: &mut Grid, bases: &[Vec2]) {
     }
 }
 
-/// Lets forests grow where it is neither wet nor steep nor high, but not where the bases stand.
-pub fn with_forest(mut land: Terrain, amount: u8, seed: u32, bases: &[Vec2]) -> Terrain {
-    let Some(least) = [None, Some(0.16), Some(0.02), Some(-0.12)][usize::from(amount.min(3))]
-    else {
+/// Gives the land its climate, and lets forests grow where it is neither wet nor steep nor high, but not where the
+/// bases stand.
+pub fn with_forest(mut land: Terrain, choice: &Choice, seed: u32, bases: &[Vec2]) -> Terrain {
+    let across = (land.size() / COVER).as_ivec2();
+    let count = across.element_product();
+    let place = |i: i32| (ivec2(i % across.x, i / across.x).as_vec2() + 0.5) * COVER;
+    let earth = (choice.map().style == Style::World).then(|| Earth::new(choice.extent(), seed));
+    let (all, more) = choice.clime.numbers();
+    let read = |c: Vec3| (c * 255.0).round().to_array().map(|v| v as u8);
+    let clime = match &earth {
+        Some(earth) => (0..count)
+            .into_par_iter()
+            .map(|i| read(earth.clime(place(i)).0))
+            .collect(),
+        None if all == Vec3::ZERO => Vec::new(),
+        None => vec![read(all)],
+    };
+    let least = [None, Some(0.16), Some(0.02), Some(-0.12)][usize::from(choice.forest.min(3))];
+    let Some(least) = least else {
+        land.cover = Arc::new(Cover {
+            across,
+            forest: Vec::new(),
+            clime,
+        });
         return land;
     };
-    let side = (land.steps * super::terrain::STEP) as f32;
-    let across = (side / COVER) as i32;
     let seed = seed.wrapping_add(4000);
-    let forest = (0..across * across)
+    let forest = (0..count)
         .into_par_iter()
         .map(|i| {
-            let p = (ivec2(i % across, i / across).as_vec2() + 0.5) * COVER;
+            let p = place(i);
+            let more = earth.as_ref().map_or(more, |earth| earth.clime(p).1);
+            let least = least - more;
             let wide = layers(p / 760.0, 4, seed) + layers(p / 130.0, 2, seed + 8) * 0.25;
             let mut dense = smooth(least, least + 0.16, wide);
             if dense == 0.0 {
@@ -896,6 +1079,10 @@ pub fn with_forest(mut land: Terrain, amount: u8, seed: u32, bases: &[Vec2]) -> 
             (dense * smooth(300.0, 420.0, home) * 255.0) as u8
         })
         .collect();
-    land.cover = Arc::new(Cover { across, forest });
+    land.cover = Arc::new(Cover {
+        across,
+        forest,
+        clime,
+    });
     land
 }

@@ -14,6 +14,7 @@ pub mod city;
 pub mod course;
 pub mod defence;
 pub mod designs;
+pub mod earth;
 pub mod economy;
 pub mod ferry;
 pub mod fight;
@@ -261,7 +262,7 @@ impl Land {
             gates: Vec::new(),
             roads: Arc::default(),
             flat: Vec::new(),
-            roofs: vec![None; (tiles * tiles) as usize],
+            roofs: vec![None; tiles.element_product() as usize],
             houses: 0,
         }
     }
@@ -281,7 +282,7 @@ impl Land {
         let (min, max) = frame.bounds();
         let lo = (min / step).round().as_ivec2().max(IVec2::ZERO);
         let hi = (max / step).round().as_ivec2();
-        let hi = hi.min(IVec2::splat(self.terrain.steps));
+        let hi = hi.min(self.terrain.steps);
         let reach = frame.half + step * 0.5;
         for y in lo.y..=hi.y {
             for x in lo.x..=hi.x {
@@ -306,7 +307,7 @@ impl Land {
         let (tile, d) = (at / TILE, at % TILE);
         let tiles = self.terrain.steps / TILE + 1;
         (
-            (tile.y * tiles + tile.x) as usize,
+            (tile.y * tiles.x + tile.x) as usize,
             (d.y * TILE + d.x) as usize,
         )
     }
@@ -331,8 +332,7 @@ impl Land {
             }
             if self.houses > 0 {
                 let c = (q / STEP as f32).round().as_ivec2();
-                let side = self.terrain.steps;
-                let (tile, i) = self.roof_place(c.clamp(IVec2::ZERO, ivec2(side, side)));
+                let (tile, i) = self.roof_place(c.clamp(IVec2::ZERO, self.terrain.steps));
                 if self.roofs[tile].as_ref().is_some_and(|r| r[i] > p.y) {
                     return false;
                 }

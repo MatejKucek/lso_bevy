@@ -2,10 +2,11 @@
 //! land.
 
 use super::OWNERS;
-use super::relief;
+use super::earth;
+use super::relief::{self, RING};
 use super::terrain::Terrain;
 use crate::nav::CHUNK;
-use bevy::math::{IVec2, Vec2, vec2};
+use bevy::math::{IVec2, Vec2, Vec3, ivec2, vec2, vec3};
 use std::f32::consts::TAU;
 
 /// The large forms of a map.
@@ -22,6 +23,61 @@ pub enum Style {
     Highland,
     Valley,
     Metropolis,
+    /// Table mountains with canyons between them.
+    Canyons,
+    /// Mountains everywhere but on the ways.
+    Alpine,
+    /// The sea reaches far into high land.
+    Fjords,
+    /// A lake in an old volcano.
+    Caldera,
+    /// The Earth.
+    World,
+}
+
+/// What the ground is like and what grows on it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Clime {
+    #[default]
+    Temperate,
+    Desert,
+    Boreal,
+    Volcanic,
+}
+
+impl Clime {
+    pub const ALL: [Self; 4] = [Self::Temperate, Self::Desert, Self::Boreal, Self::Volcanic];
+
+    pub fn name(self) -> &'static str {
+        ["temperate", "desert", "northern", "volcanic"][self as usize]
+    }
+
+    /// What `Terrain::clime` says, and how much more forest grows than in the temperate one.
+    pub fn numbers(self) -> (Vec3, f32) {
+        match self {
+            Self::Temperate => (Vec3::ZERO, 0.0),
+            Self::Desert => (Vec3::X, -0.34),
+            Self::Boreal => (vec3(0.0, 0.72, 0.0), 0.06),
+            Self::Volcanic => (Vec3::Z, -0.10),
+        }
+    }
+}
+
+/// Under which heading a map is listed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Group {
+    Earth,
+    Ready,
+    Land,
+    Sea,
+}
+
+impl Group {
+    pub const ALL: [Self; 4] = [Self::Earth, Self::Ready, Self::Land, Self::Sea];
+
+    pub fn name(self) -> &'static str {
+        ["The Earth", "Wild places", "By land", "By sea"][self as usize]
+    }
 }
 
 pub struct Map {
@@ -30,6 +86,10 @@ pub struct Map {
     pub style: Style,
     /// The bases are apart by water, and everybody starts with a harbour.
     pub by_sea: bool,
+    pub group: Group,
+    /// The climate and the number of the land it has at first.
+    pub clime: Clime,
+    pub seed: u32,
 }
 
 const fn map(name: &'static str, style: Style, about: &'static str) -> Map {
@@ -38,10 +98,33 @@ const fn map(name: &'static str, style: Style, about: &'static str) -> Map {
         about,
         style,
         by_sea: matches!(style, Style::Strait | Style::Islands),
+        group: match style {
+            Style::Strait | Style::Islands => Group::Sea,
+            Style::World => Group::Earth,
+            _ => Group::Land,
+        },
+        clime: Clime::Temperate,
+        seed: 7,
     }
 }
 
-pub const LIST: [Map; 8] = [
+/// A map with a climate and a number that go well together.
+const fn ready(
+    name: &'static str,
+    style: Style,
+    clime: Clime,
+    seed: u32,
+    about: &'static str,
+) -> Map {
+    Map {
+        group: Group::Ready,
+        clime,
+        seed,
+        ..map(name, style, about)
+    }
+}
+
+pub const LIST: [Map; 14] = [
     map(
         "plains",
         Style::Plains,
@@ -82,6 +165,46 @@ pub const LIST: [Map; 8] = [
         Style::Metropolis,
         "A large city in the middle of the land and smaller towns around it. Houses stop views and shots until they fall.",
     ),
+    ready(
+        "red canyon",
+        Style::Canyons,
+        Clime::Desert,
+        7,
+        "Table mountains of red stone in two storeys. Everything goes through the canyons between them.",
+    ),
+    ready(
+        "frozen crown",
+        Style::Alpine,
+        Clime::Boreal,
+        7,
+        "Snowy mountains all around, and narrow valleys from each base to the middle and to its neighbours.",
+    ),
+    ready(
+        "emerald fjords",
+        Style::Fjords,
+        Clime::Temperate,
+        7,
+        "Arms of the sea between high walls part the bases. By land the way leads through the middle.",
+    ),
+    ready(
+        "crater lake",
+        Style::Caldera,
+        Clime::Volcanic,
+        7,
+        "A lake in an old volcano with a young one in it. The wall around it has a gap towards each base.",
+    ),
+    ready(
+        "fire isles",
+        Style::Islands,
+        Clime::Volcanic,
+        5,
+        "Black islands around a volcano. Only ships and aircraft get across.",
+    ),
+    map(
+        "world",
+        Style::World,
+        "The whole Earth, twice as wide as high, with its mountains, deserts, straits, rivers and cities.",
+    ),
 ];
 
 /// Lengths of a side one can choose, in kilometres of 1024 m.
@@ -98,6 +221,8 @@ pub struct Choice {
     pub water: u8,
     pub mountains: u8,
     pub forest: u8,
+    /// Does not count on the map of the Earth, which has its own.
+    pub clime: Clime,
 }
 
 impl Default for Choice {
@@ -108,6 +233,7 @@ impl Default for Choice {
             water: 1,
             mountains: 2,
             forest: 2,
+            clime: Clime::Temperate,
         }
     }
 }
@@ -118,14 +244,63 @@ pub fn find(name: &str) -> Option<usize> {
 }
 
 impl Choice {
+    /// The map with this name, as it is at first, in the smallest size it has from this one on.
+    pub fn named(name: &str, size: Option<i32>) -> Option<Self> {
+        let mut choice = Self::default().of(find(name)?);
+        if let Some(size) = size {
+            choice.size = *choice.sizes().iter().find(|s| **s >= size)?;
+        }
+        Some(choice)
+    }
+
     pub fn map(&self) -> &'static Map {
         &LIST[self.map]
     }
 
-    pub fn chunks(&self) -> IVec2 {
-        IVec2::splat(self.size * 1024 / CHUNK)
+    /// This map as it is at first; only its size stays, as far as it can.
+    pub fn of(self, map: usize) -> Self {
+        let mut choice = Self {
+            map,
+            clime: LIST[map].clime,
+            ..self
+        };
+        let sizes = choice.sizes();
+        let least = match choice.map().style {
+            Style::World if self.map != map => 32,
+            _ => sizes[0],
+        };
+        choice.size = self.size.clamp(least, sizes[sizes.len() - 1]);
+        choice
     }
 
+    /// Those of `SIZES` that this map can have.
+    pub fn sizes(&self) -> &'static [i32] {
+        match self.map().style {
+            // Smaller ones have no room between Europe and Russia.
+            Style::World => &SIZES[3..],
+            Style::Canyons | Style::Alpine | Style::Fjords | Style::Caldera => &SIZES[1..],
+            _ => &SIZES,
+        }
+    }
+
+    /// Kilometres both ways.
+    pub fn kilometres(&self) -> IVec2 {
+        match self.map().style {
+            Style::World => ivec2(self.size, self.size / 2),
+            _ => IVec2::splat(self.size),
+        }
+    }
+
+    pub fn chunks(&self) -> IVec2 {
+        self.kilometres() * 1024 / CHUNK
+    }
+
+    /// Metres both ways.
+    pub fn extent(&self) -> Vec2 {
+        (self.kilometres() * 1024).as_vec2()
+    }
+
+    /// Metres of the longer side.
     pub fn side(&self) -> f32 {
         (self.size * 1024) as f32
     }
@@ -151,12 +326,15 @@ impl Choice {
                 let x = if west { shore - 480.0 } else { shore + 480.0 };
                 vec2(x.clamp(330.0, side - 330.0), y)
             }),
-            Style::Islands => std::array::from_fn(|i| {
-                // Opposite each other, then those between.
-                let turn = [0.0, 4.0, 2.0, 6.0, 1.0, 5.0, 3.0, 7.0][i] / 8.0;
-                let way = Vec2::from_angle((turn + 0.0625) * TAU);
-                side * 0.5 + way * side * 0.37
-            }),
+            Style::World => earth::seats(self.extent()),
+            Style::Islands | Style::Canyons | Style::Alpine | Style::Fjords | Style::Caldera => {
+                std::array::from_fn(|i| {
+                    // Opposite each other, then those between.
+                    let turn = [0.0, 4.0, 2.0, 6.0, 1.0, 5.0, 3.0, 7.0][i] / 8.0;
+                    let way = Vec2::from_angle((turn + 0.0625) * TAU);
+                    side * 0.5 + way * side * RING
+                })
+            }
             Style::Valley => std::array::from_fn(|i| {
                 let columns = if self.size < 4 { 2.0 } else { 4.0 };
                 let column = [0.0, 3.0, 0.0, 3.0, 1.0, 2.0, 1.0, 2.0][i] % columns;
@@ -194,7 +372,7 @@ impl Choice {
         };
         if self.map().style == Style::Plains {
             let land = Terrain::generate(self.chunks(), bases, 0.0, seed);
-            return relief::with_forest(land, self.forest, seed, bases);
+            return relief::with_forest(land, self, seed, bases);
         }
         relief::make(self, seed, bases)
     }
@@ -222,7 +400,12 @@ mod tests {
     #[test]
     fn all_bases_can_be_reached() {
         for (map, about) in LIST.iter().enumerate() {
-            for (size, seed) in [(2, 1), (2, 2), (4, 3)] {
+            let sizes = Choice::default().of(map).sizes();
+            for (size, seed) in [(sizes[0], 1), (sizes[0], 2), (sizes[1], 3)] {
+                // The Earth is large, and has the same coasts whatever its number.
+                if about.style == Style::World && seed == 2 {
+                    continue;
+                }
                 let choice = Choice {
                     map,
                     size,
@@ -234,7 +417,11 @@ mod tests {
                 let land = Land::new(Arc::new(choice.terrain(seed, bases)), Vec::new());
                 let nav = land.map(choice.chunks());
                 let place = format!("{} of {size} km, number {seed}", about.name);
-                for base in bases {
+                for (seat, base) in bases.iter().enumerate() {
+                    let first = match about.style {
+                        Style::World => bases[earth::continent(seat)[0]],
+                        _ => bases[0],
+                    };
                     assert!(
                         base::fits(
                             &nav,
@@ -245,7 +432,7 @@ mod tests {
                         ),
                         "no room at {base} on {place}"
                     );
-                    let same = nav.region(*base) == nav.region(bases[0]);
+                    let same = nav.region(*base) == nav.region(first);
                     assert!(nav.region(*base).is_some(), "{base} is blocked on {place}");
                     assert!(same || about.by_sea, "no way to {base} on {place}");
                 }
@@ -302,7 +489,8 @@ mod tests {
                 .build()
                 .unwrap();
             let land = pool.install(|| choice.terrain(seed, bases));
-            let all = (0..=land.steps).flat_map(|y| (0..=land.steps).map(move |x| (x, y)));
+            let steps = land.steps;
+            let all = (0..=steps.y).flat_map(|y| (0..=steps.x).map(move |x| (x, y)));
             all.map(|(x, y)| land.at_step(x, y).to_bits())
                 .collect::<Vec<u32>>()
         };
@@ -322,12 +510,12 @@ mod tests {
             };
             let bases = &choice.seats(9)[..2];
             let land = choice.terrain(9, bases);
-            let all = (0..land.steps * land.steps / 16).map(|i| {
-                let across = land.steps / 4;
+            let count = land.steps.element_product();
+            let all = (0..count / 16).map(|i| {
+                let across = land.steps.x / 4;
                 land.at_step(i % across * 4, i / across * 4)
             });
-            let wet =
-                all.filter(|h| *h < 0.0).count() as f32 * 16.0 / (land.steps * land.steps) as f32;
+            let wet = all.filter(|h| *h < 0.0).count() as f32 * 16.0 / count as f32;
             assert!(wet > last, "{wet} with {water}");
             assert!(
                 (0.0..0.5).contains(&wet) && (water > 0) == (wet > 0.0),

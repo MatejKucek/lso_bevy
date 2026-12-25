@@ -159,6 +159,8 @@ pub struct Setup {
     pub characters: [Character; OWNERS],
     /// Owners with the same number above 0 are allies.
     pub teams: [u8; OWNERS],
+    /// At which of the places of the map each owner begins.
+    pub places: [u8; OWNERS],
     pub map: Choice,
     pub seed: u32,
     pub money: f32,
@@ -175,6 +177,7 @@ impl Default for Setup {
             seats,
             characters: [Character::default(); OWNERS],
             teams: [0; OWNERS],
+            places: std::array::from_fn(|i| i as u8),
             map: Choice::default(),
             seed: 7,
             money: 300.0,
@@ -202,12 +205,39 @@ impl Setup {
 
     /// The base of this owner.
     pub fn home(&self, owner: usize) -> Vec2 {
-        self.map.seats(self.seed)[owner]
+        self.map.seats(self.seed)[usize::from(self.places[owner])]
+    }
+
+    /// The places where somebody begins, in the order of the map and not of the owners: who swaps with whom must not
+    /// change the land.
+    pub fn bases(&self) -> Vec<Vec2> {
+        let seats = self.map.seats(self.seed);
+        let taken = |place: &usize| self.owner_at(*place).is_some();
+        (0..OWNERS).filter(taken).map(|i| seats[i]).collect()
+    }
+
+    /// Who begins at this place.
+    pub fn owner_at(&self, place: usize) -> Option<usize> {
+        self.owners()
+            .find(|o| usize::from(self.places[*o]) == place)
+    }
+
+    /// Lets an owner begin at this place, and whoever had it at his.
+    pub fn take(&mut self, owner: usize, place: usize) {
+        let old = self.places[owner];
+        if let Some(other) = self.places.iter().position(|p| usize::from(*p) == place) {
+            self.places[other] = old;
+        }
+        self.places[owner] = place as u8;
     }
 
     /// Takes away the players for whom the map has no room.
     pub fn fit(&mut self) {
-        self.seats[self.map.most_players()..].fill(Seat::Empty);
+        let most = self.map.most_players();
+        self.seats[most..].fill(Seat::Empty);
+        if self.places[..most].iter().any(|p| usize::from(*p) >= most) {
+            self.places = Self::default().places;
+        }
     }
 
     /// Somebody plays, and not everybody is on the same side.

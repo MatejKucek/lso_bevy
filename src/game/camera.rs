@@ -174,8 +174,8 @@ pub fn steer(
     let turns =
         pointer.is_placing() && keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
     let notches = if turns { 0.0 } else { notches };
-    let size = Vec2::splat((battle.terrain.steps * crate::sim::terrain::STEP) as f32);
-    let farthest = FARTHEST.max(size.x * WHOLE);
+    let size = battle.terrain.size();
+    let farthest = FARTHEST.max(size.max_element() * WHOLE);
     rig.wanted = (rig.wanted * 0.75f32.powf(notches)).clamp(NEAREST, farthest);
     let gap = (rig.wanted / rig.distance).ln();
     if gap.abs() > 1e-3 {

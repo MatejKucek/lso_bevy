@@ -9,7 +9,7 @@ use crate::nav::Nav;
 use crate::sim::base::{self, Rules};
 use crate::sim::economy::Economy;
 use crate::sim::machine::Machine;
-use crate::sim::maps;
+use crate::sim::maps::Choice;
 use crate::sim::nation::{Nations, perks::Perk};
 use crate::sim::orbital::Orbit;
 use crate::sim::outcome::{Character, Level, Outcome, Seat, Setup};
@@ -80,8 +80,9 @@ pub fn run(args: &[&str]) {
                     continue;
                 }
                 let mut setup = Setup::default();
-                setup.map.map = maps::find(map).unwrap_or_else(|| panic!("no map {map}"));
-                setup.map.size = number("size", 4) as i32;
+                let size = number("size", 4) as i32;
+                setup.map =
+                    Choice::named(map, Some(size)).unwrap_or_else(|| panic!("no map {map}"));
                 setup.seed = seed.parse().expect("a number");
                 for seat in 0..players {
                     let (character, level) = kinds[(seat + usize::from(swapped)) % 2];

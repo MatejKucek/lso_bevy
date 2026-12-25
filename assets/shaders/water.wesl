@@ -45,10 +45,11 @@ fn lace(p: vec2<f32>, much: f32, far: f32) -> f32 {
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     var pbr_input = pbr_input_from_standard_material(in, is_front);
     let p = in.world_position.xyz;
-    let map = air(MAP);
     let inside = vec2<f32>(textureDimensions(depths)) - 1.0;
+    // Only the width is given; the picture has as many texels to the metre both ways.
+    let map = air(MAP) * inside / inside.x;
     let measured = textureSample(depths, clamped, (p.xz / map * inside + 0.5) / (inside + 1.0)).r;
-    let beyond = max(max(-p.x, p.x - map), max(-p.z, p.z - map));
+    let beyond = max(max(-p.x, p.x - map.x), max(-p.z, p.z - map.y));
     // Behind the end of the map the ground falls away.
     let depth = max(measured, 0.0) + max(beyond, 0.0) * 0.1;
 

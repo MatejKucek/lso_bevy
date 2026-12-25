@@ -152,7 +152,9 @@ fn bounds((level, x, y): Key) -> (Vec2, Vec2) {
 /// The pieces that cover the map, small ones near the eye, and at which sides each meets a coarser one.
 fn choose(terrain: &Terrain, eye: Vec3, busy: &[Vec2]) -> HashMap<Key, u8> {
     let count = (terrain.steps + PIECE - 1) / PIECE;
-    let top = (count as u32).next_power_of_two().trailing_zeros() as u8;
+    let top = (count.max_element() as u32)
+        .next_power_of_two()
+        .trailing_zeros() as u8;
     let above = eye.y - terrain.top(eye.xz());
     // Something looks at a busy place from so high that its pieces are of level 1.
     let watch = SHARP * ((PIECE * STEP) << 1) as f32 * 1.01;
@@ -166,7 +168,7 @@ fn choose(terrain: &Terrain, eye: Vec3, busy: &[Vec2]) -> HashMap<Key, u8> {
     let mut open: Vec<Key> = vec![(top, 0, 0)];
     while let Some(key) = open.pop() {
         let (level, x, y) = key;
-        if (x.max(y) << level) >= count {
+        if (ivec2(x, y) << i32::from(level)).cmpge(count).any() {
             continue;
         }
         let (lo, hi) = bounds(key);
@@ -214,11 +216,13 @@ fn mesh(terrain: &Terrain, key: Key, joints: u8) -> (Mesh, Aabb) {
     let mut normals = Vec::with_capacity(count);
     // The first number tells how deep somebody has dug here; the second is 1 on bridges only.
     let mut dug = Vec::with_capacity(count);
+    // How dry it is, or below 0 how much lava lies there; and how cold it is.
+    let mut climes = Vec::with_capacity(count);
     let (mut low, mut high) = (f32::MAX, f32::MIN);
     for y in 0..side {
         for x in 0..side {
             // Beyond the end of the map everything lies on its edge.
-            let c = (first + ivec2(x, y) * step).min(IVec2::splat(terrain.steps));
+            let c = (first + ivec2(x, y) * step).min(terrain.steps);
             let at = |dx: i32, dy: i32| terrain.at_step(c.x + dx * step, c.y + dy * step);
             let height = at(0, 0);
             (low, high) = (low.min(height), high.max(height));
@@ -234,6 +238,8 @@ fn mesh(terrain: &Terrain, key: Key, joints: u8) -> (Mesh, Aabb) {
             // Where nobody has dug it is how thick the wood is there, below 0.
             let first = if deep > 0.0 { deep } else { -terrain.wood(p) };
             dug.push([first, 0.0]);
+            let clime = terrain.clime(p);
+            climes.push([clime.x - clime.z, clime.y]);
         }
     }
     let corner = |mut x: i32, mut y: i32| {
@@ -266,6 +272,7 @@ fn mesh(terrain: &Terrain, key: Key, joints: u8) -> (Mesh, Aabb) {
     .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
     .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
     .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, dug)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, climes)
     .with_inserted_indices(Indices::U16(indices));
     let around = Aabb::from_min_max(vec3(lo.x, low, lo.y), vec3(hi.x, high, hi.y));
     (mesh, around)
@@ -275,17 +282,17 @@ fn mesh(terrain: &Terrain, key: Key, joints: u8) -> (Mesh, Aabb) {
 pub fn water(terrain: &Terrain) -> Mesh {
     // So far that the end of the sea cannot be told from the horizon.
     const FAR: f32 = 200_000.0;
-    let size = (terrain.steps * STEP) as f32;
+    let size = terrain.size();
     let mut quads = vec![
-        (vec2(-FAR, -FAR), vec2(size + FAR, 0.0)),
-        (vec2(-FAR, size), vec2(size + FAR, size + FAR)),
-        (vec2(-FAR, 0.0), vec2(0.0, size)),
-        (vec2(size, 0.0), vec2(size + FAR, size)),
+        (vec2(-FAR, -FAR), vec2(size.x + FAR, 0.0)),
+        (vec2(-FAR, size.y), size + FAR),
+        (vec2(-FAR, 0.0), vec2(0.0, size.y)),
+        (vec2(size.x, 0.0), vec2(size.x + FAR, size.y)),
     ];
     let across = (terrain.steps + TILE - 1) / TILE;
-    let tiles = spread((across * across) as usize, |i| {
-        let corner = ivec2(i as i32 % across, i as i32 / across) * TILE;
-        let end = (corner + TILE).min(IVec2::splat(terrain.steps));
+    let tiles = spread(across.element_product() as usize, |i| {
+        let corner = ivec2(i as i32 % across.x, i as i32 / across.x) * TILE;
+        let end = (corner + TILE).min(terrain.steps);
         let mut quads: Vec<(IVec2, IVec2)> = Vec::new();
         for y in corner.y..end.y {
             let wet = |x: i32| x < end.x && (0..4).any(|i| terrain.is_wet(x + i % 2, y + i / 2));

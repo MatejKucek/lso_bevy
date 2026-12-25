@@ -80,28 +80,28 @@ fn sampler(mode: ImageAddressMode, blend: u16) -> ImageSampler {
     })
 }
 
-fn square(side: usize) -> Extent3d {
+fn area(side: UVec2) -> Extent3d {
     Extent3d {
-        width: side as u32,
-        height: side as u32,
+        width: side.x,
+        height: side.y,
         depth_or_array_layers: 1,
     }
 }
 
 /// How deep the natural ground lies under the water. Holes that somebody digs stay dry, so this never changes.
 fn depths(terrain: &Terrain) -> Image {
-    let coarse = (terrain.steps / DEPTHS).max(1);
+    let coarse = (terrain.steps.max_element() / DEPTHS).max(1);
     let side = terrain.steps / coarse + 1;
-    let mut bytes = Vec::with_capacity((side * side) as usize * 2);
-    for y in 0..side {
-        for x in 0..side {
+    let mut bytes = Vec::with_capacity(side.element_product() as usize * 2);
+    for y in 0..side.y {
+        for x in 0..side.x {
             let c = ivec2(x, y) * coarse;
             let ground = terrain.at_step(c.x, c.y) + terrain.dug(c.x, c.y);
             bytes.extend(half(-ground).to_le_bytes());
         }
     }
     let mut image = Image::new(
-        square(side as usize),
+        area(side.as_uvec2()),
         TextureDimension::D2,
         bytes,
         TextureFormat::R16Float,
@@ -183,7 +183,7 @@ fn waves() -> Image {
         }
     }
     let mut image = Image::new_uninit(
-        square(side),
+        area(UVec2::splat(side as u32)),
         TextureDimension::D2,
         TextureFormat::Rgba8Unorm,
         RenderAssetUsages::RENDER_WORLD,

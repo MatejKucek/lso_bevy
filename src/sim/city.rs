@@ -2,7 +2,7 @@
 //! shots, and fall when enough shells burst beside them.
 
 use super::frame::Frame;
-use super::maps::Choice;
+use super::maps::{Choice, Style};
 use super::scenario::Dice;
 use super::terrain::Terrain;
 use super::weapons::Armor;
@@ -41,8 +41,10 @@ pub struct City {
 
 /// Middle and radius of each town of a map.
 pub fn towns(choice: &Choice) -> Vec<(Vec2, f32)> {
-    if choice.map().style != super::maps::Style::Metropolis {
-        return Vec::new();
+    match choice.map().style {
+        Style::World => return super::earth::cities(choice.extent()),
+        Style::Metropolis => {}
+        _ => return Vec::new(),
     }
     let side = choice.side();
     let (middle, radius) = (Vec2::splat(side * 0.5), (side * 0.085).clamp(260.0, 800.0));

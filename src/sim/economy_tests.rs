@@ -140,8 +140,8 @@ fn ore_from_a_pit_becomes_steel_and_the_pit_gets_deeper() {
     assert!((terrain.height(at) - (9.0 - pit.depth)).abs() < 0.05);
     // What is missing in the land is what has been carried away.
     let steps = terrain.steps;
-    let gone: f32 = (0..steps * steps)
-        .map(|i| terrain.dug(i % steps, i / steps) * 16.0)
+    let gone: f32 = (0..steps.element_product())
+        .map(|i| terrain.dug(i % steps.x, i / steps.x) * 16.0)
         .sum();
     let ore = made as f32 * ORE;
     assert!(ore > gone * 0.2 * 0.8, "{ore} of {gone}");

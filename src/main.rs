@@ -12,7 +12,7 @@ use bevy::render::view::window::screenshot::{Screenshot, ScreenshotCaptured, sav
 use bevy::window::{ExitCondition, PresentMode, WindowResolution};
 use bevy::winit::WinitPlugin;
 use lso_bevy::game::camera::{Above, Rig, Start};
-use lso_bevy::game::menu::{Options, Over};
+use lso_bevy::game::menu::{Options, Over, Page, Plan, Shown};
 use lso_bevy::game::nation;
 use lso_bevy::game::overlays::{Layer, Layers};
 use lso_bevy::game::panel::Grid;
@@ -39,7 +39,8 @@ mod space;
 const USAGE: &str = "lso_bevy                                        play a match
 lso_bevy strait                                 play a match with the sea between the bases
 lso_bevy map <name> [km] [number] [players]     play on another land
-    names: plains, random, quad, strait, islands, highland, valley, metropolis; km: 2, 4, 8, 16, 32
+    names: plains, random, quad, strait, islands, highland, valley, metropolis, \"red canyon\",
+    \"frozen crown\", \"emerald fjords\", \"crater lake\", \"fire isles\", world; km: 2, 4, 8, 16, 32
 lso_bevy clash [units]                          watch two armies
 lso_bevy air [aircraft]                         two airfields fight each other
 lso_bevy arms                                   a small battle with all special weapons
@@ -55,7 +56,8 @@ lso_bevy shot <view> <file.png> [seconds] [units] [minutes before]
     research, players, menu, escape, settings, stats, end, command, designs,
     pad, laser, space
     with +overcast, +rain, +snow or +fog behind it for other weather
-lso_bevy shot <far|near|low>:<name>[:km[:number]] <file.png> [seconds] [units]   a map from above";
+lso_bevy shot <far|near|low>:<name>[:km[:number]] <file.png> [seconds] [units]   a map from above
+lso_bevy shot menu:<map|players>:<name>[:km[:number[:players]]] <file.png>       a page of the first screen";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -88,11 +90,8 @@ fn main() {
 fn named(name: &str, rest: &[&str]) -> Option<Setup> {
     let number = |i: usize| rest.get(i).and_then(|n| n.parse::<u32>().ok());
     let mut setup = Setup::default();
-    setup.map.map = maps::find(name)?;
-    if let Some(size) = number(0) {
-        setup.map.size = *maps::SIZES.iter().find(|s| **s >= size as i32)?;
-    }
-    setup.seed = number(1).unwrap_or(setup.seed);
+    setup.map = maps::Choice::named(name, number(0).map(|s| s as i32))?;
+    setup.seed = number(1).unwrap_or(setup.map.map().seed);
     let players = number(2).unwrap_or(2) as usize;
     setup.seats[2..]
         .iter_mut()
@@ -200,6 +199,17 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
     let units = number(1, some) as usize;
     let (view, sky) = view.split_once('+').unwrap_or((view, "clear"));
     let weather = Weather::ALL.into_iter().find(|w| w.name() == sky);
+    // Which page of the first screen is to be seen, and which map on it.
+    let plan = view.strip_prefix("menu:").and_then(|rest| {
+        let parts: Vec<&str> = rest.split(':').collect();
+        let page = match parts[0] {
+            "players" => Page::Players,
+            _ => Page::Map,
+        };
+        let setup = named(parts.get(1)?, &parts[2..])?;
+        Some((setup, page))
+    });
+    let view = if plan.is_some() { "menu" } else { view };
     let middle = (BASES[0] + BASES[1]) * 0.5;
     let front = (BASES[1] - BASES[0]).normalize();
     let land = view.split_once(':').and_then(|(from, land)| {
@@ -207,7 +217,7 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
         let mut setup = named(parts[0], &parts[1..])?;
         setup.fit();
         let (home, side) = (setup.home(PLAYER as usize), setup.map.side());
-        let middle = Vec2::splat(side * 0.5);
+        let middle = setup.map.extent() * 0.5;
         let start = match from {
             "far" => Rig::new(middle, side * 1.22, 0.0, 70.0),
             "near" => Rig::new(home + Vec2::new(60.0, -40.0), 1100.0, -20.0, 42.0),
@@ -403,6 +413,10 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
     app.add_plugins((GamePlugin, PicturePlugin))
         .add_systems(Last, quit);
     app.world_mut().resource_mut::<Options>().weather = weather.unwrap_or_default();
+    if let Some((setup, page)) = plan {
+        app.insert_resource(Plan(setup))
+            .insert_resource(Shown { page, moves: None });
+    }
     if view != "menu" {
         let known: &[Perk] = match view {
             "research" => &[

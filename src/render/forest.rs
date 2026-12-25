@@ -129,10 +129,7 @@ pub fn grow(
         .floor()
         .as_ivec2()
         .max(IVec2::ZERO);
-    let hi = ((eye.xz() + FAR) / SIDE)
-        .floor()
-        .as_ivec2()
-        .min(IVec2::splat(across - 1));
+    let hi = ((eye.xz() + FAR) / SIDE).floor().as_ivec2().min(across - 1);
     let mut list: Vec<(f32, IVec2, Detail, u32)> = Vec::new();
     for y in lo.y..=hi.y {
         for x in lo.x..=hi.x {
@@ -248,10 +245,10 @@ fn wood(state: &Snapshot, terrain: &Terrain, at: IVec2, few: bool) -> Vec<Tree> 
     let mut trees = Vec::new();
     for i in 0..cells * cells {
         let c = first + ivec2(i % cells, i / cells);
-        if c.max_element() >= cover.across {
+        if c.cmpge(cover.across).any() {
             continue;
         }
-        let dense = f32::from(cover.forest[(c.y * cover.across + c.x) as usize]) / 255.0;
+        let dense = f32::from(cover.forest[(c.y * cover.across.x + c.x) as usize]) / 255.0;
         if dense < 0.02 {
             continue;
         }
