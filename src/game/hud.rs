@@ -1,150 +1,356 @@
-//! Numbers over the picture.
+//! What there is of money and goods, the clock with the buttons for everything else, what a click means now, and
+//! what there is to know about the selection.
 
 use super::arms;
 use super::flight;
 use super::keys::Order;
-use super::minimap::{MARGIN, SIDE};
+use super::menu::Choice;
 use super::orbital;
+use super::panel::{self, FIVE};
 use super::select::{Pointer, Selection};
+use super::ui::{
+    self, AMBER, DARK, FAINT, Icon, Press, TEXT, Tip, WARM, Wall, bold, button, cell, column, icon,
+    one_line, plate, put, row, text, view,
+};
 use super::works::Draft;
-use super::{Battle, PLAYER};
+use super::{Battle, PLAYER, nation};
 use crate::render::mass::Mass;
 use crate::sim::OWNERS;
 use crate::sim::buildings::BuildingKind;
 use crate::sim::nation::{perks::Stat, relations::Stance};
 use crate::sim::runner::Runner;
-use crate::sim::units::Good;
+use crate::sim::units::{DT, Good};
 use bevy::prelude::*;
+use std::collections::VecDeque;
 
+/// Numbers for whoever works on the program; Ctrl+F1 shows them.
 #[derive(Component)]
 pub struct Status;
 
+/// About the selection, in the plate at the lower right.
 #[derive(Component)]
 pub struct Chosen;
 
-const KEYS: &str = "F1 all keys   Tab make units   Space build";
-
-/// Texts below begin to the right of the map.
-const LEFT: f32 = SIDE as f32 + 2.0 * MARGIN + 6.0;
-
-/// Money, people, goods and workers.
+/// Beside the mouse: what the next click does.
 #[derive(Component)]
-pub struct Wealth;
+pub struct Hint;
+#[derive(Component)]
+pub struct HintText;
 
-pub fn setup(mut commands: Commands) {
-    let text = |size: f32| {
-        (
-            Text::default(),
-            TextFont {
-                font_size: FontSize::Px(size),
-                ..default()
-            },
-            TextColor(Color::srgb(0.92, 0.95, 0.96)),
-            TextShadow {
-                offset: Vec2::splat(1.0),
-                color: Color::BLACK,
-            },
-        )
-    };
-    let corner = |left: Val, top: Val, bottom: Val| Node {
-        position_type: PositionType::Absolute,
-        left,
-        top,
-        bottom,
-        ..default()
-    };
-    commands.spawn((Status, text(13.0), corner(px(12), px(10), Val::Auto)));
-    let bar = Node {
-        position_type: PositionType::Absolute,
-        width: percent(100),
-        top: px(8),
-        // It ends where the buttons at the right begin, however long the numbers are.
-        padding: UiRect::right(px(500)),
-        justify_content: JustifyContent::End,
-        ..default()
-    };
-    let card = Node {
-        padding: UiRect::axes(px(16), px(7)),
-        border_radius: BorderRadius::all(px(4)),
-        ..default()
-    };
-    let shade = BackgroundColor(Color::srgba(0.06, 0.08, 0.10, 0.75));
-    commands
-        .spawn(bar)
-        .with_child((Wealth, text(16.0), card, shade));
-    commands.spawn((Chosen, text(17.0), corner(px(LEFT), Val::Auto, px(44))));
-    let mut keys = commands.spawn((text(13.0), corner(px(12), px(80), Val::Auto)));
-    keys.insert(Text::new(KEYS));
+/// Of money, people, steel, oil and chips, and of workers without work as the last.
+#[derive(Component)]
+pub struct Stock(usize);
+const IDLE: usize = 5;
+
+#[derive(Component, Clone, Copy, PartialEq)]
+pub enum Words {
+    Name(usize),
+    Count(usize),
+    Rate(usize),
+    Clock,
+    Speed,
 }
 
-pub fn write(
-    time: Res<Time<Real>>,
+/// The icon of a good, and the one that says that it is missing.
+#[derive(Component)]
+pub struct Sign(usize, bool);
+
+/// How much there was, once a second.
+#[derive(Default)]
+pub struct Past(VecDeque<panel::Five>);
+
+pub fn setup(mut commands: Commands) {
+    let corner = |left: Val, right: Val, top: Val| Node {
+        position_type: PositionType::Absolute,
+        left,
+        right,
+        top,
+        ..default()
+    };
+    let hidden = Node {
+        display: Display::None,
+        padding: UiRect::all(px(8)),
+        ..corner(px(380), Val::Auto, px(8))
+    };
+    commands
+        .spawn((hidden, BackgroundColor(DARK.with_alpha(0.8))))
+        .insert(Status)
+        .with_child(text("", 13.0, TEXT));
+
+    let line = Node {
+        width: percent(100),
+        justify_content: JustifyContent::Center,
+        ..corner(px(0), Val::Auto, px(8))
+    };
+    commands.spawn(line).with_children(|line| {
+        let node = Node {
+            height: px(42),
+            padding: UiRect::axes(px(12), px(0)),
+            ..row(6.0)
+        };
+        line.spawn(plate(node)).with_children(stocks);
+    });
+
+    let node = Node {
+        padding: UiRect::all(px(6)),
+        align_items: AlignItems::Center,
+        ..column(4.0)
+    };
+    let node = Node {
+        position_type: PositionType::Absolute,
+        right: px(0),
+        top: px(0),
+        ..node
+    };
+    commands.spawn(plate(node)).with_children(clock);
+
+    let node = Node {
+        display: Display::None,
+        padding: UiRect::axes(px(11), px(6)),
+        border: UiRect::all(px(1)),
+        max_width: px(420),
+        ..corner(px(0), Val::Auto, px(0))
+    };
+    let edge = BorderColor::all(FAINT);
+    commands
+        .spawn((Hint, node, BackgroundColor(DARK), edge, GlobalZIndex(20)))
+        .with_child((HintText, bold("", 16.0, TEXT)));
+}
+
+fn stocks(line: &mut ChildSpawnerCommands) {
+    let node = Node {
+        padding: UiRect::axes(px(7), px(0)),
+        column_gap: px(6),
+        ..cell(0.0, 30.0)
+    };
+    let clear = || (BackgroundColor(Color::NONE), BorderColor::all(Color::NONE));
+    for (i, (sign, name)) in FIVE.into_iter().enumerate() {
+        line.spawn((Stock(i), Wall, Tip("".into()), node.clone(), clear()))
+            .with_children(|cell| {
+                cell.spawn((Sign(i, false), icon(sign, 20.0, FAINT)));
+                cell.spawn((Sign(i, true), icon(Icon::Warn, 20.0, WARM)));
+                let mut name = name.to_owned();
+                name[..1].make_ascii_uppercase();
+                cell.spawn((Words::Name(i), bold(name, 16.0, TEXT), one_line()));
+                cell.spawn((Words::Count(i), bold("", 20.0, TEXT), one_line()));
+                cell.spawn((Words::Rate(i), text("", 14.0, WARM), one_line()));
+            });
+    }
+    line.spawn((Stock(IDLE), Wall, Tip("".into()), node, clear()))
+        .with_children(|cell| {
+            cell.spawn(icon(Icon::Supply, 20.0, FAINT));
+            cell.spawn((Words::Count(IDLE), bold("", 17.0, AMBER), one_line()));
+        });
+}
+
+fn clock(side: &mut ChildSpawnerCommands) {
+    side.spawn((Words::Clock, bold("", 20.0, TEXT), one_line()));
+    side.spawn(row(2.0)).with_children(|line| {
+        for (choice, tip) in [
+            (Choice::Slower, "Slower (-)"),
+            (Choice::Pause, "Stop and go on (P)"),
+            (Choice::Faster, "Faster (+)"),
+        ] {
+            let wide = if choice == Choice::Pause { 34.0 } else { 24.0 };
+            let node = Node {
+                justify_content: JustifyContent::Center,
+                ..cell(wide, 28.0)
+            };
+            line.spawn((button(Press::Menu(choice)), node, Tip(tip.into())))
+                .with_children(|cell| {
+                    match choice {
+                        Choice::Slower => cell.spawn(icon(Icon::Minus, 14.0, TEXT)),
+                        Choice::Faster => cell.spawn(icon(Icon::Plus, 14.0, TEXT)),
+                        _ => cell.spawn((Words::Speed, bold("", 15.0, TEXT), one_line())),
+                    };
+                });
+        }
+    });
+    let grid = Node {
+        width: px(86),
+        flex_wrap: FlexWrap::Wrap,
+        column_gap: px(2),
+        row_gap: px(3),
+        ..default()
+    };
+    side.spawn(grid).with_children(|grid| {
+        let menu = Press::Menu;
+        for (press, sign, key, tip) in [
+            (
+                Press::Nation(nation::Act::Open(nation::Page::Research)),
+                Icon::Research,
+                "N",
+                "Research and regime (N)",
+            ),
+            (
+                Press::Nation(nation::Act::Open(nation::Page::Players)),
+                Icon::Players,
+                "U",
+                "Players: war, peace, alliances, gifts (U)",
+            ),
+            (
+                Press::Orbital(orbital::Act::Open),
+                Icon::Orbit,
+                "K",
+                "Launch pads and satellites (K)",
+            ),
+            (Press::Market, Icon::Market, "M", "Market (M)"),
+            (
+                menu(Choice::Stats),
+                Icon::Stats,
+                "Stats",
+                "How the match goes for each side",
+            ),
+            (
+                menu(Choice::Escape),
+                Icon::Menu,
+                "Esc",
+                "Menu and settings (Esc)",
+            ),
+        ] {
+            let node = Node {
+                flex_direction: FlexDirection::Column,
+                justify_content: JustifyContent::Center,
+                ..cell(42.0, 44.0)
+            };
+            grid.spawn((button(press), node, Tip(tip.into())))
+                .with_children(|cell| {
+                    cell.spawn(icon(sign, 20.0, TEXT));
+                    let key = (bold(key, 13.0, FAINT), one_line());
+                    if sign == Icon::Research {
+                        cell.spawn((nation::Label, key));
+                    } else {
+                        cell.spawn(key);
+                    }
+                });
+        }
+    });
+}
+
+/// Thousands apart.
+fn grouped(n: i32) -> String {
+    let digits = n.unsigned_abs().to_string();
+    let mut out = String::from(if n < 0 { "-" } else { "" });
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Goods, the clock and the speed.
+pub fn count(
     battle: Res<Battle>,
     runner: Res<Runner>,
-    selection: Res<Selection>,
-    pointer: Res<Pointer>,
-    draft: Res<Draft>,
-    space: Res<orbital::Space>,
-    mass: Option<Res<Mass>>,
-    mut frame: Local<(f32, f32)>,
-    mut status: Single<&mut Text, (With<Status>, Without<Chosen>)>,
-    mut chosen: Single<&mut Text, (With<Chosen>, Without<Status>)>,
-    mut wealth: Single<&mut Text, (With<Wealth>, Without<Status>, Without<Chosen>)>,
+    mut past: Local<Past>,
+    mut noted: Local<u32>,
+    mut boxes: Query<(
+        &Stock,
+        &mut Node,
+        &mut Tip,
+        &mut BackgroundColor,
+        &mut BorderColor,
+    )>,
+    mut signs: Query<(&Sign, &mut Node), Without<Stock>>,
+    mut words: Query<(&Words, &mut Text, &mut TextColor)>,
 ) {
-    let (average, since) = &mut *frame;
-    *average += (time.delta_secs() - *average) * 0.05;
-    *since += time.delta_secs();
-    if *since < 0.2 {
-        return;
+    /// The rate is that of so many seconds.
+    const SPAN: usize = 10;
+    let state = &battle.snapshot;
+    let side = &state.economy.side[PLAYER as usize];
+    let stock = panel::have(side);
+    let second = (state.tick as f32 * DT) as u32;
+    if state.tick < *noted {
+        past.0.clear();
+        *noted = 0;
     }
-    *since = 0.0;
-    let s = &battle.snapshot;
-    let foes = s.relations.enemies(PLAYER);
-    let all = |count: &[u32; OWNERS]| -> u32 {
-        let list = count.iter().enumerate();
-        list.filter(|(o, _)| foes >> o & 1 != 0).map(|n| n.1).sum()
+    if past.0.is_empty() || second > (*noted as f32 * DT) as u32 {
+        *noted = state.tick;
+        past.0.push_back(stock);
+        if past.0.len() > SPAN + 1 {
+            past.0.pop_front();
+        }
+    }
+    let rate = |i: usize| match i {
+        0 | 1 => side.income[i] as f32,
+        _ => (stock[i] - past.0[0][i]) as f32 / (past.0.len().max(2) - 1) as f32,
     };
-    let (enemies, lost) = (all(&s.stats.units), all(&s.stats.lost));
-    status.0 = format!(
-        "{:.0} FPS   tick {:.1} ms{}\nown {}  lost {}\nenemy {}  lost {}\nmoving {}  awake {}  routes waiting {}  drawn {}",
-        1.0 / average.max(1e-4),
-        s.timing.total(),
-        if runner.is_paused() { "   PAUSED" } else { "" },
-        s.stats.units[PLAYER as usize],
-        s.stats.lost[PLAYER as usize],
-        enemies,
-        lost,
-        s.stats.moving,
-        s.stats.awake,
-        s.nav_waiting,
-        mass.map_or(0, |m| m.drawn),
-    );
-    let side = &s.economy.side[PLAYER as usize];
+    let waits = panel::stall(state).and_then(|s| s.1);
+    let low = |i: usize| i < IDLE && Some(FIVE[i].0) == waits;
     let crew = &side.crew;
-    wealth.0 = format!(
-        "${:.0} (+{:.1}/s)   men {:.0} (+{:.1}/s)   steel {}   oil {}   chips {}   carriers {}: {} dig, {} haul, {} build, {} idle, {} held",
-        side.money,
-        side.income[0],
-        side.people,
-        side.income[1],
-        side.stock[0],
-        side.stock[1],
-        side.stock[2],
-        crew.all(),
-        crew.digging,
-        crew.hauling,
-        crew.building,
-        crew.idle,
-        crew.held,
-    );
-    let next = match (pointer.building, pointer.armed) {
+    for (cell, mut node, mut tip, mut back, mut edge) in &mut boxes {
+        let i = cell.0;
+        view(&mut node, i != IDLE || crew.idle > 0);
+        let (shade, line) = if low(i) {
+            (ui::ALARM.back, ui::ALARM.edge)
+        } else {
+            (Color::NONE, Color::NONE)
+        };
+        back.set_if_neq(BackgroundColor(shade));
+        edge.set_if_neq(BorderColor::all(line));
+        let line = if i == IDLE {
+            format!(
+                "Workers and trucks: {}\n{} dig, {} haul, {} build, {} held\n{} idle: the key . goes to the next",
+                crew.all(),
+                crew.digging,
+                crew.hauling,
+                crew.building,
+                crew.held,
+                crew.idle,
+            )
+        } else {
+            format!("{}: {:+.1} a second", FIVE[i].1, rate(i))
+        };
+        if tip.0 != line {
+            tip.0 = line.into();
+        }
+    }
+    for (sign, mut node) in &mut signs {
+        view(&mut node, low(sign.0) == sign.1);
+    }
+    for (what, mut text, mut color) in &mut words {
+        let mut shade = color.0;
+        let line = match *what {
+            Words::Name(i) if low(i) => {
+                let mut name = FIVE[i].1.to_owned();
+                name[..1].make_ascii_uppercase();
+                name
+            }
+            Words::Rate(i) if low(i) => format!("{:+.1}/s", rate(i)),
+            Words::Name(_) | Words::Rate(_) => String::new(),
+            Words::Count(IDLE) => format!("{} idle", crew.idle),
+            Words::Count(0) => format!("${}", grouped(stock[0])),
+            Words::Count(i) => grouped(stock[i]),
+            Words::Clock => format!("{}:{:02}", second / 60, second % 60),
+            Words::Speed => {
+                let stopped = runner.is_paused();
+                shade = if stopped { AMBER } else { TEXT };
+                if stopped {
+                    "II".into()
+                } else {
+                    format!("x{}", runner.speed())
+                }
+            }
+        };
+        put(&mut text, line);
+        if *what == Words::Speed {
+            color.set_if_neq(TextColor(shade));
+        }
+    }
+}
+
+/// What the next click on the land does, if that is something special.
+fn next(battle: &Battle, pointer: &Pointer, draft: &Draft, space: &orbital::Space) -> String {
+    match (pointer.building, pointer.armed) {
         _ if pointer.drawing.is_some() => draft.words.clone(),
         _ if pointer.orbital.is_some() => space.words.clone(),
         _ if pointer.staking => "Pit: drag from one edge to the other".into(),
         (Some(kind), _) => format!(
             "Place: {}   (Shift: several, drag or Ctrl+wheel: turn){}",
             kind.def().name,
-            flight::hint(&battle, &pointer)
+            flight::hint(battle, pointer)
         ),
         _ if pointer.layout.is_some() => {
             "Place the layout   (Shift: several, drag or Ctrl+wheel: turn)".into()
@@ -152,25 +358,115 @@ pub fn write(
         (_, Some(Order::Attack)) => "Attack: click a place".into(),
         (_, Some(Order::Patrol)) => "Patrol: click a place".into(),
         (_, Some(Order::Unload)) => "Unload: click a place".into(),
-        (_, Some(Order::Front)) => "Front: drag a line, or click its corners and end it with a right click".into(),
-        (_, Some(Order::Plan)) => "Operation: click where they gather, then the places on their way, and end it with a right click".into(),
-        (_, Some(Order::Ferry)) => "By transport: click where to, or an own factory whose units these shall carry".into(),
+        (_, Some(Order::Front)) => {
+            "Front: drag a line, or click its corners and end it with a right click".into()
+        }
+        (_, Some(Order::Plan)) => {
+            "Operation: click where they gather, then the places on their way, and end it with a right click"
+                .into()
+        }
+        (_, Some(Order::Ferry)) => {
+            "By transport: click where to, or an own factory whose units these shall carry".into()
+        }
         (_, Some(Order::Follow)) => "Guard: click an own unit".into(),
         (_, Some(order)) => arms::hint(order).unwrap_or("Move: click a place").into(),
         _ => String::new(),
+    }
+}
+
+/// The hint goes with the mouse.
+pub fn hint(
+    battle: Res<Battle>,
+    pointer: Res<Pointer>,
+    draft: Res<Draft>,
+    space: Res<orbital::Space>,
+    scale: Res<UiScale>,
+    window: Option<Single<&Window>>,
+    mut node: Single<&mut Node, With<Hint>>,
+    mut text: Single<&mut Text, With<HintText>>,
+) {
+    let words = next(&battle, &pointer, &draft, &space);
+    let at = pointer.screen.filter(|_| !pointer.on_panel);
+    view(&mut node, at.is_some() && !words.is_empty());
+    let (Some(at), Some(window)) = (at, window) else {
+        return;
     };
-    chosen.0 = if next.is_empty() {
-        match selection.building {
-            Some(id) => about(&battle, id),
-            None => {
-                aboard(&battle, &selection)
-                    + &flight::about(&battle, &selection)
-                    + &arms::ranks(&battle, &selection)
-            }
+    if words.is_empty() {
+        return;
+    }
+    put(&mut text, words);
+    let (at, size) = (at / scale.0, window.size() / scale.0);
+    let left = at.x > size.x * 0.7;
+    let place = (
+        if left { Val::Auto } else { px(at.x + 26.0) },
+        if left {
+            px(size.x - at.x + 26.0)
+        } else {
+            Val::Auto
+        },
+        px((at.y - 17.0).max(0.0)),
+    );
+    if (node.left, node.right, node.top) != place {
+        (node.left, node.right, node.top) = place;
+    }
+}
+
+pub fn write(
+    time: Res<Time<Real>>,
+    keys: Res<ButtonInput<KeyCode>>,
+    battle: Res<Battle>,
+    selection: Res<Selection>,
+    mass: Option<Res<Mass>>,
+    mut frame: Local<(f32, f32)>,
+    mut status: Single<(&mut Node, &Children), With<Status>>,
+    mut texts: Query<&mut Text, Without<Chosen>>,
+    mut chosen: Single<&mut Text, With<Chosen>>,
+) {
+    let (average, since) = &mut *frame;
+    *average += (time.delta_secs() - *average) * 0.05;
+    *since += time.delta_secs();
+    let (node, children) = &mut *status;
+    let control = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
+    if control && keys.just_pressed(KeyCode::F1) {
+        let hidden = node.display == Display::None;
+        view(node, hidden);
+    }
+    if *since < 0.2 && !selection.is_changed() {
+        return;
+    }
+    *since = 0.0;
+    let s = &battle.snapshot;
+    if node.display != Display::None
+        && let Ok(mut text) = texts.get_mut(children[0])
+    {
+        let foes = s.relations.enemies(PLAYER);
+        let all = |count: &[u32; OWNERS]| -> u32 {
+            let list = count.iter().enumerate();
+            list.filter(|(o, _)| foes >> o & 1 != 0).map(|n| n.1).sum()
+        };
+        text.0 = format!(
+            "{:.0} FPS   tick {:.1} ms\nown {}  lost {}\nenemy {}  lost {}\nmoving {}  awake {}  routes waiting {}  drawn {}",
+            1.0 / average.max(1e-4),
+            s.timing.total(),
+            s.stats.units[PLAYER as usize],
+            s.stats.lost[PLAYER as usize],
+            all(&s.stats.units),
+            all(&s.stats.lost),
+            s.stats.moving,
+            s.stats.awake,
+            s.nav_waiting,
+            mass.map_or(0, |m| m.drawn),
+        );
+    }
+    let words = match selection.building {
+        Some(id) => about(&battle, id),
+        None => {
+            aboard(&battle, &selection)
+                + &flight::about(&battle, &selection)
+                + &arms::ranks(&battle, &selection)
         }
-    } else {
-        next
     };
+    put(&mut chosen, words.trim());
 }
 
 /// How many ride with the selected units.

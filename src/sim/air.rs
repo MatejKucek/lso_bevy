@@ -13,7 +13,7 @@ use super::rounds::Target;
 use super::sight::{Search, Sight};
 use super::travel::{Mode, Order, Route, turn};
 use super::units::{Chassis, Class, DT, Domain, TICKS, UnitDef, UnitKind};
-use super::weapons::{Armor, Pass, Weapon, WeaponDef, layer};
+use super::weapons::{Armor, Pass, SLOTS, Weapon, WeaponDef, layer};
 use super::{Facing, Height, Land, Pos, Present, Relations, Unit, Vel, row_of};
 use crate::nav::{Nav, NavMap};
 use bevy::ecs::entity::Entities;
@@ -241,7 +241,7 @@ fn full(def: &UnitDef, weapon: Weapon) -> u8 {
 }
 
 /// Share of its ammunition that an aircraft has left, if it has any that can run out.
-pub fn share_left(def: &UnitDef, rounds: &[u8; 4]) -> Option<f32> {
+pub fn share_left(def: &UnitDef, rounds: &[u8; SLOTS]) -> Option<f32> {
     let all = rounds.iter().zip(def.armed());
     let (left, most) = all.fold((0.0, 0.0), |(left, most), (rounds, weapon)| match weapon {
         w if w.is_manual() => (left, most),
@@ -1967,7 +1967,7 @@ pub fn send(
             route[r] = Route::NEW;
             gun[r].prey = None;
             if to.mode == Mode::Move {
-                (gun[r].mark, gun[r].targets) = (None, [None; 4]);
+                (gun[r].mark, gun[r].targets) = (None, [None; SLOTS]);
             }
         }
     }

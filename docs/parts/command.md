@@ -20,11 +20,11 @@
 | Ctrl+Z (Front) | hold a line: drag the line, or click its corners and end it with a right click |
 | Ctrl+Q (Plan) | an operation: click where the group gathers, the places it passes and the goal; right click ends it. The next group's arrow joins the same operation. GO, Same time, Recall and X are in the list on the left |
 | Ctrl+T (Ferry) | go by transport: click the place. Trucks or helicopters on an own factory: they take what it makes to its rally point |
-| Space, 5 | layouts: click places one, a drag or Ctrl+wheel turns it, a right click on the card takes the last one back |
-| Tab, 7 | own designs: chassis, weapons (right click takes one off), equipment, Save; saved ones are ordered by click or key |
-| Factory chosen, Tab, X, then a kind | the factory makes only that; X again: everything |
+| Space, 4 | layouts: click places one, a drag or Ctrl+wheel turns it, a right click on the card takes the last one back |
+| Tab, N | unit designer: hull, weapons in the order of its slots, equipment, a name, Space saves. Saved units are in the second row of the panel, and B changes one |
+| Factory chosen, Tab, Shift+X, then a unit | the factory makes only that; Shift+X again: everything |
 
-Pictures: `lso_bevy shot command|designs <file>`; `lso_bevy controls` plays through all of this.
+Pictures: `lso_bevy shot command|designs|designer|soldier|warship|fighter|bomber <file>`; `lso_bevy controls` plays through all of this.
 
 ## How it works
 
@@ -58,5 +58,5 @@ Pictures: `lso_bevy shot command|designs <file>`; `lso_bevy controls` plays thro
 - Parachute drops as a kind of ferry order (B and a click still drop men).
 - Equipment that has no effect in this version yet: chaff, smoke launchers, active protection, towed decoys, radar
   warners. Weapons are offered only on bodies from which they can be used; the original offers all everywhere.
-- Changing the weapons of units that exist, typing names for designs, saving them beyond the match.
+- Changing the weapons of units that exist, saving designs beyond the match.
 - The machine uses groups, ferries and designs of its own, but neither fronts, operations nor templates.

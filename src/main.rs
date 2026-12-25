@@ -16,6 +16,7 @@ use lso_bevy::game::menu::{Options, Over};
 use lso_bevy::game::nation;
 use lso_bevy::game::overlays::{Layer, Layers};
 use lso_bevy::game::panel::Grid;
+use lso_bevy::game::presets;
 use lso_bevy::game::select::{Pointer, Selection};
 use lso_bevy::game::{Battle, GamePlugin, PLAYER, Stage};
 use lso_bevy::render::{PicturePlugin, mass::Mass, models::FOLDER, plugin, weather::Weather};
@@ -27,7 +28,7 @@ use lso_bevy::sim::nation::{Job, advance, perks::Perk, relations::Pact};
 use lso_bevy::sim::outcome::{Level, Seat, Setup};
 use lso_bevy::sim::runner::{self, Runner};
 use lso_bevy::sim::scenario::{BASES, SHORES};
-use lso_bevy::sim::units::{Category, Chassis, TICKS};
+use lso_bevy::sim::units::{Category, Chassis, TICKS, UnitKind};
 use lso_bevy::sim::weapons::Weapon;
 use lso_bevy::sim::{Command, Scenario, Settings, Sim, groups, operations, range};
 use std::time::Duration;
@@ -52,7 +53,7 @@ lso_bevy controls [sea]                         tries keys and mouse, without a 
 lso_bevy shot <view> <file.png> [seconds] [units] [minutes before]
     views: base, pit, build, units, army, front, clash, map, works, gate, bridge, borders, sheets,
     strait, harbour, sea, air, raid, drop, arms, sky, ranges, supply, danger, signs, ruins, hangar, crossing, stands,
-    research, players, menu, escape, settings, stats, end, command, designs,
+    research, players, menu, escape, settings, stats, end, command, designs, infantry, ships, planes, designer, soldier, warship, fighter, bomber,
     pad, laser, space
     with +overcast, +rain, +snow or +fog behind it for other weather
 lso_bevy shot <far|near|low>:<name>[:km[:number]] <file.png> [seconds] [units]   a map from above";
@@ -244,7 +245,8 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
             Scenario::Match(four()),
             Rig::new(BASES[0] + Vec2::new(20.0, -30.0), 330.0, -25.0, 42.0),
         ),
-        "build" | "units" | "designs" => (
+        "build" | "units" | "designs" | "infantry" | "ships" | "planes" | "designer"
+        | "soldier" | "warship" | "fighter" | "bomber" => (
             Scenario::Skirmish,
             Rig::new(BASES[0] + Vec2::new(-10.0, 20.0), 230.0, 10.0, 48.0),
         ),
@@ -433,7 +435,8 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
     }
     let grid = match view {
         "build" => Some(Grid::Buildings),
-        "units" | "designs" => Some(Grid::Units),
+        "units" | "designs" | "infantry" | "ships" | "planes" => Some(Grid::Units),
+        view if designed(view).is_some() => Some(Grid::Units),
         _ => None,
     };
     // The match begins with everything closed.
@@ -466,7 +469,11 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
     if view == "ruins" {
         app.add_systems(Update, exhibit::ruins);
     }
-    if matches!(view, "command" | "designs") {
+    if matches!(
+        view,
+        "command" | "designs" | "infantry" | "ships" | "planes"
+    ) || designed(view).is_some()
+    {
         app.add_systems(Update, give_orders);
     }
     space::add(&mut app, view);
@@ -520,6 +527,19 @@ fn open_screen(view: Res<View>, time: Res<Time<Real>>, mut over: ResMut<Over>) {
 #[derive(Resource)]
 struct View(String);
 
+/// The unit that is on the designer's sheet in this view.
+fn designed(view: &str) -> Option<UnitKind> {
+    let (category, i) = match view {
+        "designer" => (Category::Vehicles, 5),
+        "soldier" => (Category::Infantry, 5),
+        "warship" => (Category::Naval, 3),
+        "fighter" => (Category::TacticalAir, 4),
+        "bomber" => (Category::HeavyAir, 1),
+        _ => return None,
+    };
+    Some(presets::of(category)[i])
+}
+
 /// A front, an operation of two groups, a layout, and units of the player's own.
 fn give_orders(
     battle: Res<Battle>,
@@ -542,19 +562,37 @@ fn give_orders(
         .filter(|u| u.unit.owner == owner && u.unit.kind.fights())
         .map(|u| u.id)
         .collect();
-    if view.0 == "designs" {
+    if view.0 != "command" {
         let mut design = Design::bare(Chassis::Ifv);
-        for (weapon, module) in [
-            (Weapon::AntiAir, Module::Radar),
-            (Weapon::AntiTank, Module::Jammer),
-            (Weapon::MachineGun, Module::Crane),
+        for (name, weapon, module) in [
+            ("Fox", Weapon::AntiAir, Module::Radar),
+            ("Quiet one", Weapon::AntiTank, Module::Jammer),
+            ("Helper", Weapon::MachineGun, Module::Crane),
         ] {
             design.arm(weapon);
             design.modules = [Some(module), None];
-            runner.send(Command::Design(designs::Job::Keep { owner, design }));
+            runner.send(Command::Design(designs::Job::Keep {
+                owner,
+                design,
+                name: name.into(),
+                instead: None,
+            }));
         }
-        bench.0 = design;
-        shown.open(Grid::Units, Category::ALL.len());
+        let kind = presets::of(Category::Vehicles)[5];
+        for (kind, count) in [(kind, 5), (UnitKind::TRUCK, 3)] {
+            runner.send(Command::Make { owner, kind, count });
+        }
+        let category = match view.0.as_str() {
+            "infantry" => Category::Infantry,
+            "ships" => Category::Naval,
+            "planes" => Category::TacticalAir,
+            _ => Category::Vehicles,
+        };
+        shown.pick(presets::of(category)[4]);
+        if let Some(kind) = designed(&view.0) {
+            shown.pick(kind);
+            bench.change(state, kind);
+        }
         return;
     }
     let front = (BASES[1] - BASES[0]).normalize();

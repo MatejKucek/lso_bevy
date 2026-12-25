@@ -11,15 +11,15 @@ use bevy::prelude::*;
 use bevy::ui::UiGlobalTransform;
 use bevy::window::PrimaryWindow;
 use lso_bevy::game::camera::Rig;
-use lso_bevy::game::designer::Pick;
+use lso_bevy::game::designer::{Bench, Pick};
 use lso_bevy::game::keys::Order;
 use lso_bevy::game::menu::{Choice, Over};
-use lso_bevy::game::minimap::{MARGIN, SIDE};
+use lso_bevy::game::minimap;
 use lso_bevy::game::nation::{self, Act as Affair, Page};
 use lso_bevy::game::operations::Deed;
 use lso_bevy::game::orbital::{self, Act as Orbital, Space};
 use lso_bevy::game::overlays::{Layer, Layers};
-use lso_bevy::game::panel::{Act, Cell, Grid};
+use lso_bevy::game::panel::{Act, Grid};
 use lso_bevy::game::select::{Pointer, Selection};
 use lso_bevy::game::ui::{Button, Press as Named};
 use lso_bevy::game::works::{self, Open, Tool};
@@ -27,7 +27,7 @@ use lso_bevy::game::{Battle, PLAYER};
 use lso_bevy::sim::ammo::Ammo;
 use lso_bevy::sim::arms::Stance;
 use lso_bevy::sim::buildings::BuildingKind;
-use lso_bevy::sim::designs::Module;
+use lso_bevy::sim::designs::{self, Module};
 use lso_bevy::sim::nation::{News, perks::Perk, relations::Pact, relations::Stance as Stand};
 use lso_bevy::sim::operations::{Operation, Phase};
 use lso_bevy::sim::orbital::{Orbit, Payload, Phase as Orbiting, SatKind, Task};
@@ -35,7 +35,7 @@ use lso_bevy::sim::plans::Aim;
 use lso_bevy::sim::runner::UnitView;
 use lso_bevy::sim::scenario::{BASES, SHORES};
 use lso_bevy::sim::terrain::STEP;
-use lso_bevy::sim::units::{Chassis, Domain, UnitKind};
+use lso_bevy::sim::units::{Category, Chassis, Domain, UnitKind};
 use lso_bevy::sim::weapons::Weapon;
 use lso_bevy::sim::{Building, Sim, base};
 
@@ -43,14 +43,14 @@ enum Do {
     Down(KeyCode),
     Up(KeyCode),
     Tap(KeyCode),
-    /// Mouse to a place in the world, or on a cell of a grid.
+    /// Letters, as a keyboard sends them.
+    Type(&'static str),
+    /// Mouse to a place in the world.
     Point(Vec2),
-    PointAt(Act),
     /// On a button.
     PointOn(Named),
     /// The same place, but on the map in the corner.
     PointMap(Vec2),
-    PointIn(works::Press),
     /// On the first own unit like this.
     PointUnit(fn(&UnitView) -> bool),
     Press(MouseButton),
@@ -248,7 +248,7 @@ fn script() -> Vec<Do> {
     s.push(See("Space opens the grid of buildings", |w, _| {
         pointer(w).grid == Some(Grid::Buildings)
     }));
-    s.push(PointAt(Act::Place(BuildingKind::Storage)));
+    s.push(PointOn(Named::Panel(Act::Place(BuildingKind::Storage))));
     s.extend(click(Left));
     s.push(See("a click on a cell chooses the building", |w, _| {
         pointer(w).building == Some(BuildingKind::Storage)
@@ -308,22 +308,18 @@ fn script() -> Vec<Do> {
     }));
     // Orders for the factories.
     s.push(Tap(KeyCode::Tab));
-    s.extend([
-        Tap(KeyCode::KeyW),
-        Down(KeyCode::ShiftLeft),
-        Tap(KeyCode::KeyS),
-        Up(KeyCode::ShiftLeft),
-    ]);
-    s.push(See("W, then Shift and S order five riflemen", |w, _| {
+    s.extend([Tap(KeyCode::KeyW), Tap(KeyCode::KeyC)]);
+    s.push(See("W and C order five riflemen", |w, _| {
         ordered(w, UnitKind::RIFLEMAN) == 5
     }));
-    s.push(PointAt(Act::Make(UnitKind::RIFLEMAN)));
+    s.push(PointOn(Named::Panel(Act::Unit(false, 1))));
     s.extend(click(Right));
     s.push(See("a right click takes one back", |w, _| {
         ordered(w, UnitKind::RIFLEMAN) == 4
     }));
-    s.push(Tap(KeyCode::KeyZ));
-    s.push(See("Z switches repeating on", |w, _| {
+    let with_shift = |key| [Down(KeyCode::ShiftLeft), Tap(key), Up(KeyCode::ShiftLeft)];
+    s.extend(with_shift(KeyCode::KeyZ));
+    s.push(See("Shift+Z switches repeating on", |w, _| {
         battle(w).snapshot.economy.side[PLAYER as usize].repeat
     }));
     s.push(Tap(KeyCode::Tab));
@@ -509,6 +505,8 @@ fn script() -> Vec<Do> {
     s.push(Await("and shells fly there", |w, _| {
         !battle(w).snapshot.rounds.is_empty()
     }));
+    s.push(PointOn(Named::More));
+    s.extend(click(Left));
     s.push(PointOn(Named::Order(Order::LayMines)));
     s.extend(click(Left));
     s.push(See("a button does the same as a key", |w, _| {
@@ -531,7 +529,7 @@ fn script() -> Vec<Do> {
     // The market, roads and walls.
     s.push(Tap(KeyCode::KeyM));
     s.push(See("M opens the market", |w, _| w.resource::<Open>().0));
-    s.push(PointIn(works::Press::Trade(0, true)));
+    s.push(PointOn(Named::Works(works::Press::Trade(0, true))));
     s.extend(click(Left));
     s.push(See("a click there orders a truck of steel", |w, _| {
         let runs = &battle(w).snapshot.works.market.runs;
@@ -540,10 +538,10 @@ fn script() -> Vec<Do> {
     s.push(Tap(KeyCode::KeyM));
     s.extend([
         Tap(KeyCode::Space),
-        Tap(KeyCode::Digit4),
+        Tap(KeyCode::Digit3),
         Tap(KeyCode::KeyT),
     ]);
-    s.push(See("Space, 4 and T draw a road", |w, _| {
+    s.push(See("Space, 3 and T draw a road", |w, _| {
         pointer(w).drawing == Some(Tool::Road)
     }));
     s.push(Point(home + ROAD[0]));
@@ -625,12 +623,12 @@ fn script() -> Vec<Do> {
     space(&mut s);
     // A runway that lies across.
     s.push(Tap(KeyCode::Space));
-    s.push(Tap(KeyCode::Digit2));
+    s.push(Tap(KeyCode::Digit1));
     s.push(See("remember the zoom", |w, m| {
         m.number = rig(w).wanted;
         true
     }));
-    s.push(PointAt(Act::Place(BuildingKind::Runway)));
+    s.push(PointOn(Named::Panel(Act::Place(BuildingKind::Runway))));
     s.extend(click(Left));
     s.push(Point(home + RUNWAY));
     s.extend([
@@ -722,10 +720,10 @@ fn commanding(home: Vec2) -> Vec<Do> {
     }));
     s.extend([
         Tap(KeyCode::Space),
-        Tap(KeyCode::Digit5),
+        Tap(KeyCode::Digit4),
         Tap(KeyCode::KeyQ),
     ]);
-    s.push(See("Space, 5 and Q choose a layout", |w, _| {
+    s.push(See("Space, 4 and Q choose a layout", |w, _| {
         pointer(w).layout == Some(0)
     }));
     s.push(Point(home + PICKET));
@@ -737,50 +735,69 @@ fn commanding(home: Vec2) -> Vec<Do> {
         open.map(|o| o.left.len()).sum::<usize>() + built.count() == 4
     }));
     // A unit of the player's own making.
-    s.push(See("", |_, m| {
-        m.number = 0.0;
-        true
+    let hull = Chassis::Ifv;
+    let hulls = Category::Vehicles.rows();
+    let weapon = |weapon| {
+        let i = designs::weapons(hull).iter().position(|w| *w == weapon);
+        Pick::Weapon(i.unwrap())
+    };
+    let mut modules = Module::ALL.into_iter().filter(|m| m.fits(hull));
+    s.extend([Tap(KeyCode::Tab), Tap(KeyCode::Digit1), Tap(KeyCode::KeyN)]);
+    s.push(See("Tab, 1 and N open the unit designer", |w, _| {
+        w.resource::<Bench>().open && w.resource::<nation::Open>().0 == Page::None
     }));
-    s.extend([Tap(KeyCode::Tab), Tap(KeyCode::Digit7)]);
     for pick in [
-        Pick::Chassis(Chassis::Ifv),
-        Pick::Weapon(Weapon::AntiAir),
-        Pick::Weapon(Weapon::MachineGun),
-        Pick::Module(Module::Radar),
-        Pick::Save,
+        Pick::Hull(hulls.iter().position(|c| *c == hull).unwrap()),
+        weapon(Weapon::AntiAir),
+        weapon(Weapon::MachineGun),
+        Pick::Module(modules.position(|m| m == Module::Radar).unwrap()),
+        Pick::Name,
     ] {
-        // Until the page has been laid out anew.
-        s.push(See("", |_, m| {
-            m.number += 1.0;
-            m.number % 5.0 == 0.0
-        }));
         s.push(PointOn(Named::Design(pick)));
         s.extend(click(Left));
     }
+    s.push(Type("Fox 1"));
+    s.push(Tap(KeyCode::Enter));
+    s.push(Tap(KeyCode::Space));
     fn own(w: &World) -> Option<UnitKind> {
         let all = &battle(w).snapshot.designs.own[PLAYER as usize];
         all.first().copied()
     }
-    s.push(See("Tab, 7 and some clicks make a design", |w, _| {
-        own(w).is_some_and(|k| k.def().radar > 0.0 && k.def().has(Weapon::AntiAir))
+    s.push(See("some clicks and a name make a unit", |w, _| {
+        let name = |k| battle(w).snapshot.designs.name(PLAYER, k);
+        own(w).is_some_and(|k| {
+            let def = k.def();
+            let weapons = [Weapon::AntiAir, Weapon::MachineGun];
+            def.radar > 0.0 && def.armed().eq(weapons) && name(k) == "Fox 1"
+        })
     }));
-    s.push(Tap(KeyCode::KeyQ));
-    s.push(See("Q orders it", |w, _| {
+    s.push(Tap(KeyCode::KeyZ));
+    s.push(See("Z orders it", |w, _| {
         own(w).is_some_and(|k| ordered(w, k) > 0)
+    }));
+    // The same with keys: another weapon goes into the first slot.
+    s.extend([Tap(KeyCode::KeyA), Tap(KeyCode::KeyB)]);
+    s.extend([Tap(KeyCode::Digit1), Tap(KeyCode::KeyQ)]);
+    s.push(Tap(KeyCode::Space));
+    s.push(See("A, B and some keys change it", |w, _| {
+        let first = designs::weapons(Chassis::Ifv)[0];
+        let count = battle(w).snapshot.designs.own[PLAYER as usize].len();
+        count == 1 && own(w).is_some_and(|k| k.def().weapons[0] == first)
     }));
     s.push(Tap(KeyCode::Tab));
     s.push(Point(home + FACTORY));
     s.extend(click(Left));
     s.extend([
         Tap(KeyCode::Tab),
-        Tap(KeyCode::Digit2),
+        Down(KeyCode::ShiftLeft),
         Tap(KeyCode::KeyX),
-        Tap(KeyCode::KeyW),
-        Tap(KeyCode::KeyA),
+        Up(KeyCode::ShiftLeft),
+        Tap(KeyCode::KeyQ),
     ]);
-    s.push(See("X, W and A: this factory only makes trucks", |w, _| {
-        world_building(w).is_some_and(|b| b.only == Some(UnitKind::TRUCK))
-    }));
+    s.push(See(
+        "Shift+X and Q: this factory only makes trucks",
+        |w, _| world_building(w).is_some_and(|b| b.only == Some(UnitKind::TRUCK)),
+    ));
     s.push(Tap(KeyCode::Tab));
     s
 }
@@ -936,8 +953,8 @@ fn play(world: &mut World) {
             Do::PointMap(at) => {
                 let side = battle(world).terrain.steps as f32 * STEP as f32;
                 let mut window = world.get_mut::<Window>(window).unwrap();
-                let corner = vec2(MARGIN, window.height() - MARGIN - SIDE as f32);
-                window.set_cursor_position(Some(corner + *at / side * SIDE as f32));
+                let (corner, wide) = minimap::corner(&window, 1.0);
+                window.set_cursor_position(Some(corner + *at / side * wide));
             }
             Do::PointUnit(like) => {
                 let battle = battle(world);
@@ -951,12 +968,19 @@ fn play(world: &mut World) {
                 let mut window = world.get_mut::<Window>(window).unwrap();
                 window.set_cursor_position(Some(seen.expect("in the picture")));
             }
-            Do::PointAt(act) => {
-                let mut cells = world.query::<(&Cell, &UiGlobalTransform)>();
-                let place = cells.iter(world).find(|c| c.0.0 == *act).unwrap().1;
-                let at = place.translation;
-                let mut window = world.get_mut::<Window>(window).unwrap();
-                window.set_cursor_position(Some(at));
+            Do::Type(words) => {
+                for letter in words.chars() {
+                    for state in [ButtonState::Pressed, ButtonState::Released] {
+                        world.write_message(KeyboardInput {
+                            key_code: KeyCode::KeyN,
+                            logical_key: Key::Character(letter.to_string().into()),
+                            state,
+                            text: Some(letter.to_string().into()),
+                            repeat: false,
+                            window,
+                        });
+                    }
+                }
             }
             Do::PointOn(press) => {
                 let mut buttons = world.query::<(&Button, &ComputedNode, &UiGlobalTransform)>();
@@ -969,13 +993,6 @@ fn play(world: &mut World) {
                 }
                 let mut window = world.get_mut::<Window>(window).unwrap();
                 window.set_cursor_position(place);
-            }
-            Do::PointIn(press) => {
-                let mut parts = world.query::<(&works::Press, &UiGlobalTransform)>();
-                let at = parts.iter(world).find(|c| c.0 == press).unwrap().1;
-                let at = at.translation;
-                let mut window = world.get_mut::<Window>(window).unwrap();
-                window.set_cursor_position(Some(at));
             }
             Do::Press(button) | Do::Release(button) => {
                 let state = if matches!(step, Do::Press(_)) {

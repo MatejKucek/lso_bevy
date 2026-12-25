@@ -5,12 +5,26 @@
 | One place after the other, patrol, guard, line | `src/sim/plans.rs`, `orders.rs` | `OrderQueue`, `Patrols`, `MoveGesture` |
 | Who is out, who has won, giving up, match setup | `src/sim/outcome.rs` | `Surrender`, `MatchConfig` |
 | Speed ladder ×0.1 … ×10 | `src/sim/runner.rs` | `GameSpeed` |
-| Buttons, tips | `src/game/ui.rs` | — |
+| Look of everything: plates, icons, buttons, tips | `src/game/ui.rs`, `assets/hud/icons.png`, `metal.png`, `scratches.png` (from `tools/metal.js`) | — |
 | One table of keys, help on F1 | `src/game/keys.rs` | `Hotkeys`, `HotkeyHelpController` |
-| Groups, kinds in the selection, order buttons, clock | `src/game/bar.rs` | `GroupBarController`, `AbilityBar*` |
+| Goods, clock, hint beside the mouse, numbers on Ctrl+F1 | `src/game/hud.rs` | `HudTopBarLayout` |
+| Selection and orders at the lower right | `src/game/bar.rs` | `AbilityBar*` |
+| Groups at the upper left | `src/game/groups.rs` | `GroupBarController` |
 | News with jump and marks on the map | `src/game/alerts.rs` | `UiAlerts`, `AlertFeed` |
+| Production (Tab) and construction (Space) | `src/game/panel.rs` | `BuildBar*`, `ProductionUiRenderSystem` |
+| Ready-made units, the first row of production | `src/game/presets.rs` | — |
+| Unit designer, for the second row | `src/game/designer.rs` | — |
+| Pictures of units, painted on a thread of their own | `src/render/portrait.rs`, `src/game/gallery.rs` | — |
 | First screen, menu, settings, end with table and graph | `src/game/menu.rs` | `FrontEnd/*`, `MatchMenuController` |
 
+- Units are ordered in two steps: a letter takes one (`Q`…`T` ready-made, `A`…`G` own, each with Shift for the
+  next five), `Z X C V` order 1, 2, 5 or 20 of it. `N` makes a new one, `B` changes it. The colour of a price says
+  whether it can be paid; what cannot waits in the queue.
+- A design may have more weapons listed than its hull has slots: the first that fit count. Six slots are the most.
+- Buttons say what they stand for (`ui::Press`); once a frame `ui::dress` gives them their looks and `ui::ink` the
+  colour of the words on them.
+- Pictures in the designer come from a small rasterizer and not from the graphics card, so they need no camera or
+  scene of their own. Soldiers have no models of what they carry; it is put together from boxes and tubes there.
 - A group moves on to its next place as soon as its middle one is there; those more than 120 m behind go to every
   place on their own. The original sends each unit on by itself.
 - Only units with such an order are in `Plans`; without any, the system returns at once.

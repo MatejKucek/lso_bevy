@@ -1,4 +1,5 @@
-//! Buttons, cards and texts that everything on the screen is made of.
+//! Buttons, plates, icons and texts that everything on the screen is made of: olive metal with light edges, and
+//! amber for what is chosen.
 
 use super::designer::Pick;
 use super::keys::Order;
@@ -7,34 +8,179 @@ use super::nation;
 use super::operations::Deed;
 use super::orbital;
 use super::overlays::Layer;
+use super::panel;
+use super::works;
+use crate::render::models::FOLDER;
 use crate::sim::units::UnitKind;
+use bevy::asset::{RenderAssetUsages, uuid_handle};
+use bevy::ecs::entity::EntityHashSet;
+use bevy::image::{CompressedImageFormats, ImageSampler, ImageType};
 use bevy::prelude::*;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy::text::{FontWeight, FontWidth};
 use bevy::ui::{ComputedStackIndex, UiGlobalTransform};
 use bevy::window::PrimaryWindow;
 use std::borrow::Cow;
 
-pub const CARD: Color = Color::srgba(0.06, 0.08, 0.10, 0.88);
-pub const HOVERED: Color = Color::srgba(0.16, 0.22, 0.27, 0.95);
-pub const ON: Color = Color::srgba(0.10, 0.34, 0.20, 0.95);
-pub const SHEET: Color = Color::srgba(0.02, 0.03, 0.04, 0.72);
-pub const TEXT: Color = Color::srgb(0.92, 0.95, 0.96);
-pub const FAINT: Color = Color::srgb(0.66, 0.72, 0.76);
-pub const DIM: Color = Color::srgb(0.38, 0.42, 0.45);
-pub const WARM: Color = Color::srgb(1.0, 0.45, 0.36);
-pub const LIVELY: Color = Color::srgb(0.55, 0.95, 0.65);
+const fn hex(rgb: u32) -> Color {
+    const fn part(rgb: u32) -> f32 {
+        (rgb & 255) as f32 / 255.0
+    }
+    Color::srgb(part(rgb >> 16), part(rgb >> 8), part(rgb))
+}
+
+/// Of a button: as it is, under the mouse, chosen, and when it cannot be pressed.
+pub const CARD: Color = hex(0x353c27);
+pub const HOVERED: Color = hex(0x4a5436);
+pub const ON: Color = hex(0xf2b632);
+const OFF: Color = hex(0x262b1c);
+const EDGE: Color = hex(0x6b7550);
+const EDGE_ON: Color = hex(0xffe3a0);
+const EDGE_OFF: Color = hex(0x3a422b);
+/// Behind numbers that must stand out from a plate.
+pub const DARK: Color = hex(0x191d11);
+pub const TEXT: Color = hex(0xece9d8);
+pub const FAINT: Color = hex(0xbec1a6);
+pub const DIM: Color = hex(0x8e957a);
+/// Words on what is chosen.
+const INK: Color = hex(0x1a1d10);
+/// Bad news, good news, and what will be so later.
+pub const WARM: Color = hex(0xff8e75);
+pub const LIVELY: Color = hex(0x9bdb5c);
+pub const AMBER: Color = hex(0xffc34d);
+/// Behind bad news.
+pub const ALARM: Face = Face {
+    back: hex(0x4a2017),
+    edge: hex(0xb8553e),
+};
+
+/// Pictures all plates and buttons take theirs from. They are loaded once, when the program starts.
+pub const PLATE: Handle<Image> = uuid_handle!("5f4f4b5c-27c5-4c0b-8a86-1f0c8a0d7e01");
+pub const ICONS: Handle<Image> = uuid_handle!("5f4f4b5c-27c5-4c0b-8a86-1f0c8a0d7e02");
+
+/// Wear of the metal, see-through everywhere else; `tools/metal.js` makes both. The one for buttons is calmer, since
+/// there is something to read on all of it.
+const METAL: Handle<Image> = uuid_handle!("5f4f4b5c-27c5-4c0b-8a86-1f0c8a0d7e03");
+const SCRATCHES: Handle<Image> = uuid_handle!("5f4f4b5c-27c5-4c0b-8a86-1f0c8a0d7e04");
+
+/// Pictures in `hud/icons.png`, ten in a row.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum Icon {
+    Money,
+    Men,
+    Steel,
+    Oil,
+    Chips,
+    Attack,
+    Move,
+    Stop,
+    Hold,
+    Patrol,
+    Guard,
+    Front,
+    Plan,
+    Stance,
+    Rounds,
+    Board,
+    More,
+    Research,
+    Players,
+    Orbit,
+    Market,
+    Stats,
+    Menu,
+    Pause,
+    Minus,
+    Plus,
+    Warn,
+    Check,
+    Ranges,
+    Danger,
+    Supply,
+    Quarry,
+    Ground,
+    Road,
+    Wall,
+    Left,
+    Right,
+    Unload,
+    Dive,
+    Home,
+    Altitude,
+    Together,
+    Mine,
+    Icbm,
+    Repeat,
+    Clear,
+    Shift,
+}
+
+/// Where the round pictures of units and buildings begin.
+const UNITS: usize = 60;
+const BUILDINGS: usize = 80;
+
+/// A part of a picture.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Picture {
+    pub image: Handle<Image>,
+    pub part: Rect,
+    /// White, and takes the colour of the words beside it.
+    pub plain: bool,
+}
+
+impl Picture {
+    pub fn cell(image: Handle<Image>, size: Vec2, column: usize, row: usize) -> Self {
+        let at = size * Vec2::new(column as f32, row as f32);
+        Self {
+            image,
+            part: Rect::from_corners(at, at + size),
+            plain: false,
+        }
+    }
+
+    fn round(number: usize) -> Self {
+        Self::cell(ICONS, Vec2::splat(48.0), number % 10, number / 10)
+    }
+
+    /// The round picture of a kind of unit.
+    pub fn unit(kind: UnitKind) -> Self {
+        Self::round(UNITS + crate::render::icons::sign(kind).0 as usize)
+    }
+
+    pub fn building(number: usize) -> Self {
+        Self::round(BUILDINGS + number)
+    }
+}
+
+impl From<Icon> for Picture {
+    fn from(icon: Icon) -> Self {
+        Self {
+            plain: true,
+            ..Self::round(icon as usize)
+        }
+    }
+}
 
 /// What a button stands for.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Press {
     Order(Order),
+    /// The other orders there are.
+    More,
     Group(usize),
     Kind(UnitKind),
     Alert(usize),
     Menu(Choice),
     Layer(Layer),
+    Panel(panel::Act),
     Design(Pick),
     Operation(usize, Deed),
     NewOperation,
+    /// Opens and closes the market.
+    Market,
+    /// On the sheets of the market and of a building.
+    Works(works::Press),
     Nation(nation::Act),
     Orbital(orbital::Act),
 }
@@ -46,6 +192,22 @@ pub struct Button {
     pub off: bool,
 }
 
+/// Colours of a button that is not like the others, while it is neither chosen nor under the mouse.
+#[derive(Component, Clone, Copy, PartialEq, Debug)]
+pub struct Face {
+    pub back: Color,
+    pub edge: Color,
+}
+
+impl Default for Face {
+    fn default() -> Self {
+        Self {
+            back: CARD,
+            edge: EDGE,
+        }
+    }
+}
+
 /// Words that show while the mouse is on a button.
 #[derive(Component)]
 pub struct Tip(pub Cow<'static, str>);
@@ -53,6 +215,18 @@ pub struct Tip(pub Cow<'static, str>);
 /// Keeps clicks from what lies behind.
 #[derive(Component)]
 pub struct Wall;
+
+/// A white icon, which has the colour of words.
+#[derive(Component)]
+pub struct Inked;
+
+/// The small plate a key is written on.
+#[derive(Component)]
+pub struct Cap;
+
+/// The colour something on a button had before the button was chosen, and the one it got.
+#[derive(Component, Clone, Copy)]
+pub struct Was(Color, Color);
 
 #[derive(Clone, Copy)]
 pub struct Tap {
@@ -66,6 +240,8 @@ pub struct Tap {
 pub struct Taps {
     pub list: Vec<Tap>,
     pub over: bool,
+    /// The button under the mouse.
+    pub under: Option<Press>,
 }
 
 impl Taps {
@@ -77,6 +253,71 @@ impl Taps {
 /// The words of the button under the mouse.
 #[derive(Component)]
 pub struct Words;
+
+/// Corners of a plate are cut off by so much.
+const CUT: f32 = 9.0;
+const PLATE_SIDE: usize = 48;
+
+/// A plate: a dark line, a light edge and dull metal, with two corners cut off.
+fn plate_picture() -> Image {
+    let side = PLATE_SIDE as f32;
+    let rgb = |c: Color| c.to_srgba().to_vec3();
+    let mix = |a: u32, b: u32, share: f32| rgb(hex(a)).lerp(rgb(hex(b)), share.clamp(0.0, 1.0));
+    let texel = |i: usize| {
+        let p = Vec2::new((i % PLATE_SIDE) as f32, (i / PLATE_SIDE) as f32) + 0.5;
+        let far = side - p;
+        let cut = |p: Vec2| (p.x + p.y - CUT) * std::f32::consts::FRAC_1_SQRT_2;
+        let depth = p.min(far).min_element().min(cut(p)).min(cut(far));
+        let high = p.y / side;
+        let metal = mix(0x2f3722, 0x262d1b, high);
+        let edge = mix(0x9aa779, 0x4c553a, high * 2.0);
+        let color = edge.lerp(metal, (depth - 2.5).clamp(0.0, 1.0));
+        let color = rgb(hex(0x0b0d07)).lerp(color, (depth - 1.5).clamp(0.0, 1.0));
+        let [r, g, b] = (color * 255.0).round().to_array().map(|v| v as u8);
+        [r, g, b, ((depth + 0.5).clamp(0.0, 1.0) * 252.0) as u8]
+    };
+    Image::new(
+        Extent3d {
+            width: PLATE_SIDE as u32,
+            height: PLATE_SIDE as u32,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        (0..PLATE_SIDE * PLATE_SIDE).flat_map(texel).collect(),
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+}
+
+/// Windows brings a narrow font along that is easy to read. It is not ours to give away, so it is read from where it
+/// is; elsewhere texts have the font of Bevy.
+const FONT: &str = "C:/Windows/Fonts/bahnschrift.ttf";
+
+fn read(name: &str) -> Image {
+    let path = format!("{FOLDER}/hud/{name}.png");
+    let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let image = Image::from_buffer(
+        &bytes,
+        ImageType::Extension("png"),
+        CompressedImageFormats::NONE,
+        true,
+        ImageSampler::linear(),
+        RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD,
+    );
+    image.unwrap_or_else(|e| panic!("{path}: {e}"))
+}
+
+pub fn load(mut images: ResMut<Assets<Image>>, mut fonts: ResMut<Assets<Font>>) {
+    if let Ok(bytes) = std::fs::read(FONT) {
+        fonts
+            .insert(AssetId::default(), Font::from_bytes(bytes))
+            .ok();
+    }
+    images.insert(&ICONS, read("icons")).ok();
+    images.insert(&METAL, read("metal")).ok();
+    images.insert(&SCRATCHES, read("scratches")).ok();
+    images.insert(&PLATE, plate_picture()).ok();
+}
 
 /// Finds the button under the mouse, the topmost if there are several.
 pub fn touch(
@@ -91,7 +332,12 @@ pub fn touch(
             &ComputedNode,
             &ComputedStackIndex,
             &UiGlobalTransform,
-            Option<(&Button, &mut BackgroundColor)>,
+            Option<(
+                &Button,
+                &mut BackgroundColor,
+                &mut BorderColor,
+                Option<&Face>,
+            )>,
             Option<&Tip>,
         ),
         Or<(With<Button>, With<Wall>)>,
@@ -99,7 +345,7 @@ pub fn touch(
     mut words: Query<(&mut Node, &mut Text), With<Words>>,
 ) {
     taps.list.clear();
-    taps.over = false;
+    taps.under = None;
     let at = window.as_ref().and_then(|w| w.physical_cursor_position());
     let mut top: Option<(u32, Entity)> = None;
     if let Some(at) = at {
@@ -120,9 +366,12 @@ pub fn touch(
         if over {
             tip = words;
         }
-        let Some((button, mut color)) = button else {
+        let Some((button, mut color, mut border, face)) = button else {
             continue;
         };
+        if over {
+            taps.under = Some(button.press);
+        }
         if over && !button.off {
             for (key, right) in [(MouseButton::Left, false), (MouseButton::Right, true)] {
                 if mouse.just_pressed(key) {
@@ -133,12 +382,15 @@ pub fn touch(
                 }
             }
         }
-        let shade = match (button.on, over && !button.off) {
-            (true, _) => ON,
-            (_, true) => HOVERED,
-            _ => CARD,
+        let face = face.copied().unwrap_or_default();
+        let (back, edge) = match (button.on, button.off, over) {
+            (true, ..) => (ON, EDGE_ON),
+            (_, true, _) => (OFF, EDGE_OFF),
+            (.., true) => (HOVERED, face.edge),
+            _ => (face.back, face.edge),
         };
-        color.set_if_neq(BackgroundColor(shade));
+        color.set_if_neq(BackgroundColor(back));
+        border.set_if_neq(BorderColor::all(edge));
     }
     let Ok((mut node, mut text)) = words.single_mut() else {
         commands.spawn((
@@ -147,24 +399,19 @@ pub fn touch(
                 position_type: PositionType::Absolute,
                 display: Display::None,
                 max_width: px(360),
-                padding: UiRect::axes(px(8), px(5)),
-                border_radius: BorderRadius::all(px(4)),
+                padding: UiRect::axes(px(9), px(5)),
+                border: UiRect::all(px(1)),
+                border_radius: BorderRadius::all(px(2)),
                 ..default()
             },
-            BackgroundColor(Color::srgba(0.01, 0.015, 0.02, 0.96)),
+            BackgroundColor(DARK),
+            BorderColor::all(EDGE),
             GlobalZIndex(100),
-            text("", 13.0, TEXT),
+            self::text("", 15.0, TEXT),
         ));
         return;
     };
-    let display = if tip.is_some() {
-        Display::Flex
-    } else {
-        Display::None
-    };
-    if node.display != display {
-        node.display = display;
-    }
+    view(&mut node, tip.is_some());
     if let (Some(tip), Some(window)) = (tip, window)
         && let Some(at) = window.cursor_position()
     {
@@ -190,14 +437,137 @@ pub fn touch(
     }
 }
 
+/// Words on a chosen button are dark, those on one that cannot be pressed dim, whatever colour they had.
+pub fn ink(
+    mut commands: Commands,
+    buttons: Query<(&Button, &Children)>,
+    inside: Query<&Children, Without<Button>>,
+    mut texts: Query<(&mut TextColor, Option<&mut Was>), Without<ImageNode>>,
+    mut icons: Query<(&mut ImageNode, Option<&mut Was>), With<Inked>>,
+    mut caps: Query<&mut BackgroundColor, (With<Cap>, Without<Button>)>,
+    changed: Query<Entity, With<Was>>,
+) {
+    let mut inked = EntityHashSet::default();
+    let mut rest = Vec::new();
+    for (button, children) in &buttons {
+        let shade = match (button.on, button.off) {
+            (true, _) => Some(INK),
+            (_, true) => Some(DIM),
+            _ => None,
+        };
+        rest.extend(children.iter());
+        while let Some(id) = rest.pop() {
+            if let Ok(children) = inside.get(id) {
+                rest.extend(children.iter());
+            }
+            if let Ok(mut cap) = caps.get_mut(id) {
+                let back = if button.on { hex(0xffd77a) } else { DARK };
+                cap.set_if_neq(BackgroundColor(back));
+            }
+            let Some(shade) = shade else { continue };
+            let mut paint = |now: Color, was: Option<Mut<Was>>| {
+                inked.insert(id);
+                if now == shade {
+                    return false;
+                }
+                match was {
+                    // It was inked before, if this is not a colour it has just been given.
+                    Some(mut was) if now == was.1 => was.1 = shade,
+                    Some(mut was) => *was = Was(now, shade),
+                    None => {
+                        commands.entity(id).insert(Was(now, shade));
+                    }
+                }
+                true
+            };
+            if let Ok((mut color, was)) = texts.get_mut(id) {
+                if paint(color.0, was) {
+                    color.0 = shade;
+                }
+            } else if let Ok((mut icon, was)) = icons.get_mut(id)
+                && paint(icon.color, was)
+            {
+                icon.color = shade;
+            }
+        }
+    }
+    for id in &changed {
+        if inked.contains(&id) {
+            continue;
+        }
+        // Whoever has given it another colour since then is right.
+        if let Ok((mut color, Some(was))) = texts.get_mut(id) {
+            if color.0 == was.1 {
+                color.0 = was.0;
+            }
+        } else if let Ok((mut icon, Some(was))) = icons.get_mut(id)
+            && icon.color == was.1
+        {
+            icon.color = was.0;
+        }
+        commands.entity(id).remove::<Was>();
+    }
+}
+
+fn written(size: f32, weight: u16) -> TextFont {
+    TextFont {
+        font_size: FontSize::Px(size),
+        weight: FontWeight(weight),
+        width: FontWidth(0.8),
+        ..default()
+    }
+}
+
 pub fn text(words: impl Into<String>, size: f32, color: Color) -> impl Bundle {
+    (Text::new(words), written(size, 550), TextColor(color))
+}
+
+/// Numbers and names that have to be seen first.
+pub fn bold(words: impl Into<String>, size: f32, color: Color) -> impl Bundle {
+    (Text::new(words), written(size, 700), TextColor(color))
+}
+
+/// Never broken into lines.
+pub fn one_line() -> TextLayout {
+    TextLayout::no_wrap()
+}
+
+pub fn picture(picture: impl Into<Picture>, width: f32, height: f32) -> impl Bundle {
+    let picture = picture.into();
     (
-        Text::new(words),
-        TextFont {
-            font_size: FontSize::Px(size),
+        ImageNode {
+            image: picture.image,
+            rect: Some(picture.part),
+            image_mode: NodeImageMode::Stretch,
             ..default()
         },
-        TextColor(color),
+        Node {
+            width: px(width),
+            height: px(height),
+            flex_shrink: 0.0,
+            ..default()
+        },
+    )
+}
+
+/// An icon in the colour of words.
+pub fn icon(icon: Icon, size: f32, color: Color) -> impl Bundle {
+    let part = Picture::from(icon);
+    (
+        Inked,
+        ImageNode {
+            color,
+            image: part.image,
+            rect: Some(part.part),
+            image_mode: NodeImageMode::Stretch,
+            ..default()
+        },
+        Node {
+            width: px(size),
+            height: px(size),
+            flex_shrink: 0.0,
+            ..default()
+        },
     )
 }
 
@@ -209,6 +579,13 @@ pub fn view(node: &mut Mut<Node>, on: bool) {
     }
 }
 
+/// Writes only what is new, since every change is laid out again.
+pub fn put(text: &mut Mut<Text>, words: impl AsRef<str> + Into<String>) {
+    if text.0 != words.as_ref() {
+        text.0 = words.into();
+    }
+}
+
 /// A box of this size with room for a line or two; `Val::Auto` where 0 is given.
 pub fn card(width: f32, height: f32) -> Node {
     let size = |v: f32| if v > 0.0 { px(v) } else { Val::Auto };
@@ -216,10 +593,37 @@ pub fn card(width: f32, height: f32) -> Node {
         width: size(width),
         height: size(height),
         margin: UiRect::all(px(2)),
-        padding: UiRect::axes(px(8), px(4)),
+        padding: UiRect::axes(px(7), px(3)),
+        border: UiRect::all(px(1)),
         align_items: AlignItems::Center,
         justify_content: JustifyContent::SpaceBetween,
-        border_radius: BorderRadius::all(px(4)),
+        border_radius: BorderRadius::all(px(2)),
+        ..default()
+    }
+}
+
+/// The same without room around it or within.
+pub fn cell(width: f32, height: f32) -> Node {
+    Node {
+        margin: UiRect::ZERO,
+        padding: UiRect::ZERO,
+        flex_shrink: 0.0,
+        ..card(width, height)
+    }
+}
+
+pub fn row(gap: f32) -> Node {
+    Node {
+        align_items: AlignItems::Center,
+        column_gap: px(gap),
+        ..default()
+    }
+}
+
+pub fn column(gap: f32) -> Node {
+    Node {
+        flex_direction: FlexDirection::Column,
+        row_gap: px(gap),
         ..default()
     }
 }
@@ -230,19 +634,336 @@ pub fn button(press: Press) -> impl Bundle {
         on: false,
         off: false,
     };
-    (button, BackgroundColor(CARD))
+    (button, BackgroundColor(CARD), BorderColor::all(EDGE))
+}
+
+/// All of what it lies in but a margin; a picture on that node itself would leave its padding out.
+fn whole(margin: f32) -> Node {
+    Node {
+        position_type: PositionType::Absolute,
+        left: px(margin),
+        right: px(margin),
+        top: px(margin),
+        bottom: px(margin),
+        ..default()
+    }
+}
+
+/// Scratches on a button or a plate.
+#[derive(Component)]
+pub struct Worn;
+
+fn worn(image: Handle<Image>) -> impl Bundle {
+    let image = ImageNode {
+        image,
+        image_mode: NodeImageMode::Stretch,
+        ..default()
+    };
+    (Worn, image)
+}
+
+/// Puts scratches on new buttons, under all that is written on them.
+pub fn scratch(mut commands: Commands, buttons: Query<(Entity, &Button), Added<Button>>) {
+    for (id, button) in &buttons {
+        // That one is the window with the unit in it.
+        if button.press == Press::Design(Pick::View) {
+            continue;
+        }
+        let wear = commands.spawn((worn(SCRATCHES), whole(0.0))).id();
+        commands.entity(id).insert_children(0, &[wear]);
+    }
+}
+
+/// Each shows another piece of the metal, as large as it is itself, and a chosen button only a little of it.
+pub fn cut(
+    buttons: Query<&Button>,
+    mut worn: Query<(Entity, &ChildOf, &ComputedNode, &mut ImageNode), With<Worn>>,
+) {
+    for (id, parent, node, mut image) in &mut worn {
+        if node.is_empty() {
+            continue;
+        }
+        let side = if image.image == METAL { 1024.0 } else { 512.0 };
+        let size = node.size() * node.inverse_scale_factor();
+        let size = size * (side / size.max_element()).min(1.0);
+        let chance = |salt: u32| {
+            let mixed = (id.index_u32() ^ salt).wrapping_mul(0x9e37_79b1);
+            (mixed >> 16) as f32 / 65536.0
+        };
+        let from = ((side - size) * Vec2::new(chance(0), chance(0x5bd1))).floor();
+        let rect = Some(Rect::from_corners(from, from + size));
+        let on = buttons.get(parent.parent()).is_ok_and(|b| b.on);
+        let color = Color::WHITE.with_alpha(if on { 0.4 } else { 0.75 });
+        if image.rect != rect || image.color != color {
+            image.rect = rect;
+            image.color = color;
+        }
+    }
+}
+
+/// The metal other things lie on; the node comes with it.
+pub fn plate(node: Node) -> impl Bundle {
+    let slicer = TextureSlicer {
+        border: BorderRect::all(14.0),
+        ..default()
+    };
+    let metal = ImageNode {
+        image: PLATE,
+        image_mode: NodeImageMode::Sliced(slicer),
+        ..default()
+    };
+    // Inside the edge, and rounded where the corners are cut off.
+    let within = Node {
+        border_radius: BorderRadius {
+            top_left: px(8).into(),
+            bottom_right: px(8).into(),
+            ..default()
+        },
+        ..whole(3.0)
+    };
+    let wear = (worn(METAL), within);
+    (node, Wall, children![(metal, whole(0.0)), wear])
 }
 
 /// A sheet other things lie on.
 pub fn sheet() -> impl Bundle {
-    (
-        Node {
-            flex_direction: FlexDirection::Column,
-            padding: UiRect::all(px(6)),
-            border_radius: BorderRadius::all(px(6)),
-            ..default()
-        },
-        BackgroundColor(SHEET),
-        Wall,
-    )
+    plate(Node {
+        flex_direction: FlexDirection::Column,
+        padding: UiRect::all(px(8)),
+        ..default()
+    })
+}
+
+/// What a button shows whose words change.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Role {
+    /// The key, and the arrow that stands for Shift.
+    Key,
+    Shift,
+    Name,
+    /// At the right or below, in its own colour.
+    Side,
+    Note,
+    /// A small icon beside the note.
+    Mark,
+    Picture,
+    /// How far it is.
+    Bar,
+}
+
+#[derive(Component, Clone, Copy)]
+pub struct Part(pub Press, pub Role);
+
+/// What a button looks like now.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Tile {
+    pub on: bool,
+    pub off: bool,
+    pub key: &'static str,
+    pub shift: bool,
+    pub name: String,
+    pub side: (String, Color),
+    pub note: (String, Color),
+    pub mark: Option<Icon>,
+    pub picture: Option<Picture>,
+    pub bar: f32,
+    pub face: Option<Face>,
+}
+
+impl Default for Tile {
+    fn default() -> Self {
+        Self {
+            on: false,
+            off: false,
+            key: "",
+            shift: false,
+            name: String::new(),
+            side: (String::new(), TEXT),
+            note: (String::new(), TEXT),
+            mark: None,
+            picture: None,
+            bar: 0.0,
+            face: None,
+        }
+    }
+}
+
+/// The tilde is so flat that it looks like a minus unless it is larger than the letters.
+pub fn key_size(words: &str, usual: f32) -> f32 {
+    if words == "~" { 26.0 } else { usual }
+}
+
+/// The small plate with the key of a button.
+pub fn cap(parent: &mut ChildSpawnerCommands, press: Press) {
+    let node = Node {
+        height: px(18),
+        min_width: px(18),
+        padding: UiRect::axes(px(4), px(0)),
+        align_items: AlignItems::Center,
+        justify_content: JustifyContent::Center,
+        flex_shrink: 0.0,
+        border_radius: BorderRadius::all(px(2)),
+        ..default()
+    };
+    parent
+        .spawn((Cap, node, BackgroundColor(DARK)))
+        .with_children(|cap| {
+            cap.spawn((Part(press, Role::Shift), icon(Icon::Shift, 12.0, ON)));
+            cap.spawn((Part(press, Role::Key), bold("", 14.0, TEXT), one_line()));
+        });
+}
+
+/// The same for a key that never changes.
+pub fn key(parent: &mut ChildSpawnerCommands, words: &str) {
+    let node = Node {
+        height: px(18),
+        min_width: px(18),
+        padding: UiRect::axes(px(5), px(0)),
+        align_items: AlignItems::Center,
+        justify_content: JustifyContent::Center,
+        border_radius: BorderRadius::all(px(2)),
+        ..default()
+    };
+    parent
+        .spawn((Cap, node, BackgroundColor(DARK)))
+        .with_child((bold(words, 14.0, TEXT), one_line()));
+}
+
+/// Everything `dress` writes to.
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct Parts<'w, 's> {
+    commands: Commands<'w, 's>,
+    buttons: Query<
+        'w,
+        's,
+        (
+            Entity,
+            &'static mut Button,
+            &'static mut Node,
+            Option<&'static Face>,
+        ),
+    >,
+    texts: Query<
+        'w,
+        's,
+        (
+            &'static Part,
+            &'static mut Text,
+            &'static mut TextColor,
+            &'static mut TextFont,
+            Option<&'static Was>,
+        ),
+    >,
+    images: Query<
+        'w,
+        's,
+        (
+            &'static Part,
+            &'static mut ImageNode,
+            &'static mut Node,
+            Option<&'static Was>,
+        ),
+        Without<Button>,
+    >,
+    bars: Query<
+        'w,
+        's,
+        (&'static Part, &'static mut Node),
+        (Without<Button>, Without<ImageNode>, Without<Text>),
+    >,
+}
+
+impl Parts<'_, '_> {
+    /// Where a button is.
+    pub fn node(
+        &mut self,
+        id: Entity,
+    ) -> Result<Mut<'_, Node>, bevy::ecs::query::QueryEntityError> {
+        self.buttons.get_mut(id).map(|b| b.2)
+    }
+}
+
+/// Gives the buttons of `is` their looks; those without one are hidden.
+pub fn dress(parts: &mut Parts, is: impl Fn(Press) -> bool, look: impl Fn(Press) -> Option<Tile>) {
+    let mut tiles: Vec<(Press, Option<Tile>)> = Vec::new();
+    for (id, mut button, mut node, face) in &mut parts.buttons {
+        if !is(button.press) {
+            continue;
+        }
+        let tile = look(button.press);
+        view(&mut node, tile.is_some());
+        if let Some(tile) = &tile {
+            if (button.on, button.off) != (tile.on, tile.off) {
+                (button.on, button.off) = (tile.on, tile.off);
+            }
+            if face != tile.face.as_ref() {
+                match tile.face {
+                    Some(face) => parts.commands.entity(id).insert(face),
+                    None => parts.commands.entity(id).remove::<Face>(),
+                };
+            }
+        }
+        tiles.push((button.press, tile));
+    }
+    let find = |press: Press| {
+        let tile = tiles.iter().find(|t| t.0 == press)?;
+        tile.1.as_ref()
+    };
+    // A colour that has been covered by ink stays so until the button is let go.
+    let tint = |now: Color, was: Option<&Was>, to: Color| {
+        (now != to && was.is_none_or(|w| w.0 != to || w.1 != now)).then_some(to)
+    };
+    for (part, mut text, mut color, mut font, was) in &mut parts.texts {
+        let Some(tile) = find(part.0) else { continue };
+        let (words, shade) = match part.1 {
+            Role::Key => (tile.key, if tile.shift { ON } else { TEXT }),
+            Role::Name => (tile.name.as_str(), TEXT),
+            Role::Side => (tile.side.0.as_str(), tile.side.1),
+            Role::Note => (tile.note.0.as_str(), tile.note.1),
+            _ => continue,
+        };
+        put(&mut text, words);
+        if part.1 == Role::Key {
+            let size = FontSize::Px(key_size(words, 14.0));
+            if font.font_size != size {
+                font.font_size = size;
+            }
+        }
+        if let Some(new) = tint(color.0, was, shade) {
+            color.0 = new;
+        }
+    }
+    for (part, mut image, mut node, was) in &mut parts.images {
+        let Some(tile) = find(part.0) else { continue };
+        let shown = match part.1 {
+            Role::Shift => {
+                view(&mut node, tile.shift);
+                continue;
+            }
+            Role::Mark => tile.mark.map(Picture::from),
+            Role::Picture => tile.picture.clone(),
+            _ => continue,
+        };
+        view(&mut node, shown.is_some());
+        let Some(shown) = shown else { continue };
+        if image.image != shown.image || image.rect != Some(shown.part) {
+            image.image = shown.image;
+            image.rect = Some(shown.part);
+        }
+        if part.1 == Role::Mark
+            && let Some(new) = tint(image.color, was, tile.note.1)
+        {
+            image.color = new;
+        }
+    }
+    for (part, mut node) in &mut parts.bars {
+        if part.1 != Role::Bar {
+            continue;
+        }
+        let Some(tile) = find(part.0) else { continue };
+        let wide = percent((tile.bar * 100.0).round());
+        if node.width != wide {
+            node.width = wide;
+        }
+    }
 }

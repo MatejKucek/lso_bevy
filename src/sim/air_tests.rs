@@ -311,7 +311,7 @@ fn strafing_planes_come_down_and_come_back() {
     );
     let truck = put(&mut sim, UnitKind::TRUCK, 1, vec2(1900.0, 1500.0), 0.0);
     sim.world.get_mut::<Health>(truck).unwrap().0 *= 100;
-    sim.world.get_mut::<Gun>(plane).unwrap().rounds = [40, 0, 0, 0];
+    sim.world.get_mut::<Gun>(plane).unwrap().rounds = [40, 0, 0, 0, 0, 0];
     sim.send(Command::Attack {
         units: vec![plane],
         target: Target::Unit(truck),

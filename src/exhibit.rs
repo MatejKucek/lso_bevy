@@ -45,7 +45,7 @@ pub fn signs(sim: &mut Sim) {
     let units = units.collect();
     sim.send(Command::Board { units, carrier });
     let empty = put(sim, Chassis::Vtol, "Multi", 4.0, 28.0);
-    sim.world.get_mut::<Gun>(empty).unwrap().rounds = [0; 4];
+    sim.world.get_mut::<Gun>(empty).unwrap().rounds = [0; 6];
 }
 
 /// The aerial factory makes some planes.

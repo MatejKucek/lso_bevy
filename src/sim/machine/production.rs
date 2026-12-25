@@ -332,7 +332,9 @@ impl Mind {
             self.production.own.push(kind);
             orders.push(Command::Design(Job::Keep {
                 owner: self.owner,
+                name: design.name(),
                 design,
+                instead: None,
             }));
         }
     }

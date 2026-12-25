@@ -683,6 +683,9 @@ pub(super) const DEFS: [WeaponDef; 31] = {
     ]
 };
 
+/// Most weapons a unit can have.
+pub const SLOTS: usize = 6;
+
 impl Weapon {
     pub const ALL: [Weapon; 28] = {
         use Weapon::*;

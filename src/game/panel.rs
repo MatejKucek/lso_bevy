@@ -1,20 +1,26 @@
-//! The two grids at the bottom: what factories shall make (Tab) and what to build (Space). As in the C#
-//! version each cell has a key, and while a grid is open those keys belong to it.
+//! The two panels at the bottom: what factories shall make (Tab) and what to build (Space). As in the C# version each
+//! cell has a key, and while a panel is open those keys belong to it. They all lie at the left hand; Shift gives
+//! each a second meaning.
 
-use super::designer;
+use super::designer::Bench;
+use super::gallery::Gallery;
 use super::select::{Pointer, Selection};
+use super::ui::{
+    self, AMBER, DARK, DIM, FAINT, Icon, LIVELY, Part, Parts, Picture, Press, Role, TEXT, Taps,
+    Tile, WARM, bold, button, cap, cell, column, icon, one_line, picture, plate, put, row, text,
+    view,
+};
 use super::works::Tool;
-use super::{Battle, PLAYER};
+use super::{Battle, PLAYER, presets};
 use crate::sim::Building;
 use crate::sim::buildings::{BuildingKind, Site};
+use crate::sim::economy::Side;
 use crate::sim::layouts::{LAYOUTS, Layout};
-use crate::sim::nation::{self, perks::Perk};
+use crate::sim::nation::{self, perks::Perk, perks::Stat};
 use crate::sim::orders::Command;
 use crate::sim::runner::{Runner, Snapshot};
 use crate::sim::units::{Category, Cost, UnitDef, UnitKind};
 use bevy::prelude::*;
-use bevy::ui::UiGlobalTransform;
-use bevy::window::PrimaryWindow;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Grid {
@@ -22,12 +28,24 @@ pub enum Grid {
     Buildings,
 }
 
+/// What a button of the panels stands for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Act {
-    Make(UnitKind),
+    /// Opens and closes a panel.
+    Open(Grid),
+    Page(Grid, usize),
+    /// A ready-made unit, or one of the player's own: the next orders are for it.
+    Unit(bool, usize),
+    /// Puts a new one together, or changes the chosen one.
+    New,
+    Edit,
+    /// Orders some of the chosen units.
+    Build(usize),
     Repeat,
     /// The chosen factory makes only one kind, which is picked next, or everything again.
     Only,
+    /// Takes back one of those that are ordered.
+    Queued(usize),
     Place(BuildingKind),
     Pit,
     Draw(Tool),
@@ -35,10 +53,42 @@ pub enum Act {
     Layout(u8),
 }
 
+/// The picture of a building, or an icon if none shows what it is.
+fn building(kind: BuildingKind) -> Picture {
+    use BuildingKind::*;
+    Picture::building(match kind {
+        Fundraising => 0,
+        Enlistment => 1,
+        SteelMill => 2,
+        Refinery => 3,
+        OilRig => 4,
+        ResearchLab => 5,
+        Storage => 6,
+        Barracks => 7,
+        VehicleFactory => 8,
+        AerialFactory => 9,
+        Shipyard => 10,
+        Hangar => 11,
+        Parking => 12,
+        Radar => 13,
+        Sonar => 14,
+        Bunker => 15,
+        AntiAir => 16,
+        TradeDepot => 17,
+        ChipFactory => return Icon::Chips.into(),
+        SentryGun => return Icon::Attack.into(),
+        MissileSilo => return Icon::Icbm.into(),
+        LaunchPad => return Icon::Orbit.into(),
+        Runway => return Icon::Road.into(),
+        Jammer => return Icon::Danger.into(),
+        SpecialFactory | Headquarters => return Icon::Home.into(),
+        Sandbags | ConcreteWall | BoomBarrier | IronGate => return Icon::Wall.into(),
+    })
+}
+
 impl Act {
     fn cost(self) -> Option<&'static Cost> {
         match self {
-            Act::Make(kind) => Some(&kind.def().cost),
             Act::Place(kind) => Some(&kind.def().cost),
             Act::Layout(i) => Some(Layout::cost(i as usize)),
             _ => None,
@@ -47,68 +97,90 @@ impl Act {
 
     fn name(self) -> &'static str {
         match self {
-            Act::Make(kind) => kind.def().name,
             Act::Place(kind) => kind.def().name,
-            Act::Repeat => "Repeat",
-            Act::Only => "Only",
             Act::Pit => "Pit",
             Act::Draw(tool) => tool.name(),
             Act::Layout(i) => LAYOUTS[i as usize].name,
+            _ => "",
         }
     }
 
-    /// What it costs this player now.
-    fn cost_now(self, view: &nation::View) -> Option<Cost> {
-        Some(today(self.cost()?, view))
+    fn picture(self) -> Option<Picture> {
+        Some(match self {
+            Act::Place(kind) => building(kind),
+            Act::Pit | Act::Draw(Tool::Trench) => Icon::Quarry.into(),
+            Act::Draw(Tool::Road) => Icon::Road.into(),
+            Act::Draw(_) => Icon::Ground.into(),
+            Act::Layout(_) => Icon::Together.into(),
+            _ => return None,
+        })
     }
 
     /// What has to be researched before.
     fn lacks(self, view: &nation::View) -> Option<Perk> {
         match self {
-            Act::Make(kind) => view.nations.lacks_for(PLAYER, kind),
             Act::Place(kind) => view.nations.lacks_to_build(PLAYER, kind),
             _ => None,
         }
     }
 }
 
-pub(super) const TOP: [(KeyCode, &str); 10] = [
+type Keys = [(KeyCode, &'static str); 5];
+pub const TOP: Keys = [
     (KeyCode::KeyQ, "Q"),
     (KeyCode::KeyW, "W"),
     (KeyCode::KeyE, "E"),
     (KeyCode::KeyR, "R"),
     (KeyCode::KeyT, "T"),
-    (KeyCode::KeyY, "Y"),
-    (KeyCode::KeyU, "U"),
-    (KeyCode::KeyI, "I"),
-    (KeyCode::KeyO, "O"),
-    (KeyCode::KeyP, "P"),
 ];
-pub(super) const MIDDLE: [(KeyCode, &str); 10] = [
+pub const MIDDLE: Keys = [
     (KeyCode::KeyA, "A"),
     (KeyCode::KeyS, "S"),
     (KeyCode::KeyD, "D"),
     (KeyCode::KeyF, "F"),
     (KeyCode::KeyG, "G"),
-    (KeyCode::KeyH, "H"),
-    (KeyCode::KeyJ, "J"),
-    (KeyCode::KeyK, "K"),
-    (KeyCode::KeyL, "L"),
-    (KeyCode::Semicolon, ";"),
 ];
-/// The page on which players put together units of their own.
-pub(super) const DESIGNS: usize = Category::ALL.len();
-const PAGES: [KeyCode; 7] = [
-    KeyCode::Digit1,
-    KeyCode::Digit2,
-    KeyCode::Digit3,
-    KeyCode::Digit4,
-    KeyCode::Digit5,
-    KeyCode::Digit6,
-    KeyCode::Digit7,
+pub const LOW: Keys = [
+    (KeyCode::KeyZ, "Z"),
+    (KeyCode::KeyX, "X"),
+    (KeyCode::KeyC, "C"),
+    (KeyCode::KeyV, "V"),
+    (KeyCode::KeyB, "B"),
+];
+const PAGES: [(KeyCode, &str); 6] = [
+    (KeyCode::Backquote, "~"),
+    (KeyCode::Digit1, "1"),
+    (KeyCode::Digit2, "2"),
+    (KeyCode::Digit3, "3"),
+    (KeyCode::Digit4, "4"),
+    (KeyCode::Digit5, "5"),
 ];
 
-/// Pages of the grid of buildings; each takes the keys from Q and from A on, five in a row.
+/// Which cell of a row was pressed: five keys, and the same with Shift for the next five.
+pub fn pressed(keys: &ButtonInput<KeyCode>, row: &Keys) -> Option<usize> {
+    let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    let i = row.iter().position(|k| keys.just_pressed(k.0))?;
+    Some(if shift { i + 5 } else { i })
+}
+
+/// The tile with the key of a cell in such a row.
+pub fn keyed(row: &Keys, i: usize) -> Tile {
+    Tile {
+        key: row[i % 5].1,
+        shift: i >= 5,
+        ..default()
+    }
+}
+
+/// Cells for own units in a category, and how many are ordered with one press.
+pub const OWN: usize = 9;
+const COUNTS: [u32; 4] = [1, 2, 5, 20];
+/// Kinds shown in the row of what is ordered.
+const QUEUED: usize = 6;
+/// Units in the row of ready-made ones.
+const READY: usize = 10;
+
+/// Pages of the panel of buildings; each takes the keys from Q and from A on, five in a row.
 const BUILDINGS: [(&str, &[Act]); 5] = {
     use BuildingKind::*;
     [
@@ -179,13 +251,23 @@ const BUILDINGS: [(&str, &[Act]); 5] = {
     ]
 };
 
-/// Which page of each grid is shown, and the chassis that has been chosen by key.
-#[derive(Resource, Default)]
+/// Which page of each panel is shown, and the unit that is chosen on each page.
+#[derive(Resource)]
 pub struct Shown {
     pages: [usize; 2],
-    row: usize,
+    picked: [UnitKind; 6],
     /// The next kind chosen is the only one that this factory shall make.
     only: Option<Entity>,
+}
+
+impl Default for Shown {
+    fn default() -> Self {
+        Self {
+            pages: [0; 2],
+            picked: Category::ALL.map(|c| presets::of(c)[0]),
+            only: None,
+        }
+    }
 }
 
 impl Shown {
@@ -196,75 +278,91 @@ impl Shown {
     pub fn open(&mut self, grid: Grid, page: usize) {
         self.pages[grid as usize] = page;
     }
+
+    pub fn category(&self) -> Category {
+        Category::ALL[self.page(Grid::Units)]
+    }
+
+    /// The unit that is ordered next.
+    pub fn picked(&self) -> UnitKind {
+        self.picked[self.page(Grid::Units)]
+    }
+
+    pub fn pick(&mut self, kind: UnitKind) {
+        let page = kind.def().category as usize;
+        (self.pages[Grid::Units as usize], self.picked[page]) = (page, kind);
+    }
+}
+
+/// What the player has put together of a category.
+pub fn own(state: &Snapshot, category: Category) -> impl Iterator<Item = UnitKind> {
+    let all = state.designs.own[PLAYER as usize].iter().copied();
+    all.filter(move |k| k.def().category == category).take(OWN)
+}
+
+/// The unit in a cell of one of the two rows.
+fn unit(state: &Snapshot, category: Category, mine: bool, i: usize) -> Option<UnitKind> {
+    if mine {
+        own(state, category).nth(i)
+    } else {
+        presets::of(category).get(i).copied()
+    }
 }
 
 #[derive(Component)]
 pub struct Sheet(Grid);
 
-/// The part of a sheet that belongs to one page, and the tab that opens it.
+/// The part of a sheet that belongs to one page.
 #[derive(Component)]
 pub struct Page(Grid, usize);
-#[derive(Component)]
-pub struct Tab(Grid, usize);
 
-/// Head of a row of the grid of units.
+/// Everything over the panels, which spreads to their width while one is open.
 #[derive(Component)]
-pub struct Row(usize);
+pub struct Strip;
 
-/// What a chosen unit or building is like.
-#[derive(Component)]
-pub struct Details;
-
-#[derive(Component)]
-pub struct Cell(pub Act);
-
-/// Line with what it costs, and how many are ordered.
-#[derive(Component)]
-pub struct Price(Act);
-#[derive(Component)]
-pub struct Badge(Act);
-
-pub(super) const CARD: Color = Color::srgba(0.06, 0.08, 0.10, 0.88);
-pub(super) const HOVERED: Color = Color::srgba(0.16, 0.22, 0.27, 0.95);
-pub(super) const ON: Color = Color::srgba(0.10, 0.34, 0.20, 0.95);
-pub(super) const TEXT: Color = Color::srgb(0.92, 0.95, 0.96);
-pub(super) const FAINT: Color = Color::srgb(0.66, 0.72, 0.76);
-pub(super) const LACKING: Color = Color::srgb(1.0, 0.45, 0.36);
-const LIVELY: Color = Color::srgb(0.55, 0.95, 0.65);
-const DIM: Color = Color::srgb(0.38, 0.42, 0.45);
-
-pub fn price(cost: &Cost) -> String {
-    let mut line = format!("${}", cost.money);
-    if cost.people > 0 {
-        line += &format!("  {} men", cost.people);
-    }
-    let goods = ["steel", "oil", "chips"];
-    let list: Vec<String> = goods
-        .iter()
-        .zip(cost.goods)
-        .filter(|(_, n)| *n > 0)
-        .map(|(name, n)| format!("{n} {name}"))
-        .collect();
-    if list.is_empty() {
-        line
-    } else {
-        format!("{line}\n{}", list.join("  "))
-    }
+/// Texts that are no buttons.
+#[derive(Component, Clone, Copy, PartialEq)]
+pub enum Words {
+    /// Why nothing is made.
+    Stall,
+    /// More kinds are ordered than there is room for.
+    Rest,
+    Title(Grid),
+    About(Grid),
+    /// Money, people, steel, oil and chips.
+    Cost(Grid, usize),
 }
 
-pub(super) fn text(words: String, size: f32, color: Color) -> impl Bundle {
-    (
-        Text::new(words),
-        TextFont {
-            font_size: FontSize::Px(size),
-            ..default()
-        },
-        TextColor(color),
-    )
+/// What there is of money, people, steel, oil and chips, or what something costs.
+pub type Five = [i32; 5];
+pub const FIVE: [(Icon, &str); 5] = [
+    (Icon::Money, "money"),
+    (Icon::Men, "people"),
+    (Icon::Steel, "steel"),
+    (Icon::Oil, "oil"),
+    (Icon::Chips, "chips"),
+];
+
+pub fn have(side: &Side) -> Five {
+    let [steel, oil, chips] = side.stock;
+    [side.money as i32, side.people as i32, steel, oil, chips]
+}
+
+pub fn five(cost: &Cost) -> Five {
+    let [steel, oil, chips] = cost.goods;
+    [cost.money, cost.people, steel, oil, chips]
+}
+
+/// How many can be paid with what there is, and what runs out first.
+pub fn payable(cost: &Five, side: &Side) -> (i32, Icon) {
+    let stock = have(side);
+    let each = (0..5).filter(|i| cost[*i] > 0);
+    let least = each.map(|i| (stock[i].max(0) / cost[i], i)).min();
+    least.map_or((i32::MAX, Icon::Money), |(n, i)| (n, FIVE[i].0))
 }
 
 /// What the player pays for it now.
-pub(super) fn today(cost: &Cost, view: &nation::View) -> Cost {
+pub fn today(cost: &Cost, view: &nation::View) -> Cost {
     let (money, people) = view.powers.price(PLAYER, cost.money, cost.people);
     Cost {
         money,
@@ -273,523 +371,914 @@ pub(super) fn today(cost: &Cost, view: &nation::View) -> Cost {
     }
 }
 
-/// Price in few characters: money, and steel, oil and chips.
-pub(super) fn short_price(cost: &Cost) -> String {
-    let [steel, oil, chips] = cost.goods;
-    format!("${}  {steel}/{oil}/{chips}", cost.money)
-}
-
-/// Price of a unit and what it can do.
-pub(super) fn about(def: &UnitDef, view: &nation::View) -> String {
-    let mut line = format!(
-        "{}, {:.0} s, {} health, {:.0} m/s",
-        price(&today(&def.cost, view)).replace('\n', "  "),
-        def.build,
-        def.health,
-        def.speed
-    );
+/// Weapons and equipment in a few words.
+pub fn contents(def: &UnitDef) -> String {
+    let mut parts: Vec<(String, usize)> = Vec::new();
     for weapon in def.armed() {
-        let w = weapon.def();
-        line += &format!(", {} {:.0} m", w.name.to_lowercase(), w.range);
+        let name = weapon.def().name.to_lowercase();
+        match parts.iter_mut().find(|p| p.0 == name) {
+            Some(part) => part.1 += 1,
+            None => parts.push((name, 1)),
+        }
     }
     let extras = [
-        (def.carries > 0, format!(", carries {}", def.carries)),
-        (def.seats > 0, format!(", {} seats", def.seats)),
-        (def.radar > 0.0, format!(", radar {:.0} m", def.radar)),
-        (def.sonar > 0.0, format!(", sonar {:.0} m", def.sonar)),
-        (def.jams > 0.0, format!(", jams {:.0} m", def.jams)),
-        (def.flares, ", flares".into()),
-        (def.repairs, ", repairs".into()),
+        (def.carries > 0, format!("carries {}", def.carries)),
+        (def.radar > 0.0, "radar".into()),
+        (def.sonar > 0.0, "sonar".into()),
+        (def.jams > 0.0, "jammer".into()),
+        (def.flares, "flares".into()),
+        (def.repairs, "repairs".into()),
+        (def.seats > 0, format!("{} seats", def.seats)),
     ];
-    extras.iter().filter(|e| e.0).for_each(|e| line += &e.1);
-    line
+    parts.extend(extras.into_iter().filter(|e| e.0).map(|e| (e.1, 1)));
+    let words = parts.into_iter().map(|(name, count)| match count {
+        1 => name,
+        n => format!("{n} {name}"),
+    });
+    let line = words.collect::<Vec<_>>().join(", ");
+    let mut letters = line.chars();
+    let first = letters.next().map(|c| c.to_uppercase().to_string());
+    first.unwrap_or_default() + letters.as_str()
 }
 
 /// How many of a kind the player has ordered or in the making.
-pub(super) fn ordered(state: &Snapshot, kind: UnitKind) -> usize {
-    let making = |b: &Building| b.owner == PLAYER && b.making == Some(kind);
-    let queue = &state.economy.side[PLAYER as usize].queue;
-    queue.iter().filter(|k| **k == kind).count()
-        + state.buildings.iter().filter(|b| making(&b.1)).count()
+pub fn ordered(state: &Snapshot, kind: UnitKind) -> usize {
+    all_ordered(state)
+        .iter()
+        .find(|o| o.kind == kind)
+        .map_or(0, |o| o.count)
 }
 
-/// Orders one of these or takes one back, five with Shift. If a factory waits to hear what it shall make, it is
-/// told so.
-pub(super) fn order(
-    runner: &Runner,
-    battle: &Battle,
-    shown: &mut Shown,
+struct Ordered {
     kind: UnitKind,
-    back: bool,
-    five: bool,
-) {
-    if let Some(building) = shown.only.take() {
-        let mut all = battle.snapshot.buildings.iter();
-        if all.any(|b| b.0 == building && b.1.kind.can_make(kind)) {
-            runner.send(Command::Only {
-                owner: PLAYER,
-                building,
-                kind: Some(kind),
-            });
-        }
-        return;
-    }
-    let count = if five { 5 } else { 1 };
-    if back {
-        for _ in 0..count {
-            runner.send(Command::Cancel {
-                owner: PLAYER,
-                kind,
-            });
-        }
-    } else {
-        runner.send(Command::Make {
-            owner: PLAYER,
-            kind,
-            count,
-        });
-    }
+    count: usize,
+    /// Of the one that is nearly ready.
+    share: f32,
 }
 
-/// What to know about a unit before one orders it.
+/// Everything that is ordered: what is being made first, then in the order of the queue.
+fn all_ordered(state: &Snapshot) -> Vec<Ordered> {
+    let mut all: Vec<Ordered> = Vec::new();
+    let mut add = |kind: UnitKind, share: f32| match all.iter_mut().find(|o| o.kind == kind) {
+        Some(o) => (o.count, o.share) = (o.count + 1, o.share.max(share)),
+        None => all.push(Ordered {
+            kind,
+            count: 1,
+            share,
+        }),
+    };
+    let time = state.nation.powers.of(PLAYER, Stat::Time);
+    for (_, b, _) in state.buildings.iter().filter(|b| b.1.owner == PLAYER) {
+        if let Some(kind) = b.making {
+            add(
+                kind,
+                (b.progress / (kind.def().build * time)).clamp(0.02, 1.0),
+            );
+        }
+    }
+    let queue = &state.economy.side[PLAYER as usize].queue;
+    queue.iter().for_each(|kind| add(*kind, 0.0));
+    all
+}
+
+/// Why the oldest order is not carried out, and which good it waits for.
+pub fn stall(state: &Snapshot) -> Option<(String, Option<Icon>)> {
+    let side = &state.economy.side[PLAYER as usize];
+    let kind = *side.queue.first()?;
+    let name = state.designs.name(PLAYER, kind);
+    let mine = |b: &Building| b.owner == PLAYER && b.done && b.kind.can_make(kind);
+    if !state.buildings.iter().any(|b| mine(&b.1)) {
+        return Some((format!("{name}: no factory makes it"), None));
+    }
+    let cost = five(&today(&kind.def().cost, &state.nation));
+    let (count, lacking) = payable(&cost, side);
+    let good = FIVE.iter().find(|f| f.0 == lacking)?.1;
+    (count == 0).then(|| (format!("{name} waits for {good}"), Some(lacking)))
+}
+
+/// What to know about something before one builds it.
 fn describe(act: Act, view: &nation::View) -> String {
-    let cost = act.cost_now(view).map(|c| price(&c).replace('\n', "  "));
-    let cost = cost.unwrap_or_default();
-    let words = match act {
-        Act::Make(kind) => format!("{}: {}", kind.def().name, about(kind.def(), view)),
+    let words: String = match act {
         Act::Place(kind) => {
             let def = kind.def();
-            let mut line = format!("{}: {}, {} health", def.name, cost, def.health);
+            let mut line = format!("{} health", def.health);
             match def.site {
                 Site::Land => {}
-                Site::Water => line += ", stands in the water",
-                Site::Coast => line += ", at the coast",
+                Site::Water => line += "\nStands in the water",
+                Site::Coast => line += "\nAt the coast",
             }
             line
         }
         Act::Layout(i) => format!(
-            "{}: {}; each is paid when there is money, a right click takes the last one back",
-            act.name(),
-            LAYOUTS[i as usize].about.to_lowercase()
+            "{}\nEach is paid when there is money; a right click takes the last one back",
+            LAYOUTS[i as usize].about
         ),
-        Act::Repeat => "Whatever has been made is ordered again".into(),
-        Act::Only => "The chosen factory makes only the kind you click next, and gets only the goods for it; again: everything".into(),
-        Act::Pit => "A pit for ore: drag it from edge to edge".into(),
+        Act::Pit => "Ore for steel: drag it from edge to edge".into(),
         Act::Draw(Tool::Road) => {
-            "Road: twice as fast on it, also over water; drag or click, a right click ends it"
+            "$8 per 100 m. Twice as fast on it, also over water; drag or click, a right click ends it"
                 .into()
         }
         Act::Draw(Tool::Trench) => {
-            "Trench: the chosen infantry digs it and then takes half the damage in it".into()
+            "The chosen infantry digs it, and takes half the damage in it".into()
         }
-        Act::Draw(_) => {
-            "Level ground: workers make the rectangle as high as its first corner".into()
-        }
+        Act::Draw(_) => "Workers make a rectangle as high as its first corner".into(),
+        _ => String::new(),
     };
     match act.lacks(view) {
-        Some(perk) => format!("{words}. Research {} first (N)", perk.def().name),
+        Some(perk) => format!("Research {} first\n{words}", perk.def().name),
         None => words,
     }
 }
 
+/// How wide the panels are, and the part of it for the heads of the rows.
+const WIDE: f32 = 1200.0;
+const HEAD: f32 = 60.0;
+
 pub fn setup(mut commands: Commands) {
-    commands.init_resource::<Shown>();
-    for grid in [Grid::Units, Grid::Buildings] {
-        let frame = Node {
-            position_type: PositionType::Absolute,
-            width: percent(100),
-            bottom: px(64),
-            justify_content: JustifyContent::Center,
+    commands.insert_resource(Shown::default());
+    let frame = Node {
+        position_type: PositionType::Absolute,
+        width: percent(100),
+        bottom: px(0),
+        align_items: AlignItems::Center,
+        ..column(4.0)
+    };
+    commands.spawn(frame).with_children(|frame| {
+        let node = Node {
+            padding: UiRect::axes(px(10), px(4)),
+            border_radius: BorderRadius::all(px(2)),
             display: Display::None,
             ..default()
         };
-        let sheet = Node {
-            flex_direction: FlexDirection::Column,
-            padding: UiRect::all(px(6)),
-            border_radius: BorderRadius::all(px(6)),
-            ..default()
-        };
-        let names: Vec<&str> = match grid {
-            Grid::Units => {
-                let own = ["Own designs"];
-                Category::ALL.iter().map(|c| c.name()).chain(own).collect()
-            }
-            Grid::Buildings => BUILDINGS.map(|b| b.0).to_vec(),
-        };
-        commands.spawn((Sheet(grid), frame)).with_children(|frame| {
+        let stall = (Words::Stall, bold("", 16.0, WARM));
+        frame.spawn((node, BackgroundColor(DARK))).with_child(stall);
+        strip(frame);
+        for grid in [Grid::Units, Grid::Buildings] {
+            let node = Node {
+                width: px(WIDE),
+                padding: UiRect::all(px(8)),
+                display: Display::None,
+                ..column(5.0)
+            };
             frame
-                .spawn((sheet, BackgroundColor(Color::srgba(0.02, 0.03, 0.04, 0.72))))
+                .spawn((Sheet(grid), plate(node)))
                 .with_children(|sheet| {
-                    sheet.spawn(Node::default()).with_children(|tabs| {
-                        for (i, name) in names.iter().enumerate() {
-                            tabs.spawn((Tab(grid, i), card(150.0, 24.0), BackgroundColor(CARD)))
-                                .with_child(text(format!("{}  {name}", i + 1), 13.0, TEXT));
-                        }
-                        if grid == Grid::Units {
-                            for (act, words) in
-                                [(Act::Repeat, "Z  Repeat"), (Act::Only, "X  Only one")]
-                            {
-                                tabs.spawn((Cell(act), card(130.0, 24.0), BackgroundColor(CARD)))
-                                    .with_child(text(words.into(), 13.0, TEXT));
-                            }
-                        }
-                    });
-                    for (page, _) in names.iter().enumerate() {
-                        let node = Node {
-                            flex_direction: FlexDirection::Column,
-                            display: Display::None,
-                            ..default()
-                        };
-                        sheet
-                            .spawn((Page(grid, page), node))
-                            .with_children(|body| match grid {
-                                Grid::Units if page == DESIGNS => designer::build(body),
-                                Grid::Units => units(body, Category::ALL[page]),
-                                Grid::Buildings => buildings(body, BUILDINGS[page].1),
-                            });
+                    tabs(sheet, grid);
+                    match grid {
+                        Grid::Units => units(sheet),
+                        Grid::Buildings => buildings(sheet),
                     }
-                    sheet
-                        .spawn(Node {
-                            min_height: px(20),
-                            margin: UiRect::axes(px(6), px(3)),
-                            ..default()
-                        })
-                        .with_child((Details, text(String::new(), 13.0, TEXT)));
                 });
-        });
-    }
-}
-
-pub(super) fn card(width: f32, height: f32) -> Node {
-    Node {
-        width: px(width),
-        height: px(height),
-        margin: UiRect::all(px(2)),
-        padding: UiRect::axes(px(7), px(3)),
-        justify_content: JustifyContent::SpaceBetween,
-        border_radius: BorderRadius::all(px(4)),
-        ..default()
-    }
-}
-
-/// One row per chassis, one column per role.
-fn units(body: &mut ChildSpawnerCommands, category: Category) {
-    const WIDE: f32 = 122.0;
-    const HEAD: f32 = 176.0;
-    body.spawn(Node::default()).with_children(|head| {
-        head.spawn(card(HEAD, 20.0));
-        for (name, key) in category.columns().iter().zip(MIDDLE) {
-            head.spawn(card(WIDE, 20.0)).with_child(text(
-                format!("{}  {name}", key.1),
-                13.0,
-                FAINT,
-            ));
         }
     });
-    for (row, chassis) in category.rows().iter().enumerate() {
-        body.spawn(Node::default()).with_children(|line| {
-            line.spawn((Row(row), card(HEAD, 24.0), BackgroundColor(CARD)))
-                .with_child(text(
-                    format!("{}  {}", TOP[row].1, chassis.def().name),
-                    13.0,
-                    TEXT,
-                ));
-            for column in 0..category.columns().len() {
-                let Some(kind) = category.cell(row, column) else {
-                    line.spawn(card(WIDE, 24.0));
-                    continue;
-                };
-                let act = Act::Make(kind);
-                line.spawn((Cell(act), card(WIDE, 24.0), BackgroundColor(CARD)))
-                    .with_children(|cell| {
-                        let words = short_price(&kind.def().cost);
-                        cell.spawn((Price(act), text(words, 12.0, FAINT)));
-                        cell.spawn((Badge(act), text(String::new(), 12.0, LIVELY)));
-                    });
-            }
-        });
-    }
 }
 
-fn buildings(body: &mut ChildSpawnerCommands, acts: &[Act]) {
-    for (line, keys) in acts.chunks(5).zip([TOP, MIDDLE]) {
-        body.spawn(Node::default()).with_children(|row| {
-            for (act, key) in line.iter().zip(keys) {
+/// What is ordered, and the buttons that open the panels.
+fn strip(frame: &mut ChildSpawnerCommands) {
+    let node = Node {
+        justify_content: JustifyContent::Center,
+        ..row(4.0)
+    };
+    frame.spawn((Strip, node)).with_children(|strip| {
+        for (act, name, tip) in [
+            (Act::Repeat, "Repeat", "Whatever has been made is ordered again"),
+            (
+                Act::Only,
+                "Only",
+                "The chosen factory makes only the kind you pick next, and gets only the goods for it; again: \
+                 everything",
+            ),
+        ] {
+            let press = Press::Panel(act);
+            let node = Node {
+                padding: UiRect::axes(px(6), px(0)),
+                column_gap: px(6),
+                ..cell(0.0, 34.0)
+            };
+            strip
+                .spawn((button(press), node, ui::Tip(tip.into())))
+                .with_children(|cell| {
+                    cap(cell, press);
+                    cell.spawn((text(name, 15.0, TEXT), one_line()));
+                });
+        }
+        for i in 0..QUEUED {
+            let press = Press::Panel(Act::Queued(i));
+            let node = Node {
+                padding: UiRect::axes(px(4), px(0)),
+                column_gap: px(5),
+                ..cell(0.0, 34.0)
+            };
+            strip
+                .spawn((button(press), node, ui::Tip("A click takes one back".into())))
+                .with_children(|cell| {
+                    let sign = Picture::unit(UnitKind::WORKER);
+                    cell.spawn((Part(press, Role::Picture), picture(sign, 26.0, 26.0)));
+                    let names = (Part(press, Role::Name), text("", 15.0, TEXT), one_line());
+                    cell.spawn(names);
+                    let count = (Part(press, Role::Side), bold("", 16.0, AMBER), one_line());
+                    cell.spawn(count);
+                    bar(cell, press);
+                });
+        }
+        strip.spawn((Words::Rest, bold("", 16.0, AMBER), one_line()));
+        let gap = Node {
+            flex_grow: 1.0,
+            ..default()
+        };
+        strip.spawn(gap);
+        for (grid, name) in [
+            (Grid::Units, "Production"),
+            (Grid::Buildings, "Construction"),
+        ] {
+            let press = Press::Panel(Act::Open(grid));
+            let node = Node {
+                padding: UiRect::axes(px(8), px(0)),
+                column_gap: px(7),
+                ..cell(0.0, 38.0)
+            };
+            strip.spawn((button(press), node)).with_children(|cell| {
+                cap(cell, press);
+                cell.spawn((bold(name, 17.0, TEXT), one_line()));
+                cell.spawn((Part(press, Role::Side), bold("", 17.0, AMBER), one_line()));
+            });
+        }
+    });
+}
+
+/// A thin bar along the lower edge of a button.
+fn bar(cell: &mut ChildSpawnerCommands, press: Press) {
+    let track = Node {
+        position_type: PositionType::Absolute,
+        left: px(0),
+        right: px(0),
+        bottom: px(0),
+        height: px(4),
+        ..default()
+    };
+    cell.spawn((track, BackgroundColor(DARK))).with_child((
+        Part(press, Role::Bar),
+        Node::default(),
+        BackgroundColor(AMBER),
+    ));
+}
+
+fn tabs(sheet: &mut ChildSpawnerCommands, grid: Grid) {
+    let names: Vec<&str> = match grid {
+        Grid::Units => Category::ALL.iter().map(|c| c.name()).collect(),
+        Grid::Buildings => BUILDINGS.map(|b| b.0).to_vec(),
+    };
+    sheet.spawn(row(4.0)).with_children(|tabs| {
+        for (i, name) in names.iter().enumerate() {
+            let press = Press::Panel(Act::Page(grid, i));
+            let node = Node {
+                padding: UiRect::axes(px(5), px(0)),
+                column_gap: px(7),
+                justify_content: JustifyContent::Start,
+                ..cell(193.0, 28.0)
+            };
+            tabs.spawn((button(press), node)).with_children(|cell| {
+                cap(cell, press);
+                cell.spawn((bold(*name, 16.0, TEXT), one_line()));
+                cell.spawn((Part(press, Role::Side), bold("", 16.0, AMBER), one_line()));
+            });
+        }
+    });
+}
+
+/// A cell with a key and a price above, a picture, and the name below.
+fn tile(parent: &mut ChildSpawnerCommands, press: Press, width: f32, drawn: Vec2) {
+    let node = Node {
+        flex_direction: FlexDirection::Column,
+        padding: UiRect::axes(px(3), px(2)),
+        overflow: Overflow::clip(),
+        ..cell(width, 86.0)
+    };
+    let line = || Node {
+        width: percent(100),
+        justify_content: JustifyContent::SpaceBetween,
+        ..row(3.0)
+    };
+    parent.spawn((button(press), node)).with_children(|cell| {
+        cell.spawn(line()).with_children(|line| {
+            cap(line, press);
+            line.spawn((Part(press, Role::Side), bold("", 16.0, TEXT), one_line()));
+        });
+        let sign = Picture::unit(UnitKind::WORKER);
+        cell.spawn((Part(press, Role::Picture), picture(sign, drawn.x, drawn.y)));
+        let name = Node {
+            justify_content: JustifyContent::Center,
+            column_gap: px(5),
+            ..line()
+        };
+        cell.spawn(name).with_children(|line| {
+            line.spawn((Part(press, Role::Name), bold("", 14.0, TEXT), one_line()));
+            line.spawn(row(2.0)).with_children(|line| {
+                line.spawn((Part(press, Role::Mark), icon(Icon::Money, 14.0, TEXT)));
+                line.spawn((Part(press, Role::Note), bold("", 15.0, AMBER), one_line()));
+            });
+        });
+    });
+}
+
+fn head(line: &mut ChildSpawnerCommands, words: &str) {
+    let node = Node {
+        width: px(HEAD),
+        flex_shrink: 0.0,
+        ..default()
+    };
+    line.spawn(node).with_child(bold(words, 15.0, FAINT));
+}
+
+/// Five numbers with their icons.
+fn costs(parent: &mut ChildSpawnerCommands, grid: Grid, size: f32) {
+    parent.spawn(row(12.0)).with_children(|line| {
+        for (i, (sign, _)) in FIVE.iter().enumerate() {
+            line.spawn(row(4.0)).with_children(|one| {
+                one.spawn(icon(*sign, size + 1.0, FAINT));
+                one.spawn((Words::Cost(grid, i), bold("", size, TEXT), one_line()));
+            });
+        }
+    });
+}
+
+fn units(sheet: &mut ChildSpawnerCommands) {
+    let drawn = Vec2::new(100.0, 40.0);
+    for (mine, name) in [(false, "Default"), (true, "Custom")] {
+        sheet.spawn(row(4.0)).with_children(|line| {
+            head(line, name);
+            for i in 0..if mine { OWN } else { READY } {
+                tile(line, Press::Panel(Act::Unit(mine, i)), 108.0, drawn);
+            }
+            if mine {
+                let press = Press::Panel(Act::New);
+                // It stays at the end of the row, however many units there are.
                 let node = Node {
                     flex_direction: FlexDirection::Column,
-                    ..card(200.0, 66.0)
+                    padding: UiRect::axes(px(3), px(2)),
+                    margin: UiRect::left(Val::Auto),
+                    ..cell(108.0, 86.0)
                 };
-                row.spawn((Cell(*act), node, BackgroundColor(CARD)))
-                    .with_children(|card| {
-                        card.spawn(text(format!("{}  {}", key.1, act.name()), 14.0, TEXT));
-                        let words = match act {
-                            Act::Draw(tool) => tool.about().into(),
-                            _ => act.cost().map_or("drag it from edge to edge".into(), price),
-                        };
-                        card.spawn((Price(*act), text(words, 12.0, FAINT)));
-                    });
+                line.spawn((button(press), node)).with_children(|cell| {
+                    let line = Node {
+                        width: percent(100),
+                        ..default()
+                    };
+                    cell.spawn(line).with_children(|line| cap(line, press));
+                    cell.spawn(icon(Icon::Plus, 32.0, TEXT));
+                    cell.spawn(text("New unit", 14.0, TEXT));
+                });
             }
         });
     }
+    sheet.spawn(row(4.0)).with_children(|line| {
+        head(line, "Build");
+        for (i, count) in COUNTS.into_iter().enumerate() {
+            let press = Press::Panel(Act::Build(i));
+            let node = Node {
+                flex_direction: FlexDirection::Column,
+                padding: UiRect::axes(px(5), px(2)),
+                ..cell(150.0, 46.0)
+            };
+            line.spawn((button(press), node)).with_children(|cell| {
+                let line = Node {
+                    width: percent(100),
+                    ..row(6.0)
+                };
+                cell.spawn(line).with_children(|line| {
+                    cap(line, press);
+                    line.spawn((bold(format!("x{count}"), 17.0, TEXT), one_line()));
+                    line.spawn(Node {
+                        flex_grow: 1.0,
+                        ..default()
+                    });
+                    line.spawn((Part(press, Role::Side), bold("", 16.0, TEXT), one_line()));
+                });
+                let line = Node {
+                    width: percent(100),
+                    justify_content: JustifyContent::End,
+                    ..row(4.0)
+                };
+                cell.spawn(line).with_children(|line| {
+                    line.spawn((Part(press, Role::Mark), icon(Icon::Money, 14.0, TEXT)));
+                    line.spawn((Part(press, Role::Note), text("", 14.0, TEXT), one_line()));
+                });
+            });
+        }
+        let node = Node {
+            flex_grow: 1.0,
+            flex_basis: px(0),
+            margin: UiRect::horizontal(px(8)),
+            overflow: Overflow::clip(),
+            ..column(4.0)
+        };
+        line.spawn(node).with_children(|side| {
+            let words = (Words::About(Grid::Units), text("", 14.0, FAINT), one_line());
+            side.spawn(words);
+            costs(side, Grid::Units, 16.0);
+        });
+        let press = Press::Panel(Act::Edit);
+        let node = Node {
+            padding: UiRect::axes(px(6), px(0)),
+            column_gap: px(6),
+            ..cell(134.0, 46.0)
+        };
+        line.spawn((button(press), node)).with_children(|cell| {
+            cap(cell, press);
+            cell.spawn((Part(press, Role::Name), bold("", 15.0, TEXT), one_line()));
+        });
+    });
+}
+
+fn buildings(sheet: &mut ChildSpawnerCommands) {
+    sheet.spawn(row(8.0)).with_children(|parts| {
+        for (page, (_, acts)) in BUILDINGS.iter().enumerate() {
+            let node = Node {
+                display: Display::None,
+                height: px(176),
+                ..column(4.0)
+            };
+            parts
+                .spawn((Page(Grid::Buildings, page), node))
+                .with_children(|body| {
+                    for line in acts.chunks(5) {
+                        let node = Node {
+                            width: px(924),
+                            ..row(4.0)
+                        };
+                        body.spawn(node).with_children(|row| {
+                            for act in line {
+                                tile(row, Press::Panel(*act), 181.0, Vec2::splat(40.0));
+                            }
+                        });
+                    }
+                });
+        }
+        let rail = Node {
+            flex_grow: 1.0,
+            flex_basis: px(0),
+            height: px(176),
+            padding: UiRect::all(px(8)),
+            ..column(6.0)
+        };
+        parts
+            .spawn((rail, BackgroundColor(DARK)))
+            .with_children(|rail| {
+                rail.spawn((Words::Title(Grid::Buildings), bold("", 18.0, TEXT)));
+                rail.spawn((Words::About(Grid::Buildings), text("", 14.0, FAINT)));
+                for some in [0..2, 2..5] {
+                    rail.spawn(row(12.0)).with_children(|line| {
+                        for i in some {
+                            line.spawn(row(4.0)).with_children(|one| {
+                                one.spawn(icon(FIVE[i].0, 17.0, FAINT));
+                                let words = Words::Cost(Grid::Buildings, i);
+                                one.spawn((words, bold("", 16.0, TEXT), one_line()));
+                            });
+                        }
+                    });
+                }
+            });
+    });
 }
 
 /// What the keys pressed now stand for, on the page that is open.
-fn by_key(keys: &ButtonInput<KeyCode>, grid: Grid, shown: &mut Shown) -> Option<Act> {
-    let pressed = |list: &[(KeyCode, &str)]| list.iter().position(|k| keys.just_pressed(k.0));
+fn by_key(keys: &ButtonInput<KeyCode>, grid: Grid, shown: &Shown) -> Option<Act> {
+    let count = match grid {
+        Grid::Units => Category::ALL.len(),
+        Grid::Buildings => BUILDINGS.len(),
+    };
+    if let Some(i) = PAGES[..count].iter().position(|k| keys.just_pressed(k.0)) {
+        return Some(Act::Page(grid, i));
+    }
+    let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     match grid {
         Grid::Units => {
-            if keys.just_pressed(KeyCode::KeyZ) {
-                return Some(Act::Repeat);
+            if let Some(i) = pressed(keys, &TOP) {
+                return Some(Act::Unit(false, i));
             }
-            if keys.just_pressed(KeyCode::KeyX) {
-                return Some(Act::Only);
+            if let Some(i) = pressed(keys, &MIDDLE) {
+                return Some(Act::Unit(true, i));
             }
-            let category = Category::ALL.get(shown.page(grid))?;
-            if let Some(row) = pressed(&TOP)
-                && row < category.rows().len()
-            {
-                shown.row = row;
+            if keys.just_pressed(KeyCode::KeyN) {
+                return Some(Act::New);
             }
-            let column = pressed(&MIDDLE).filter(|c| *c < category.columns().len())?;
-            category.cell(shown.row, column).map(Act::Make)
+            Some(match pressed(keys, &LOW)? {
+                i @ 0..4 => Act::Build(i),
+                4 => Act::Edit,
+                5 => Act::Repeat,
+                6 => Act::Only,
+                _ => return None,
+            })
         }
-        Grid::Buildings => {
-            let acts = BUILDINGS[shown.page(grid)].1;
-            let i = pressed(&TOP[..5]).or_else(|| pressed(&MIDDLE[..5]).map(|i| i + 5))?;
-            acts.get(i).copied()
+        Grid::Buildings if !shift => {
+            let i = pressed(keys, &TOP).or_else(|| pressed(keys, &MIDDLE).map(|i| i + 5))?;
+            BUILDINGS[shown.page(grid)].1.get(i).copied()
         }
+        Grid::Buildings => None,
     }
 }
 
-/// Opens and closes the grids, and carries out what is chosen by key or mouse.
+/// The player's factory that is selected.
+fn factory<'a>(state: &'a Snapshot, selection: &Selection) -> Option<&'a (Entity, Building, f32)> {
+    let mut all = state.buildings.iter();
+    all.find(|b| Some(b.0) == selection.building && b.1.owner == PLAYER && b.1.kind.is_factory())
+}
+
+/// Opens and closes the panels, and carries out what is chosen by key or mouse.
 pub fn choose(
     keys: Res<ButtonInput<KeyCode>>,
-    buttons: Res<ButtonInput<MouseButton>>,
-    window: Option<Single<&Window, With<PrimaryWindow>>>,
+    taps: Res<Taps>,
     battle: Res<Battle>,
     runner: Res<Runner>,
     selection: Res<Selection>,
+    mut bench: ResMut<Bench>,
     mut shown: ResMut<Shown>,
     mut pointer: ResMut<Pointer>,
-    mut parts: ParamSet<(
-        Query<(&Sheet, &mut Node)>,
-        Query<(&Page, &mut Node)>,
-        Query<(
-            Option<&Cell>,
-            Option<&Tab>,
-            Option<&Row>,
-            &ComputedNode,
-            &UiGlobalTransform,
-            &mut BackgroundColor,
-        )>,
-        Query<&mut Text, With<Details>>,
-    )>,
 ) {
-    let toggled = [
+    pointer.on_panel = false;
+    let state = &battle.snapshot;
+    let factory = factory(state, &selection);
+    let mut chosen: Vec<(Act, bool)> = Vec::new();
+    for (key, grid) in [
         (KeyCode::Tab, Grid::Units),
         (KeyCode::Space, Grid::Buildings),
-    ]
-    .into_iter()
-    .find(|(key, _)| keys.just_pressed(*key));
-    if let Some((_, grid)) = toggled {
-        pointer.grid = if pointer.grid == Some(grid) {
-            None
-        } else {
-            Some(grid)
-        };
-        pointer.disarm();
+    ] {
+        if keys.just_pressed(key) {
+            chosen.push((Act::Open(grid), false));
+        }
     }
+    let control = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
+    if let Some(act) = pointer.grid.and_then(|grid| by_key(&keys, grid, &shown)) {
+        chosen.push((act, control));
+    }
+    chosen.extend(taps.list.iter().filter_map(|t| match t.press {
+        Press::Panel(act) => Some((act, t.right)),
+        _ => None,
+    }));
     if keys.just_pressed(KeyCode::Escape) {
         pointer.grid = None;
     }
-    let mut chosen = None;
-    if let Some(grid) = pointer.grid {
-        let count = match grid {
-            Grid::Units => DESIGNS + 1,
-            Grid::Buildings => BUILDINGS.len(),
-        };
-        let turned = PAGES[..count].iter().position(|k| keys.just_pressed(*k));
-        if let Some(page) = turned {
-            shown.pages[grid as usize] = page;
-            shown.row = 0;
+    let owner = PLAYER;
+    for (act, back) in chosen {
+        if act.lacks(&state.nation).is_some() {
+            continue;
         }
-        let control = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
-        chosen = by_key(&keys, grid, &mut shown).map(|act| (act, control));
+        match act {
+            Act::Open(grid) => {
+                let open = pointer.grid != Some(grid);
+                pointer.grid = open.then_some(grid);
+                pointer.disarm();
+                // A factory shows what it can make.
+                if let (Grid::Units, Some((_, b, _))) = (grid, factory) {
+                    let makes = |c: Category| b.kind.can_make(presets::of(c)[0]);
+                    if !makes(shown.category())
+                        && let Some(page) = Category::ALL.into_iter().position(makes)
+                    {
+                        shown.open(grid, page);
+                    }
+                }
+            }
+            Act::Page(grid, page) => shown.open(grid, page),
+            Act::Unit(mine, i) => {
+                let Some(kind) = unit(state, shown.category(), mine, i) else {
+                    continue;
+                };
+                shown.pick(kind);
+                if back {
+                    runner.send(Command::Cancel { owner, kind });
+                } else if let Some(building) = shown.only.take() {
+                    // It has waited to hear what it shall make.
+                    let mut all = state.buildings.iter();
+                    if all.any(|b| b.0 == building && b.1.kind.can_make(kind)) {
+                        runner.send(Command::Only {
+                            owner,
+                            building,
+                            kind: Some(kind),
+                        });
+                    }
+                }
+            }
+            Act::Build(i) => {
+                let kind = shown.picked();
+                if state.nation.nations.lacks_for(owner, kind).is_some() {
+                    continue;
+                }
+                let count = COUNTS[i];
+                if back {
+                    (0..count).for_each(|_| runner.send(Command::Cancel { owner, kind }));
+                } else {
+                    runner.send(Command::Make { owner, kind, count });
+                }
+            }
+            Act::Queued(i) => {
+                if let Some(o) = all_ordered(state).get(i) {
+                    let kind = o.kind;
+                    runner.send(Command::Cancel { owner, kind });
+                }
+            }
+            Act::New if own(state, shown.category()).count() < OWN => {
+                bench.begin(shown.category());
+            }
+            Act::Edit => bench.change(state, shown.picked()),
+            Act::Only => {
+                if let Some((building, b, _)) = factory {
+                    if b.only.is_some() {
+                        runner.send(Command::Only {
+                            owner,
+                            building: *building,
+                            kind: None,
+                        });
+                    } else {
+                        shown.only = shown.only.is_none().then_some(*building);
+                    }
+                }
+            }
+            Act::Repeat => runner.send(Command::Repeat {
+                owner,
+                on: !state.economy.side[owner as usize].repeat,
+            }),
+            Act::Layout(layout) if back => runner.send(Command::Unlayout { owner, layout }),
+            Act::Place(kind) if !back => {
+                pointer.disarm();
+                if kind.is_wall() {
+                    pointer.drawing = Some(Tool::Wall(kind));
+                } else {
+                    pointer.building = Some(kind);
+                }
+            }
+            Act::Draw(tool) if !back => {
+                pointer.disarm();
+                pointer.drawing = Some(tool);
+            }
+            Act::Layout(i) => {
+                pointer.disarm();
+                pointer.layout = Some(i);
+            }
+            Act::Pit if !back => {
+                pointer.disarm();
+                pointer.staking = true;
+            }
+            _ => {}
+        }
     }
-    let state = &battle.snapshot;
-    let factory = state
-        .buildings
-        .iter()
-        .find(|b| Some(b.0) == selection.building && b.1.owner == PLAYER && b.1.kind.is_factory());
     if shown.only.is_some() && (pointer.grid.is_none() || factory.map(|b| b.0) != shown.only) {
         shown.only = None;
     }
-    let set = |node: &mut Mut<Node>, on: bool| {
-        let display = if on { Display::Flex } else { Display::None };
-        if node.display != display {
-            node.display = display;
-        }
-    };
-    for (sheet, mut node) in &mut parts.p0() {
-        set(&mut node, pointer.grid == Some(sheet.0));
-    }
-    for (page, mut node) in &mut parts.p1() {
-        set(&mut node, shown.page(page.0) == page.1);
-    }
+}
 
-    pointer.on_panel = false;
-    let Some(grid) = pointer.grid else { return };
-    let at = window.and_then(|w| w.physical_cursor_position());
-    let mut hovered = None;
-    for (cell, tab, row, node, place, mut color) in &mut parts.p2() {
-        // Nodes that are not displayed have no size and are never hit.
-        let over =
-            node.size().min_element() > 0.0 && at.is_some_and(|at| node.contains_point(*place, at));
-        let left = over && buttons.just_pressed(MouseButton::Left);
-        pointer.on_panel |= over;
-        let on = if let Some(cell) = cell {
-            if over {
-                hovered = Some(cell.0);
-            }
-            if left {
-                chosen = Some((cell.0, false));
-            } else if over && buttons.just_pressed(MouseButton::Right) {
-                chosen = Some((cell.0, true));
-            }
-            match cell.0 {
-                Act::Repeat => battle.snapshot.economy.side[PLAYER as usize].repeat,
-                Act::Only => shown.only.is_some() || factory.is_some_and(|b| b.1.only.is_some()),
-                Act::Place(kind) => {
-                    pointer.building == Some(kind) || pointer.drawing == Some(Tool::Wall(kind))
-                }
-                Act::Draw(tool) => pointer.drawing == Some(tool),
-                Act::Pit => pointer.staking,
-                Act::Layout(i) => pointer.layout == Some(i),
-                Act::Make(kind) => factory.is_some_and(|b| b.1.only == Some(kind)),
-            }
-        } else if let Some(tab) = tab {
-            if left {
-                shown.pages[tab.0 as usize] = tab.1;
-                shown.row = 0;
-            }
-            shown.page(tab.0) == tab.1
-        } else if let Some(row) = row {
-            if left {
-                shown.row = row.0;
-            }
-            grid == Grid::Units && shown.row == row.0
-        } else {
-            continue;
-        };
-        let shade = if on {
-            ON
-        } else if over {
-            HOVERED
-        } else {
-            CARD
-        };
-        color.set_if_neq(BackgroundColor(shade));
-    }
-    if let Some(act) = hovered.or(chosen.map(|c| c.0)) {
-        let words = describe(act, &battle.snapshot.nation);
-        for mut text in &mut parts.p3() {
-            if text.0 != words {
-                text.0.clone_from(&words);
-            }
+/// What is about to be built.
+fn is_on(act: Act, pointer: &Pointer) -> bool {
+    match act {
+        Act::Place(kind) => {
+            pointer.building == Some(kind) || pointer.drawing == Some(Tool::Wall(kind))
         }
-    }
-    let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
-    match chosen.filter(|c| c.0.lacks(&battle.snapshot.nation).is_none()) {
-        Some((Act::Make(kind), back)) => order(&runner, &battle, &mut shown, kind, back, shift),
-        Some((Act::Only, _)) => {
-            if let Some((building, b, _)) = factory {
-                if b.only.is_some() {
-                    runner.send(Command::Only {
-                        owner: PLAYER,
-                        building: *building,
-                        kind: None,
-                    });
-                } else {
-                    shown.only = shown.only.is_none().then_some(*building);
-                }
-            }
-        }
-        Some((Act::Repeat, _)) => runner.send(Command::Repeat {
-            owner: PLAYER,
-            on: !battle.snapshot.economy.side[PLAYER as usize].repeat,
-        }),
-        Some((Act::Place(kind), false)) if kind.is_wall() => {
-            pointer.disarm();
-            pointer.drawing = Some(Tool::Wall(kind));
-        }
-        Some((Act::Draw(tool), false)) => {
-            pointer.disarm();
-            pointer.drawing = Some(tool);
-        }
-        Some((Act::Place(kind), false)) => {
-            pointer.disarm();
-            pointer.building = Some(kind);
-        }
-        Some((Act::Layout(i), false)) => {
-            pointer.disarm();
-            pointer.layout = Some(i);
-        }
-        Some((Act::Layout(layout), true)) => runner.send(Command::Unlayout {
-            owner: PLAYER,
-            layout,
-        }),
-        Some((Act::Pit, false)) => {
-            pointer.disarm();
-            pointer.staking = true;
-        }
-        _ => {}
+        Act::Draw(tool) => pointer.drawing == Some(tool),
+        Act::Pit => pointer.staking,
+        Act::Layout(i) => pointer.layout == Some(i),
+        _ => false,
     }
 }
 
-/// How many are ordered or in the making, and what cannot be paid now.
+/// Shows the panel that is open, with prices in the colour of what can be paid.
 pub fn write(
     battle: Res<Battle>,
     pointer: Res<Pointer>,
-    mut badges: Query<(&Badge, &mut Text)>,
-    mut prices: Query<(&Price, &mut Text, &mut TextColor), Without<Badge>>,
+    selection: Res<Selection>,
+    shown: Res<Shown>,
+    bench: Res<Bench>,
+    gallery: Res<Gallery>,
+    taps: Res<Taps>,
+    mut parts: Parts,
+    mut boxes: ParamSet<(
+        Query<(&Sheet, &mut Node), (Without<ui::Button>, Without<Part>)>,
+        Query<(&Page, &mut Node), (Without<ui::Button>, Without<Part>)>,
+        Single<&mut Node, (With<Strip>, Without<ui::Button>, Without<Part>)>,
+    )>,
+    mut words: Query<(&Words, &mut Text, &mut TextColor, &ChildOf), Without<Part>>,
+    mut frames: Query<
+        &mut Node,
+        (
+            Without<ui::Button>,
+            Without<Sheet>,
+            Without<Page>,
+            Without<Strip>,
+            Without<Part>,
+        ),
+    >,
 ) {
-    if pointer.grid.is_none() || !battle.is_changed() {
-        return;
+    let grid = pointer.grid.filter(|_| !bench.open);
+    for (sheet, mut node) in &mut boxes.p0() {
+        view(&mut node, grid == Some(sheet.0));
     }
-    let side = &battle.snapshot.economy.side[PLAYER as usize];
-    for (badge, mut text) in &mut badges {
-        let count = match badge.0 {
-            Act::Make(kind) => ordered(&battle.snapshot, kind),
-            _ => 0,
-        };
-        let words = match count {
-            0 => String::new(),
-            n => format!("x{n}"),
-        };
-        if text.0 != words {
-            text.0 = words;
+    for (page, mut node) in &mut boxes.p1() {
+        view(&mut node, shown.page(page.0) == page.1);
+    }
+    {
+        let strip = &mut boxes.p2();
+        view(strip, !bench.open);
+        let wide = if grid.is_some() { px(WIDE) } else { Val::Auto };
+        if strip.width != wide {
+            strip.width = wide;
         }
     }
-    let view = &battle.snapshot.nation;
-    for (act, mut text, mut color) in &mut prices {
-        let Some(cost) = act.0.cost_now(view) else {
-            continue;
+    let state = &battle.snapshot;
+    let side = &state.economy.side[PLAYER as usize];
+    let nation = &state.nation;
+    let factory = factory(state, &selection);
+    let queue = all_ordered(state);
+    let picked = shown.picked();
+    let picked_cost = five(&today(&picked.def().cost, nation));
+    let locked = nation.nations.lacks_for(PLAYER, picked);
+    let in_category = |c: Category| -> usize {
+        let some = queue.iter().filter(|o| o.kind.def().category == c);
+        some.map(|o| o.count).sum()
+    };
+    let count = |n: usize, before: &str| match n {
+        0 => (String::new(), AMBER),
+        n => (format!("{before}{n}"), AMBER),
+    };
+    let look = |press: Press| -> Option<Tile> {
+        let Press::Panel(act) = press else {
+            return None;
         };
-        let locked = act.0.lacks(view).is_some();
-        let words = match act.0 {
-            _ if locked => "research first".into(),
-            Act::Make(_) => short_price(&cost),
-            _ => price(&cost),
+        let units = grid == Some(Grid::Units);
+        Some(match act {
+            Act::Open(which) => Tile {
+                on: grid == Some(which),
+                key: ["Tab", "Space"][which as usize],
+                side: match which {
+                    Grid::Units => count(queue.iter().map(|o| o.count).sum(), ""),
+                    Grid::Buildings => default(),
+                },
+                ..default()
+            },
+            Act::Page(which, i) => Tile {
+                on: shown.page(which) == i,
+                key: PAGES[i].1,
+                side: match which {
+                    Grid::Units => count(in_category(Category::ALL[i]), ""),
+                    Grid::Buildings => default(),
+                },
+                ..default()
+            },
+            Act::Repeat if units => Tile {
+                on: side.repeat,
+                ..keyed(&LOW, 5)
+            },
+            Act::Only if units => Tile {
+                on: shown.only.is_some() || factory?.1.only.is_some(),
+                ..keyed(&LOW, 6)
+            },
+            Act::Queued(i) if units => {
+                let o = queue.get(i)?;
+                Tile {
+                    name: state.designs.name(PLAYER, o.kind).into(),
+                    side: count(o.count, "x"),
+                    picture: Some(Picture::unit(o.kind)),
+                    bar: o.share,
+                    ..default()
+                }
+            }
+            Act::Unit(mine, i) if units => {
+                let kind = unit(state, shown.category(), mine, i)?;
+                let cost = five(&today(&kind.def().cost, nation));
+                let price = match nation.nations.lacks_for(PLAYER, kind) {
+                    Some(_) => ("Research".into(), DIM),
+                    None if payable(&cost, side).0 > 0 => (format!("${}", cost[0]), LIVELY),
+                    None => (format!("${}", cost[0]), WARM),
+                };
+                Tile {
+                    on: kind == picked,
+                    name: state.designs.name(PLAYER, kind).into(),
+                    side: price,
+                    note: count(ordered(state, kind), "x"),
+                    picture: Some({
+                        let painted = gallery.of(&presets::parts(kind));
+                        painted.unwrap_or_else(|| Picture::unit(kind))
+                    }),
+                    ..keyed(if mine { &MIDDLE } else { &TOP }, i)
+                }
+            }
+            Act::New if units => Tile {
+                off: own(state, shown.category()).count() >= OWN,
+                key: "N",
+                ..default()
+            },
+            Act::Edit if units => Tile {
+                name: if own(state, shown.category()).any(|k| k == picked) {
+                    "Edit".into()
+                } else {
+                    "Copy and edit".into()
+                },
+                ..keyed(&LOW, 4)
+            },
+            Act::Build(i) if units => {
+                let many = COUNTS[i] as i32;
+                let (now, lacking) = payable(&picked_cost, side);
+                let (words, shade, mark) = match now {
+                    _ if locked.is_some() => ("Locked".into(), WARM, None),
+                    n if n >= many => ("Affordable".into(), LIVELY, Some(Icon::Check)),
+                    0 if many == 1 => ("Waits".into(), WARM, Some(lacking)),
+                    0 => ("All wait".into(), WARM, Some(lacking)),
+                    n => (format!("{n} now, {} wait", many - n), AMBER, Some(lacking)),
+                };
+                Tile {
+                    off: locked.is_some(),
+                    side: (format!("${}", picked_cost[0] * many), shade),
+                    note: (words, shade),
+                    mark,
+                    ..keyed(&LOW, i)
+                }
+            }
+            Act::Place(_) | Act::Pit | Act::Draw(_) | Act::Layout(_) => {
+                if grid != Some(Grid::Buildings) {
+                    return None;
+                }
+                let acts = BUILDINGS[shown.page(Grid::Buildings)].1;
+                let i = acts.iter().position(|a| *a == act)?;
+                let mut tile = Tile {
+                    on: is_on(act, &pointer),
+                    name: act.name().into(),
+                    picture: act.picture(),
+                    key: if i < 5 { TOP[i].1 } else { MIDDLE[i - 5].1 },
+                    ..default()
+                };
+                if act.lacks(nation).is_some() {
+                    (tile.off, tile.side) = (true, ("Research".into(), DIM));
+                } else if let Some(cost) = act.cost() {
+                    let cost = five(&today(cost, nation));
+                    let (n, lacking) = payable(&cost, side);
+                    let shade = if n > 0 { LIVELY } else { WARM };
+                    tile.side = (format!("${}", cost[0]), shade);
+                    if n == 0 {
+                        (tile.mark, tile.note.1) = (Some(lacking), WARM);
+                    }
+                }
+                tile
+            }
+            _ => return None,
+        })
+    };
+    ui::dress(&mut parts, |p| matches!(p, Press::Panel(_)), look);
+
+    let under = match taps.under {
+        Some(Press::Panel(act)) => Some(act),
+        _ => None,
+    };
+    let many = match under {
+        Some(Act::Build(i)) => COUNTS[i] as i32,
+        _ => 1,
+    };
+    let building = under.filter(|a| !a.name().is_empty()).or_else(|| {
+        let mut all = BUILDINGS.iter().flat_map(|b| b.1).copied();
+        all.find(|a| is_on(*a, &pointer))
+    });
+    let stock = have(side);
+    for (what, mut text, mut color, parent) in &mut words {
+        let (line, shade) = match *what {
+            Words::Stall => {
+                let line = stall(state).filter(|_| grid == Some(Grid::Units));
+                if let Ok(mut node) = frames.get_mut(parent.parent()) {
+                    view(&mut node, line.is_some());
+                }
+                (line.map(|l| l.0).unwrap_or_default(), WARM)
+            }
+            Words::Rest => match queue.len().saturating_sub(QUEUED) {
+                n if n > 0 && grid == Some(Grid::Units) => (format!("+{n}"), AMBER),
+                _ => default(),
+            },
+            Words::About(Grid::Units) => match locked {
+                Some(perk) => (format!("Research {} first", perk.def().name), WARM),
+                None => (contents(picked.def()), FAINT),
+            },
+            Words::Cost(Grid::Units, i) => {
+                let sum = picked_cost[i] * many;
+                let shade = if sum > stock[i] { WARM } else { TEXT };
+                (sum.to_string(), if sum == 0 { DIM } else { shade })
+            }
+            Words::Title(_) => match building {
+                Some(act) => (act.name().into(), TEXT),
+                None => ("Pick a building".into(), FAINT),
+            },
+            Words::About(_) => match building {
+                Some(act) => (describe(act, nation), FAINT),
+                None => ("Its key or a click, then a place on the land".into(), FAINT),
+            },
+            Words::Cost(_, i) => {
+                let cost = building
+                    .and_then(Act::cost)
+                    .map(|c| five(&today(c, nation)));
+                match cost.map_or(0, |c| c[i]) {
+                    0 => ("0".into(), DIM),
+                    n if i == 0 => (format!("{n}"), if n > stock[i] { WARM } else { TEXT }),
+                    n => (
+                        format!("{n} / {}", stock[i]),
+                        if n > stock[i] { WARM } else { TEXT },
+                    ),
+                }
+            }
         };
-        if text.0 != words {
-            text.0 = words;
-        }
-        let short =
-            !side.can_pay(cost.money, cost.people) || (0..3).any(|g| side.stock[g] < cost.goods[g]);
-        color.set_if_neq(TextColor(match (locked, short) {
-            (true, _) => DIM,
-            (_, true) => LACKING,
-            _ => FAINT,
-        }));
+        put(&mut text, line);
+        color.set_if_neq(TextColor(shade));
     }
 }

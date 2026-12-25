@@ -2,7 +2,7 @@
 //! `VehicleSockets.g.cs`, `TurretSockets.g.cs`, `NavalHullSockets.g.cs` and `NavalTurretSockets.g.cs`.
 
 use crate::sim::units::{Chassis, Class, Domain, UnitDef, UnitKind};
-use crate::sim::weapons::Weapon;
+use crate::sim::weapons::{SLOTS, Weapon};
 use bevy::math::{Vec3, vec3};
 
 /// A turret on a unit.
@@ -17,7 +17,7 @@ pub struct Mount {
 pub struct Look {
     pub body: usize,
     /// In the order of its weapons.
-    pub mounts: [Option<Mount>; 4],
+    pub mounts: [Option<Mount>; SLOTS],
     /// Half the size of a unit as it looks.
     pub size: f32,
     pub person: bool,
@@ -35,7 +35,7 @@ pub fn is_animated(model: &str) -> bool {
     model.ends_with("Human")
 }
 
-fn body(def: &UnitDef) -> &'static str {
+pub(super) fn body(def: &UnitDef) -> &'static str {
     use Chassis::*;
     let carrier = def.has(Weapon::Icbm) || def.has(Weapon::RocketArtillery);
     if def.domain == Domain::Land && carrier {
@@ -119,7 +119,7 @@ fn naval_turret(weapon: Weapon, heavy: bool) -> Option<(&'static str, Vec3)> {
 }
 
 /// Places for turrets on a body.
-fn seats(model: &str) -> Vec<Vec3> {
+pub(super) fn seats(model: &str) -> Vec<Vec3> {
     match model {
         "Hammer" => vec![vec3(-0.42, 2.261, 0.0)],
         "Apc" => vec![vec3(-0.859, 2.789, 0.0)],
@@ -178,7 +178,7 @@ impl Looks {
     pub fn put_together(&mut self, def: &UnitDef) -> Look {
         let name = body(def);
         let body = self.model(name);
-        let mut mounts = [None; 4];
+        let mut mounts = [None; SLOTS];
         let naval = matches!(def.domain, Domain::Water);
         let mut seats = seats(name).into_iter();
         for (mount, weapon) in mounts.iter_mut().zip(def.armed()) {

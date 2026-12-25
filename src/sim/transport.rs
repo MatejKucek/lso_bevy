@@ -12,6 +12,7 @@ use super::fight::Gun;
 use super::orders::{self, Ordered};
 use super::travel::{Mode, Order, Route};
 use super::units::{Class, Domain, UnitKind};
+use super::weapons::SLOTS;
 use super::work::Work;
 use super::{Facing, Health, Height, OWNERS, Pos, Stats, Unit};
 use crate::nav::{Nav, NavMap};
@@ -350,7 +351,7 @@ pub fn lift(
             gun: *gun,
             arms: *arms,
         };
-        (guest.gun.prey, guest.gun.targets) = (None, [None; 4]);
+        (guest.gun.prey, guest.gun.targets) = (None, [None; SLOTS]);
         commands.entity(id).remove::<NewUnit>().insert(guest);
         entered.push((carrier, boat.owner, unit.kind));
         false

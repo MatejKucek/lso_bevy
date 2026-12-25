@@ -2,7 +2,7 @@
 //! is one `UnitKind`. Numbers of `Units.cs`, `UnitTiers.cs`, `UnitFootprint.cs` and `ProductionCatalog.cs`.
 
 use super::designs::{self, Design, Module};
-use super::weapons::{Armor, Weapon, layer};
+use super::weapons::{Armor, SLOTS, Weapon, layer};
 use std::sync::{LazyLock, OnceLock};
 
 /// Simulation ticks per second.
@@ -344,7 +344,7 @@ struct Fit {
     role: &'static str,
     /// Classes it is for; none for all that have the mounts.
     classes: &'static [Class],
-    weapons: [Weapon; 4],
+    weapons: [Weapon; SLOTS],
     /// Mount of the first weapon that needs one so far back; decides whether the class has enough.
     mounts: usize,
     radar: f32,
@@ -355,10 +355,15 @@ struct Fit {
     repairs: bool,
 }
 
+/// Nothing in the catalog has more than four.
+const fn six(w: [Weapon; 4]) -> [Weapon; SLOTS] {
+    [w[0], w[1], w[2], w[3], Weapon::None, Weapon::None]
+}
+
 const NO_FIT: Fit = Fit {
     role: "",
     classes: &[],
-    weapons: [Weapon::None; 4],
+    weapons: [Weapon::None; SLOTS],
     mounts: 0,
     radar: 0.0,
     sonar: 0.0,
@@ -482,7 +487,7 @@ impl Category {
     fn fit(self, chassis: Chassis, column: usize) -> Option<Fit> {
         let class = chassis.def().class;
         let one = |weapon| Fit {
-            weapons: [weapon, Weapon::None, Weapon::None, Weapon::None],
+            weapons: six([weapon, Weapon::None, Weapon::None, Weapon::None]),
             mounts: 1,
             ..NO_FIT
         };
@@ -652,13 +657,13 @@ pub const AWACS_RADAR: f32 = 1500.0;
 
 /// Loadouts of `LoadoutDefs`.
 mod presets {
-    use super::{AIR_RADAR, AWACS_RADAR, Class, Class::*, Fit, NO_FIT, SHIP_RADAR, Weapon::*};
+    use super::{AIR_RADAR, AWACS_RADAR, Class, Class::*, Fit, NO_FIT, SHIP_RADAR, Weapon::*, six};
     use crate::sim::weapons::Weapon;
 
     const fn fit(classes: &'static [Class], weapons: [Weapon; 4], mounts: usize) -> Fit {
         Fit {
             classes,
-            weapons,
+            weapons: six(weapons),
             mounts,
             ..NO_FIT
         }
@@ -823,7 +828,7 @@ pub struct UnitDef {
     pub health: i32,
     pub armor: Armor,
     /// The most important first; those that are missing at the end.
-    pub weapons: [Weapon; 4],
+    pub weapons: [Weapon; SLOTS],
     /// Longest range of the weapons that fire by themselves, and the layers they reach together.
     pub range: f32,
     pub hits: u8,
@@ -1047,11 +1052,20 @@ impl UnitKind {
 
     /// The kind that a design makes, if it can be built.
     pub fn own(design: &Design) -> Option<UnitKind> {
+        Self::named(design, "")
+    }
+
+    /// The same, called like this if nobody has made it before.
+    pub fn named(design: &Design, name: &'static str) -> Option<UnitKind> {
         if design.fault().is_some() {
             return None;
         }
+        let name = || match name {
+            "" => design.name().leak(),
+            _ => name,
+        };
         let known = |entry: &OnceLock<(Design, UnitDef)>| {
-            let new = || (*design, UnitDef::of(design, design.name().leak()));
+            let new = || (*design, UnitDef::of(design, name()));
             entry.get_or_init(new).0 == *design
         };
         let i = OWN.iter().position(known)?;

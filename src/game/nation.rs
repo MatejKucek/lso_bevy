@@ -168,7 +168,7 @@ pub struct Reply(u8);
 #[derive(Component)]
 pub struct Caption(Act);
 
-/// Words on the buttons at the top that open the sheets.
+/// The word on the button that opens the tree.
 #[derive(Component)]
 pub struct Label;
 
@@ -176,30 +176,11 @@ const RADIUS: f32 = 92.0;
 const DOT: f32 = 10.0;
 const SIDE: f32 = 262.0;
 const CELL: Vec2 = Vec2::new(170.0, 27.0);
-/// There is much to read on these sheets, so the battle hardly shows through.
-const SHADE: BackgroundColor = BackgroundColor(Color::srgba(0.02, 0.03, 0.04, 0.94));
 
 fn column() -> Node {
     Node {
         flex_direction: FlexDirection::Column,
         ..default()
-    }
-}
-
-/// The buttons that open the sheets, for the row at the top.
-pub fn openers(row: &mut ChildSpawnerCommands) {
-    let list = [
-        (Page::Research, "Research", "Research and regime (N)"),
-        (Page::Players, "Players", "War, peace, alliances, gifts (U)"),
-    ];
-    for (page, words, tip) in list {
-        let press = Press::Nation(Act::Open(page));
-        let mut opener = row.spawn((button(press), card(0.0, 26.0), Tip(tip.into())));
-        if page == Page::Research {
-            opener.with_child((Label, text(words, 14.0, TEXT)));
-        } else {
-            opener.with_child(text(words, 14.0, TEXT));
-        }
     }
 }
 
@@ -209,7 +190,7 @@ pub fn setup(mut commands: Commands) {
         position_type: PositionType::Absolute,
         width: percent(100),
         top: px(58),
-        padding: UiRect::right(px(8)),
+        padding: UiRect::right(px(108)),
         justify_content: place,
         display: Display::None,
         ..default()
@@ -219,20 +200,17 @@ pub fn setup(mut commands: Commands) {
     commands
         .spawn((Frame(Page::Research), frame(right), GlobalZIndex(5)))
         .with_children(|frame| {
-            frame
-                .spawn(ui::sheet())
-                .insert(SHADE)
-                .with_children(|sheet| {
-                    sheet.spawn(Node::default()).with_children(|parts| {
-                        parts.spawn(column()).with_children(compass);
-                        parts.spawn(column()).with_children(tree);
-                    });
+            frame.spawn(ui::sheet()).with_children(|sheet| {
+                sheet.spawn(Node::default()).with_children(|parts| {
+                    parts.spawn(column()).with_children(compass);
+                    parts.spawn(column()).with_children(tree);
                 });
+            });
         });
     commands
         .spawn((Frame(Page::Players), frame(middle), GlobalZIndex(5)))
         .with_children(|frame| {
-            frame.spawn(ui::sheet()).insert(SHADE).with_children(|sheet| {
+            frame.spawn(ui::sheet()).with_children(|sheet| {
                 sheet
                     .spawn(card(0.0, 26.0))
                     .with_child(text("Players   (U closes it)", 15.0, TEXT));
@@ -370,7 +348,10 @@ fn perk(list: &mut ChildSpawnerCommands, perk: Perk) {
     list.spawn((
         button(Press::Nation(Act::Perk(perk))),
         node,
-        BorderColor::all(color(def.regime)),
+        ui::Face {
+            edge: color(def.regime),
+            ..default()
+        },
         Tip(tip.into()),
     ))
     .with_children(|cell| {
@@ -583,8 +564,8 @@ pub fn write(
     let nation = &state.nation.nations.side[PLAYER as usize];
     for mut label in &mut texts.p3() {
         let words = match nation.active {
-            Some(_) => format!("Research {:.0} %", nation.share() * 100.0),
-            None => "Research".into(),
+            Some(_) => format!("N {:.0}%", nation.share() * 100.0),
+            None => "N".into(),
         };
         set(&mut label, words);
     }

@@ -400,9 +400,27 @@ fn a_design_is_made_like_any_other_unit() {
     sim.send(Command::Design(designs::Job::Keep {
         owner: 0,
         design: mine,
+        name: "Watchman".into(),
+        instead: None,
     }));
     run(&mut sim, 0.1);
-    let kind = sim.world.resource::<Designs>().own[0][0];
+    let designs = sim.world.resource::<Designs>();
+    let kind = designs.own[0][0];
+    assert_eq!(designs.name(0, kind), "Watchman");
+    // The same parts under another name are the same unit, and another one can take its place.
+    let mut list = designs.clone();
+    let keep = |design, name: &str, instead| designs::Job::Keep {
+        owner: 0,
+        design,
+        name: name.into(),
+        instead,
+    };
+    list.carry_out(keep(mine, "Guard", None));
+    assert_eq!((list.own[0].len(), list.name(0, kind)), (1, "Guard"));
+    let other = design(Chassis::Ifv, &[Weapon::AntiAir], &[]);
+    list.carry_out(keep(other, "Other", Some(kind)));
+    assert_eq!(list.own[0], [UnitKind::own(&other).unwrap()]);
+    assert_eq!(list.name(0, list.own[0][0]), "Other");
     sim.send(Command::Make {
         owner: 0,
         kind,

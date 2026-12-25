@@ -16,6 +16,7 @@ pub mod orbital;
 pub mod overlays;
 pub mod pace;
 pub mod paving;
+pub mod portrait;
 pub mod puffs;
 pub mod rotors;
 pub mod ruins;
@@ -51,6 +52,7 @@ impl Plugin for PicturePlugin {
             MaterialPlugin::<weather::DropMaterial>::default(),
             Material2dPlugin::<icons::IconMaterial>::default(),
         ))
+        .init_resource::<portrait::Studio>()
         .init_resource::<units::Traces>()
         .init_resource::<ground::Shown>()
         .init_resource::<forest::Forest>()
