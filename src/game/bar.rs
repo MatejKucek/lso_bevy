@@ -5,8 +5,8 @@ use super::hud::Chosen;
 use super::keys::{ORDERS, Order};
 use super::select::{Pointer, Selection};
 use super::ui::{
-    self, Button, FAINT, Icon, Part, Parts, Picture, Press, Role, TEXT, Taps, Tile, Tip, bold,
-    button, cell, column, icon, one_line, picture, plate, put, row, text, view,
+    self, Button, FAINT, Icon, LIT, Part, Parts, Picture, Press, Role, Skin, TEXT, Taps, Tile, Tip,
+    bold, button, cell, column, icon, one_line, picture, plate, put, row, text, view,
 };
 use super::{Battle, PLAYER};
 use crate::sim::units::{Domain, UnitKind};
@@ -175,17 +175,17 @@ fn order(orders: &mut ChildSpawnerCommands, press: Press, sign: Icon, tip: Strin
         flex_direction: FlexDirection::Column,
         justify_content: JustifyContent::Center,
         overflow: Overflow::clip(),
-        ..cell(82.0, 47.0)
+        ..Skin::Key.cell()
     };
     orders
         .spawn((button(press), node, Tip(tip.into())))
         .with_children(|cell| {
-            cell.spawn(icon(sign, 20.0, TEXT));
-            cell.spawn((Part(press, Role::Name), bold("", 15.0, TEXT), one_line()));
+            cell.spawn(icon(sign, 20.0, LIT));
+            cell.spawn((Part(press, Role::Name), bold("", 15.0, LIT), one_line()));
             let corner = Node {
                 position_type: PositionType::Absolute,
-                right: px(4),
-                top: px(1),
+                right: px(8),
+                top: px(5),
                 ..default()
             };
             cell.spawn(corner).with_child((

@@ -5,7 +5,7 @@
 | One place after the other, patrol, guard, line | `src/sim/plans.rs`, `orders.rs` | `OrderQueue`, `Patrols`, `MoveGesture` |
 | Who is out, who has won, giving up, match setup | `src/sim/outcome.rs` | `Surrender`, `MatchConfig` |
 | Speed ladder ×0.1 … ×10 | `src/sim/runner.rs` | `GameSpeed` |
-| Look of everything: plates, icons, buttons, tips | `src/game/ui.rs`, `assets/hud/icons.png`, the metals beside it (from `tools/metal.js`) | — |
+| Look of everything: plates, icons, buttons, tips | `src/game/ui.rs`, `assets/hud/icons.png`, the metals, cockpit keys and riveted hatches beside it (from `tools/metal.js`, `buttons.js`) | — |
 | One table of keys, help on F1 | `src/game/keys.rs` | `Hotkeys`, `HotkeyHelpController` |
 | Goods, clock, hint beside the mouse, numbers on Ctrl+F1 | `src/game/hud.rs` | `HudTopBarLayout` |
 | Selection and orders at the lower right | `src/game/bar.rs` | `AbilityBar*` |

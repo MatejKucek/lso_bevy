@@ -41,6 +41,9 @@ pub const DIM: Color = hex(0x8e957a);
 /// Words on what is chosen.
 const INK: Color = hex(0x1a1d10);
 /// Bad news, good news, and what will be so later.
+/// Words with a light behind them.
+pub const LIT: Color = hex(0xd8f2c4);
+
 pub const WARM: Color = hex(0xff8e75);
 pub const LIVELY: Color = hex(0x9bdb5c);
 pub const AMBER: Color = hex(0xffc34d);
@@ -67,6 +70,17 @@ const WEAR: [Handle<Image>; 3] = [
     uuid_handle!("5f4f4b5c-27c5-4c0b-8a86-1f0c8a0d7e08"),
 ];
 const SCRATCHES: Handle<Image> = uuid_handle!("5f4f4b5c-27c5-4c0b-8a86-1f0c8a0d7e04");
+
+/// Pictures of the skins, in their order.
+const SKINS: [Handle<Image>; 7] = [
+    uuid_handle!("5f4f4b5c-27c5-4c0b-8a86-1f0c8a0d7e0c"),
+    uuid_handle!("5f4f4b5c-27c5-4c0b-8a86-1f0c8a0d7e0d"),
+    uuid_handle!("5f4f4b5c-27c5-4c0b-8a86-1f0c8a0d7e0e"),
+    uuid_handle!("5f4f4b5c-27c5-4c0b-8a86-1f0c8a0d7e0f"),
+    uuid_handle!("5f4f4b5c-27c5-4c0b-8a86-1f0c8a0d7e10"),
+    uuid_handle!("5f4f4b5c-27c5-4c0b-8a86-1f0c8a0d7e11"),
+    uuid_handle!("5f4f4b5c-27c5-4c0b-8a86-1f0c8a0d7e12"),
+];
 
 /// Pictures in `hud/icons.png`, ten in a row.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -195,6 +209,135 @@ pub struct Button {
     pub press: Press,
     pub on: bool,
     pub off: bool,
+}
+
+/// Buttons with a shape of their own, which `tools/buttons.js` paints at twice their size. Orders, units and
+/// buildings are keys of a cockpit, with a light behind their words; the others are riveted hatches, olive for groups
+/// and sand for tabs.
+#[derive(Component, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Skin {
+    Key,
+    Group,
+    /// Opens production or construction.
+    Open,
+    Page,
+    Building,
+    Unit,
+    Build,
+}
+
+impl Skin {
+    const ALL: [Self; 7] = [
+        Self::Key,
+        Self::Group,
+        Self::Open,
+        Self::Page,
+        Self::Building,
+        Self::Unit,
+        Self::Build,
+    ];
+
+    const fn size(self) -> Vec2 {
+        match self {
+            Self::Key => Vec2::new(82.0, 47.0),
+            Self::Group => Vec2::new(98.0, 62.0),
+            Self::Open => Vec2::new(180.0, 38.0),
+            Self::Page => Vec2::new(193.0, 32.0),
+            Self::Building => Vec2::new(181.0, 86.0),
+            Self::Unit => Vec2::new(108.0, 86.0),
+            Self::Build => Vec2::new(150.0, 46.0),
+        }
+    }
+
+    fn file(self) -> &'static str {
+        match self {
+            Self::Key => "key",
+            Self::Group => "group",
+            Self::Open => "open",
+            Self::Page => "page",
+            Self::Building => "building",
+            Self::Unit => "unit",
+            Self::Build => "build",
+        }
+    }
+
+    /// How many the picture has side by side, each weathered in its own way.
+    fn columns(self) -> u32 {
+        if self.lit() { 1 } else { 3 }
+    }
+
+    /// Sand is so bright that words on it are dark.
+    fn bright(self) -> bool {
+        matches!(self, Self::Open | Self::Page)
+    }
+
+    /// Keys of a cockpit.
+    fn lit(self) -> bool {
+        matches!(self, Self::Key | Self::Building | Self::Unit | Self::Build)
+    }
+
+    fn of(press: Press) -> Option<Self> {
+        use panel::Act;
+        Some(match press {
+            Press::Order(_) | Press::More => Self::Key,
+            Press::Group(_) => Self::Group,
+            Press::Panel(act) => match act {
+                Act::Open(_) => Self::Open,
+                Act::Page(..) => Self::Page,
+                Act::Place(_) | Act::Pit | Act::Draw(_) | Act::Layout(_) => Self::Building,
+                Act::Unit(..) | Act::New => Self::Unit,
+                Act::Build(_) | Act::Edit => Self::Build,
+                _ => return None,
+            },
+            _ => return None,
+        })
+    }
+
+    /// A box of its size, whose padding keeps the words off rivets and screws.
+    pub fn cell(self) -> Node {
+        let padding = match self {
+            Self::Key => UiRect::ZERO,
+            Self::Group => UiRect::new(px(14), px(14), px(7), px(8)),
+            Self::Open | Self::Page => UiRect::axes(px(18), px(3)),
+            Self::Build => UiRect::axes(px(9), px(4)),
+            Self::Building | Self::Unit => UiRect::new(px(8), px(8), px(7), px(6)),
+        };
+        let size = self.size();
+        Node {
+            border: UiRect::ZERO,
+            padding,
+            ..cell(size.x, size.y)
+        }
+    }
+}
+
+/// Dark ground for coloured words on a button that may be bright. It goes when there is nothing on it.
+#[derive(Component)]
+pub struct Tag;
+
+pub fn tag() -> impl Bundle {
+    let node = Node {
+        height: px(18),
+        padding: UiRect::axes(px(4), px(0)),
+        flex_shrink: 0.0,
+        border_radius: BorderRadius::all(px(2)),
+        ..row(2.0)
+    };
+    (Tag, node, BackgroundColor(DARK))
+}
+
+pub fn hide_tags(
+    mut tags: Query<(&Children, &mut Node), With<Tag>>,
+    words: Query<&Text>,
+    icons: Query<&Node, (With<ImageNode>, Without<Tag>)>,
+) {
+    for (children, mut node) in &mut tags {
+        let shows = |id: Entity| match words.get(id) {
+            Ok(text) => !text.is_empty(),
+            Err(_) => icons.get(id).is_ok_and(|n| n.display != Display::None),
+        };
+        view(&mut node, children.iter().any(shows));
+    }
 }
 
 /// What sheets are made of. Most are olive; research is steel, and the designer brass like a cartridge.
@@ -402,6 +545,9 @@ pub fn load(mut images: ResMut<Assets<Image>>, mut fonts: ResMut<Assets<Font>>) 
             .ok();
     }
     images.insert(&SCRATCHES, read("scratches")).ok();
+    for (at, skin) in SKINS.iter().zip(Skin::ALL) {
+        images.insert(at, read(skin.file())).ok();
+    }
 }
 
 /// Finds the button under the mouse, the topmost if there are several.
@@ -467,6 +613,10 @@ pub fn touch(
                 }
             }
         }
+        if Skin::of(button.press).is_some() {
+            color.set_if_neq(BackgroundColor(Color::NONE));
+            continue;
+        }
         let alloy = Metal::under(button.press).alloy();
         let face = face.copied().unwrap_or(alloy.face);
         let (back, edge) = match (button.on, button.off, over) {
@@ -523,7 +673,8 @@ pub fn touch(
     }
 }
 
-/// Words on a chosen button are dark, those on one that cannot be pressed dim, whatever colour they had.
+/// Words on a chosen button or on sand are dark, those on one that cannot be pressed dim, whatever colour they had.
+/// Those on a tag stay as they are.
 pub fn ink(
     mut commands: Commands,
     buttons: Query<(&Button, &Children)>,
@@ -532,6 +683,7 @@ pub fn ink(
     mut icons: Query<(&mut ImageNode, Option<&mut Was>), With<Inked>>,
     mut caps: Query<&mut BackgroundColor, (With<Cap>, Without<Button>)>,
     changed: Query<Entity, With<Was>>,
+    tags: Query<(), With<Tag>>,
 ) {
     let mut inked = EntityHashSet::default();
     let mut rest = Vec::new();
@@ -541,16 +693,25 @@ pub fn ink(
             (_, true) => Some(DIM),
             _ => None,
         };
-        rest.extend(children.iter());
-        while let Some(id) = rest.pop() {
-            if let Ok(children) = inside.get(id) {
-                rest.extend(children.iter());
+        // The keys lie on ground of their own.
+        let bright = Skin::of(button.press).is_some_and(Skin::bright);
+        let words = if bright { Some(INK) } else { shade };
+        rest.extend(children.iter().map(|id| (id, words)));
+        while let Some((id, mut shade_here)) = rest.pop() {
+            if tags.contains(id) {
+                continue;
             }
             if let Ok(mut cap) = caps.get_mut(id) {
                 let back = if button.on { hex(0xffd77a) } else { DARK };
                 cap.set_if_neq(BackgroundColor(back));
+                shade_here = shade;
             }
-            let Some(shade) = shade else { continue };
+            if let Ok(children) = inside.get(id) {
+                rest.extend(children.iter().map(|id| (id, shade_here)));
+            }
+            let Some(shade) = shade_here else {
+                continue;
+            };
             let mut paint = |now: Color, was: Option<Mut<Was>>| {
                 inked.insert(id);
                 if now == shade {
@@ -760,7 +921,16 @@ pub fn scratch(mut commands: Commands, buttons: Query<(Entity, &Button), Added<B
         if button.press == Press::Design(Pick::View) {
             continue;
         }
-        let wear = commands.spawn((worn(SCRATCHES), whole(0.0))).id();
+        let wear = if let Some(skin) = Skin::of(button.press) {
+            let image = ImageNode {
+                image: SKINS[skin as usize].clone(),
+                image_mode: NodeImageMode::Stretch,
+                ..default()
+            };
+            commands.spawn((skin, image, whole(0.0))).id()
+        } else {
+            commands.spawn((worn(SCRATCHES), whole(0.0))).id()
+        };
         commands.entity(id).insert_children(0, &[wear]);
     }
 }
@@ -792,6 +962,32 @@ pub fn cut(
         if image.rect != rect || image.color != color {
             image.rect = rect;
             image.color = color;
+        }
+    }
+}
+
+/// The row of the picture that fits what the button is now.
+pub fn skin(
+    taps: Res<Taps>,
+    buttons: Query<&Button>,
+    mut skins: Query<(Entity, &Skin, &ChildOf, &mut ImageNode)>,
+) {
+    for (id, skin, parent, mut image) in &mut skins {
+        let Ok(button) = buttons.get(parent.parent()) else {
+            continue;
+        };
+        let row = match (button.on, button.off) {
+            (true, _) => 2.0,
+            (_, true) => 3.0,
+            _ if taps.under == Some(button.press) => 1.0,
+            _ => 0.0,
+        };
+        let column = (id.index_u32().wrapping_mul(0x9e37_79b1) >> 16) % skin.columns();
+        let size = skin.size() * 2.0;
+        let from = size * Vec2::new(column as f32, row);
+        let rect = Some(Rect::from_corners(from, from + size));
+        if image.rect != rect {
+            image.rect = rect;
         }
     }
 }
@@ -1034,6 +1230,7 @@ pub fn dress(parts: &mut Parts, is: impl Fn(Press) -> bool, look: impl Fn(Press)
         let Some(tile) = find(part.0) else { continue };
         let (words, shade) = match part.1 {
             Role::Key => (tile.key, if tile.shift { ON } else { TEXT }),
+            Role::Name if Skin::of(part.0).is_some_and(Skin::lit) => (tile.name.as_str(), LIT),
             Role::Name => (tile.name.as_str(), TEXT),
             Role::Side => (tile.side.0.as_str(), tile.side.1),
             Role::Note => (tile.note.0.as_str(), tile.note.1),
@@ -1063,6 +1260,13 @@ pub fn dress(parts: &mut Parts, is: impl Fn(Press) -> bool, look: impl Fn(Press)
         };
         view(&mut node, shown.is_some());
         let Some(shown) = shown else { continue };
+        if part.1 == Role::Picture {
+            let lit = shown.plain && Skin::of(part.0).is_some_and(Skin::lit);
+            let color = if lit { LIT } else { Color::WHITE };
+            if image.color != color {
+                image.color = color;
+            }
+        }
         if image.image != shown.image || image.rect != Some(shown.part) {
             image.image = shown.image;
             image.rect = Some(shown.part);

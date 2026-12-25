@@ -114,6 +114,8 @@ impl Plugin for GamePlugin {
                 (
                     ui::scratch.before(bevy::ui::UiSystems::Prepare),
                     ui::cut.after(bevy::ui::UiSystems::PostLayout),
+                    ui::skin,
+                    ui::hide_tags,
                 ),
             )
             .add_systems(OnEnter(Stage::Match), (fresh, panels).chain())
@@ -236,6 +238,8 @@ mod tests {
         ready!(
             ui::scratch,
             ui::cut,
+            ui::skin,
+            ui::hide_tags,
             ui::touch,
             ui::ink,
             hud::count,

@@ -3,8 +3,8 @@
 
 use super::select::{Pings, Pointer, Selection};
 use super::ui::{
-    AMBER, Button, DARK, FAINT, LIVELY, Press, TEXT, Taps, Tip, WARM, bold, button, cell, column,
-    one_line, plate, put, row, text, view,
+    AMBER, Button, DARK, LIVELY, Press, Skin, TEXT, Taps, Tip, WARM, bold, button, column,
+    one_line, put, row, view,
 };
 use super::{Battle, PLAYER};
 use crate::sim::groups::{Doing, GROUPS, Group, Job};
@@ -47,13 +47,12 @@ pub fn setup(mut commands: Commands) {
         justify_content: JustifyContent::SpaceBetween,
         ..row(4.0)
     };
-    commands.spawn((Plate, plate(place))).with_children(|groups| {
+    commands.spawn((Plate, place)).with_children(|groups| {
         for n in (1..GROUPS).chain([0]) {
             let node = Node {
                 flex_direction: FlexDirection::Column,
-                padding: UiRect::axes(px(5), px(2)),
                 display: Display::None,
-                ..cell(98.0, 62.0)
+                ..Skin::Group.cell()
             };
             let tip = "Selects the group; twice shows it. Right click adds the selection, or what the \
                        selected factory makes";
@@ -67,7 +66,8 @@ pub fn setup(mut commands: Commands) {
                     });
                     let track = Node {
                         width: percent(100),
-                        height: px(5),
+                        height: px(6),
+                        padding: UiRect::all(px(1)),
                         ..default()
                     };
                     let full = Node {
@@ -80,7 +80,7 @@ pub fn setup(mut commands: Commands) {
                         BackgroundColor(LIVELY),
                     ));
                     chip.spawn(line()).with_children(|line| {
-                        line.spawn((Words::Doing(n), text("", 14.0, FAINT), one_line()));
+                        line.spawn((Words::Doing(n), bold("", 14.0, TEXT), one_line()));
                         line.spawn((Words::Lost(n), bold("", 14.0, WARM), one_line()));
                     });
                 });
