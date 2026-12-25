@@ -5,6 +5,7 @@ use super::veil::Veil;
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
+use bevy::math::{Vec3Swizzles, vec2};
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::render::render_resource::AsBindGroup;
@@ -58,6 +59,8 @@ pub struct Puff {
     color: u32,
     light: f32,
     turn: f32,
+    /// Slope of the ground for marks; for others how worn they are, whether they burn or boil, and how they are
+    /// stretched.
     lean: u32,
 }
 
@@ -79,6 +82,54 @@ impl Puff {
             light: light.max(0.0),
             turn,
             lean: 0,
+        }
+    }
+
+    /// From `tail` to `head`, where it is thickest; `half` is half its width there.
+    pub fn streak(tail: Vec3, head: Vec3, half: f32, color: Vec3, cover: f32, light: f32) -> Self {
+        let way = head - tail;
+        let ratio = (way.length() * 0.5 / half).clamp(1.0, 1000.0);
+        // Never zero, which means that it is round.
+        let long = (ratio.log2() * 25.5) as u32 + 1;
+        let way = way.normalize_or(Vec3::Y);
+        // Direction as a place on an unfolded octahedron.
+        let flat = way.xz() / way.abs().element_sum();
+        let flat = if way.y < 0.0 {
+            (1.0 - flat.yx().abs()) * vec2(1f32.copysign(flat.x), 1f32.copysign(flat.y))
+        } else {
+            flat
+        };
+        let part = |v: f32| ((v * 0.5 + 0.5) * 255.0 + 0.5) as u32;
+        Self {
+            lean: long.min(255) << 8 | part(flat.x) << 16 | part(flat.y) << 24,
+            ..Self::new((tail + head) * 0.5, half, color, cover, light, 0.0)
+        }
+    }
+
+    /// Holes and rags grow in it; at 1 little is left.
+    pub fn worn(mut self, part: f32) -> Self {
+        self.lean |= (part.clamp(0.0, 1.0) * 127.0) as u32;
+        self
+    }
+
+    /// Where the fire goes out there is soot, whatever colour the fire had.
+    pub fn burning(mut self) -> Self {
+        self.lean |= 128;
+        self
+    }
+
+    /// A part of a large ball of fire: soot with glowing cracks in it. Its light then says how hot it is, about 1
+    /// when it is orange. Each one needs a `pattern` of its own that stays the same.
+    pub fn boiling(mut self, pattern: usize) -> Self {
+        self.lean = (pattern as u32 & 255) << 16 | 255 << 24;
+        self
+    }
+
+    /// White water that lies on the sea.
+    pub fn foam(at: Vec3, size: f32, cover: f32, turn: f32) -> Self {
+        Self {
+            light: -2.0,
+            ..Self::mark(at, Vec3::Y, size, Vec3::ONE * 0.62, cover, turn)
         }
     }
 
@@ -201,5 +252,41 @@ impl Puffs {
             self.sorted.resize(SIZES[size], Puff::zeroed());
             uploads.write(&self.buffer, [&self.sorted[..]]);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The shader gets back direction and length of a streak, and what is round is not taken for one.
+    #[test]
+    fn streaks_are_packed() {
+        for way in [
+            Vec3::X,
+            Vec3::NEG_Y,
+            Vec3::new(-3.0, -1.0, 2.0),
+            Vec3::new(1.0, 5.0, -2.0),
+        ] {
+            let puff = Puff::streak(Vec3::ZERO, way, 0.05, Vec3::ONE, 1.0, 1.0);
+            let part = |shift: u32| (puff.lean >> shift & 255) as f32 / 255.0 * 2.0 - 1.0;
+            let (x, z) = (part(16), part(24));
+            let mut back = Vec3::new(x, 1.0 - x.abs() - z.abs(), z);
+            if back.y < 0.0 {
+                back.x = (1.0 - z.abs()) * 1f32.copysign(x);
+                back.z = (1.0 - x.abs()) * 1f32.copysign(z);
+            }
+            assert!(back.normalize().dot(way.normalize()) > 0.999);
+            let long = (((puff.lean >> 8 & 255) - 1) as f32 / 25.5).exp2() * 0.05 * 2.0;
+            assert!((long / way.length() - 1.0).abs() < 0.04);
+        }
+        let round = Puff::new(Vec3::ZERO, 1.0, Vec3::ONE, 1.0, 1.0, 0.0)
+            .worn(1.0)
+            .burning();
+        assert_eq!(round.lean, 255);
+        let boiling = Puff::new(Vec3::ZERO, 1.0, Vec3::ONE, 1.0, 1.0, 0.0).boiling(300);
+        assert_eq!(boiling.lean >> 8 & 255, 0);
+        assert_eq!(boiling.lean >> 16 & 255, 300 - 256);
+        assert_eq!(boiling.lean >> 24, 255);
     }
 }

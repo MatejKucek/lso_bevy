@@ -5,8 +5,17 @@
 - Haze takes the colour of the sky behind it. Shadows of clouds move over land and water.
 - Beyond the edge of the map land and sea go on.
 
-**Water**: waves, colour by depth, foam at the shore, white caps, the sky in it. Ships leave wakes, vehicles tracks
-that fade after 40 s.
+**Water**: waves in four sizes, rough and smooth patches of wind, colour by depth with bright sand and threads of
+sunlight in the shallows, foam as a net of threads at the shore, in breakers and on white caps, the sky in it. Ships leave
+wakes with light green water in them, vehicles tracks that fade after 40 s.
+
+**Fire and smoke** (`src/render/effects.rs`, `puffs.rs`, `assets/shaders/puff.wesl`)
+- One list of soft pictures. Each can be worn (rags and holes grow with its age), burn (white hot, orange, dark red, then
+  soot) or be stretched into a streak: tracers, sparks, clods of earth and the fire of barrels and rockets are streaks.
+- The ball of an atomic explosion is a ring that rolls, hottest inside and below. Its puffs boil: fire is seen through
+  cracks in the soot, white at first, then orange and dark red, and out after 15 s.
+- Curls of smoke throw shadows on each other. Sparks, earth and water fall in bows.
+- An explosion in the sea throws up a column that falls back and leaves foam for 9 s; so does a ship that is lost.
 
 **Roads and airfields** (`src/render/paving.rs`, `grain.rs`, `assets/shaders/paving.wesl`)
 - Everything paved is a list of shapes on the graphics card, with a grid that tells which are near. The shader of the

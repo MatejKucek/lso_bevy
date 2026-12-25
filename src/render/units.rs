@@ -739,7 +739,7 @@ pub fn draw(
     traces
         .effects
         .show(dt, now, &battle.snapshot, terrain, &eye);
-    show_traces(&mut traces, dt, shapes, &eye, &mut extra);
+    show_traces(&mut traces, dt, &eye);
     puffs.show(&traces.effects.list, eye.at, &mut uploads, &mut visibility);
     parts.push(extra);
     mass.show(
@@ -846,6 +846,14 @@ fn remember(battle: &mut Battle, traces: &mut Traces, shapes: &Shapes, eye: &Eye
         };
         // Rounds are drawn themselves; of their launch only the flash.
         let flies = shot.weapon.def().flight != Flight::Instant;
+        // A large gun drives smoke out of its barrel.
+        if shot.weapon.def().damage >= 20.0 && eye.pixels(from, 1.0).is_some_and(|p| p > 3.0) {
+            let ahead = vec3(yaw.cos(), 0.1, yaw.sin());
+            for i in 0..2 {
+                let place = from + ahead * (0.8 + i as f32 * 1.4);
+                traces.effects.smoke(place, 1.1, 2.4, SOOT * 7.0, 0.35);
+            }
+        }
         traces.shots.push(Trace {
             from,
             to: if flies { from } else { shot.to },
@@ -872,6 +880,9 @@ fn remember(battle: &mut Battle, traces: &mut Traces, shapes: &Shapes, eye: &Eye
             traces
                 .effects
                 .explode(middle, size, near, death.height < 2.0 && !afloat);
+            if afloat && death.height < 5.0 {
+                traces.effects.splash(at, size * 0.7);
+            }
         }
         traces.wrecks.push(Wreck {
             at,
@@ -925,7 +936,7 @@ fn show_round(
     }
 }
 
-fn show_traces(traces: &mut Traces, dt: f32, shapes: &Shapes, eye: &Eye, lists: &mut Lists) {
+fn show_traces(traces: &mut Traces, dt: f32, eye: &Eye) {
     let soft = &mut traces.effects.list;
     traces.shots.retain_mut(|t| {
         let way = t.to - t.from;
@@ -940,16 +951,21 @@ fn show_traces(traces: &mut Traces, dt: f32, shapes: &Shapes, eye: &Eye, lists: 
         if done < distance {
             let head = t.from + way * (done / distance);
             if let Some(pixels) = eye.pixels(head, 1.0) {
-                let size = f32::max(thick, 0.7 / pixels.max(0.01)).min(1.2);
-                let flat = way.xz().length().max(0.01);
-                let bolt = Copy::new(head, way.z.atan2(way.x), size, Tint::new(FIRE, 0.45));
-                lists[shapes.streak]
-                    .push(bolt.stretched(length.min(distance - done), way.y / flat));
+                let half = f32::max(thick * 1.3, 1.1 / pixels.max(0.01)).min(1.6);
+                // It grows out of the barrel.
+                let tail = head - way * (length.min(done.max(1.0)) / distance);
+                soft.push(Puff::streak(tail, head, half, FIRE, 0.95, 16.0));
             }
         }
         if t.age < 0.07 && eye.pixels(t.from, 0.5).is_some_and(|p| p > 1.0) {
             let size = thick * 6.0 * (1.0 - t.age / 0.09);
-            soft.push(Puff::new(t.from, size * 1.6, FIRE, 1.0, 22.0, t.from.x));
+            let ball = Puff::new(t.from, size * 1.5, FIRE, 1.0, 20.0, t.from.x + t.age * 40.0);
+            soft.push(ball.burning());
+            if distance > 0.0 {
+                // A tongue of fire out of the barrel.
+                let tip = t.from + way * (size * 5.0 / distance);
+                soft.push(Puff::streak(tip, t.from, size * 0.8, FIRE, 1.0, 20.0));
+            }
         }
         let landed = t.age - distance / BOLT_SPEED;
         if landed > 0.0
@@ -964,7 +980,8 @@ fn show_traces(traces: &mut Traces, dt: f32, shapes: &Shapes, eye: &Eye, lists: 
             } else {
                 (SOOT * 3.0, 0.0)
             };
-            soft.push(Puff::new(t.to, grown, color, left * 0.8, light, t.to.x));
+            let puff = Puff::new(t.to, grown, color, left * 0.8, light, t.to.x);
+            soft.push(puff.worn(1.0 - left));
         }
         t.age += dt;
         landed < 0.35
@@ -1007,7 +1024,7 @@ fn show_wreck(w: &Wreck, shapes: &Shapes, eye: &Eye, lists: &mut Lists, soft: &m
                 let flicker = 0.8 + 0.2 * (w.age * 11.0 + w.yaw).sin();
                 let size = look.size * 0.42 * flicker;
                 let place = at + Vec3::Y * look.size * 0.45;
-                soft.push(Puff::new(place, size, FIRE, 0.7, 7.0, w.age * 1.7));
+                soft.push(Puff::new(place, size, FIRE, 0.7, 9.0, w.age * 1.7).burning());
             }
             for i in 0..puffs {
                 let t = (w.age * 0.22 + i as f32 / puffs as f32).fract();
@@ -1018,7 +1035,7 @@ fn show_wreck(w: &Wreck, shapes: &Shapes, eye: &Eye, lists: &mut Lists, soft: &m
                 let cover = (1.0 - t) * (t * 8.0).min(1.0) * fade * 0.75;
                 let turn = i as f32 * 1.9 + w.yaw + t;
                 let from = at.with_y(at.y.max(w.at.y - look.size));
-                soft.push(Puff::new(from + drift, size, SOOT, cover, 0.0, turn));
+                soft.push(Puff::new(from + drift, size, SOOT, cover, 0.0, turn).worn(t * 0.8));
             }
         }
     }

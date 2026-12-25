@@ -75,17 +75,27 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     var cover = 0.0;
     if in.color.x > 0.0 {
         let old = age / WAKE;
-        let grain = noise(p.xz * 0.55) * 0.5 + noise(p.xz * 1.7 + 3.3) * 0.3 + noise(p.xz * 4.1 + 1.3) * 0.2;
+        // Eddies pull the foam about.
+        let eddy = vec2(noise(p.xz * 0.21), noise(p.zx * 0.21 + 9.1)) * 5.0;
+        let churn = p.xz + eddy;
+        let web = 1.0 - abs(noise(churn * 0.8 + 2.7) * 2.0 - 1.0);
+        let grain = noise(churn * 0.55) * 0.35 + web * web * 0.35 + noise(p.xz * 1.9 + 3.3) * 0.2 + noise(p.xz * 4.1 + 1.3) * 0.1;
         // White water behind the screws, which spreads slowly, breaks up and gets thin.
         let middle = in.color.x * (0.7 + 1.3 * old);
-        let strong = (1.0 - old) * (1.0 - old) * exp(-age * 0.06);
+        let strong = (1.0 - old) * (1.0 - old) * exp(-age * 0.03);
         let ragged = aside + (grain - 0.5) * middle * 1.1;
-        let holes = smoothstep(0.1 + old * 0.5, 0.75 + old * 0.35, grain);
-        cover = (1.0 - smoothstep(0.0, middle, ragged)) * mix(holes, 1.0, 0.25 * strong) * strong;
+        let holes = smoothstep(0.18 + old * 0.35, 0.55 + old * 0.35, grain);
+        cover = (1.0 - smoothstep(0.0, middle, ragged)) * mix(holes, 1.0, 0.45 * strong * strong) * strong;
+        // Air in the water makes it light green long after the foam is gone.
+        let milk = (1.0 - smoothstep(0.2 * middle, middle * 1.15, aside)) * (1.0 - old) * 0.30;
+        color = mix(vec3(0.10, 0.42, 0.44), color, clamp(cover / (cover + milk + 0.001), 0.0, 1.0));
+        cover = max(cover, milk);
         // The two waves that run away from the bow.
         let from_edge = in.uv.y - aside + (grain - 0.5) * 2.5;
         let arm = smoothstep(0.0, 1.0, from_edge) * (1.0 - smoothstep(1.0, 2.6 + age * 0.35, from_edge));
-        cover += arm * smoothstep(0.35, 0.75, grain) * exp(-age * 0.30) * 0.55;
+        let bow = arm * smoothstep(0.30, 0.70, grain) * exp(-age * 0.16) * 0.9;
+        color = mix(color, vec3(0.66, 0.84, 1.0), clamp(bow * 1.5, 0.0, 1.0));
+        cover += bow * smoothstep(20.0, 80.0, in.color.z);
         cover *= smoothstep(0.0, 30.0, in.color.z);
     } else {
         let half_width = in.uv.y;

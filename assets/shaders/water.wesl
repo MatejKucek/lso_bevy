@@ -28,6 +28,19 @@ fn waves_at(p: vec2<f32>, size: f32, turn: vec2<f32>, speed: f32, much: f32) -> 
     return Waves(slope * much, v.z);
 }
 
+// Threads of foam with holes between them: where two pictures of waves cross their middle height. They get wider the
+// more foam there is, until they close.
+fn lace(p: vec2<f32>, much: f32, far: f32) -> f32 {
+    let t = air(TIME);
+    let a = textureSample(waves, repeating, p / 14.0 + vec2(t * 0.011, t * 0.004)).z * 2.0 - 1.0;
+    let b = textureSample(waves, repeating, p.yx / 8.5 + vec2(-t * 0.009, t * 0.013)).z * 2.0 - 1.0;
+    let thread = min(abs(a), abs(b) * 1.2);
+    let wide = 0.02 + much * much * 0.40;
+    let near = 1.0 - smoothstep(wide * 0.5, wide * 1.3 + 0.03, thread);
+    // Far away only the mean of it is left, which does not flicker.
+    return mix(near, much, smoothstep(0.5, 3.0, far));
+}
+
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     var pbr_input = pbr_input_from_standard_material(in, is_front);
@@ -39,36 +52,54 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // Behind the end of the map the ground falls away.
     let depth = max(measured, 0.0) + max(beyond, 0.0) * 0.1;
 
+    let far = length(fwidth(p.xz));
     let big = waves_at(p.xz, 173.0, vec2(0.86, 0.51), 4.2, 0.10);
-    let middle = waves_at(p.xz, 47.0, vec2(0.55, -0.83), 2.6, 0.13);
-    let small = waves_at(p.xz, 13.0, vec2(-0.28, 0.96), 1.5, 0.12 + 0.12 * air(WET));
+    let middle = waves_at(p.xz, 47.0, vec2(0.55, -0.83), 2.6, 0.14);
+    let small = waves_at(p.xz, 13.0, vec2(-0.28, 0.96), 1.5, 0.13 + 0.12 * air(WET));
+    // Ripples, only to be seen from near.
+    let tiny = waves_at(p.xz, 4.3, vec2(0.97, -0.24), 0.9, 0.10 * (1.0 - smoothstep(0.05, 0.3, far)));
+    // Wind does not blow everywhere the same: rough and smooth patches, which also hide that the waves repeat.
+    let gust = noise(p.xz / 210.0 + air(TIME) * 0.012) * 0.6 + noise(p.xz / 83.0 - air(TIME) * 0.02) * 0.4;
     // In shallow water the waves are lower.
     let calm = smoothstep(0.0, 5.0, depth) * 0.75 + 0.25;
-    let slope = (big.slope + middle.slope + small.slope) * calm;
+    let slope = (big.slope + (middle.slope + small.slope + tiny.slope) * (0.6 + 0.8 * gust)) * calm;
     let n = normalize(vec3(-slope.x, 1.0, -slope.y));
 
     // The longer the way of the light through the water, the less is left of the ground and the greener it gets.
     let v = normalize(view.world_position - p);
     let way = depth * (1.0 + 0.8 / max(v.y, 0.25));
     let clear = exp(-way * 0.32);
-    let shallow = vec3(0.035, 0.17, 0.17);
+    let sand = vec3(0.10, 0.36, 0.32);
+    let shallow = vec3(0.022, 0.150, 0.170);
     let deep = vec3(0.007, 0.042, 0.068);
-    var color = mix(deep, shallow, exp(-depth * 0.35));
-    color *= 1.0 + 0.5 * (big.height * 0.6 + middle.height * 0.4) * calm;
+    var color = mix(deep, shallow, exp(-depth * 0.16));
+    color = mix(color, sand, exp(-depth * 0.75) * 0.8);
+    let lift = big.height * 0.6 + middle.height * 0.4;
+    color *= 1.0 + 0.5 * lift * calm;
+    // Light shines through the tops of the waves.
+    color += vec3(0.002, 0.018, 0.018) * smoothstep(0.1, 0.9, lift) * calm;
+    // Bright threads of sunlight on the ground of shallow water.
+    let bent = p.xz + slope * 14.0;
+    let net = abs(waves_at(bent, 17.0, vec2(0.7, 0.71), 0.8, 1.0).height)
+        + abs(waves_at(bent, 11.0, vec2(-0.5, 0.87), 0.7, 1.0).height);
+    let threads = pow(1.0 - clamp(net, 0.0, 1.0), 4.0) * (1.0 - smoothstep(0.4, 2.0, far));
+    color += vec3(0.16, 0.24, 0.20) * threads * smoothstep(0.1, 0.9, depth) * exp(-depth * 0.5);
     var cover = clamp(1.0 - clear, 0.0, 0.84);
     cover = mix(cover, 1.0, smoothstep(0.0, 60.0, beyond));
 
     // Foam: a wet edge that swells, lines that roll to the shore, and caps on high waves of the open sea.
-    let far = length(fwidth(p.xz));
-    let grain = noise(p.xz * 0.9 + small.slope * 9.0) * 0.55 + noise(p.xz * 2.3) * 0.45;
-    let swell = 0.35 + 0.20 * sin(air(TIME) * 0.9 + noise(p.xz / 24.0) * 9.0);
-    var foam = (1.0 - smoothstep(swell * 0.4, swell + 0.25, depth)) * 0.9;
-    let roll = fract(depth * 0.42 + air(TIME) * 0.11 + noise(p.xz / 31.0) * 0.9);
-    let line = smoothstep(0.80, 0.97, roll) * (1.0 - smoothstep(0.97, 1.0, roll));
-    foam += line * smoothstep(3.2, 0.5, depth) * smoothstep(0.0, 0.3, depth) * 0.8;
-    foam *= smoothstep(0.15, 0.62, grain);
-    let crest = big.height * 0.5 + middle.height * 0.5 + 0.10 * air(WET);
-    foam += smoothstep(0.48, 0.80, crest) * smoothstep(0.35, 0.75, grain) * smoothstep(3.0, 9.0, depth) * 0.35;
+    let swell = 0.45 + 0.25 * sin(air(TIME) * 0.9 + noise(p.xz / 24.0) * 9.0);
+    var much = (1.0 - smoothstep(swell * 0.2, swell + 0.6, depth)) * 0.95;
+    let roll = fract(depth * 0.36 + air(TIME) * 0.10 + noise(p.xz / 31.0) * 1.3);
+    // Steep in front, and behind it foam that is left over.
+    let line = smoothstep(0.35, 0.93, roll) * (1.0 - smoothstep(0.93, 1.0, roll));
+    much += line * line * smoothstep(4.2, 0.6, depth) * (0.4 + 0.6 * noise(p.xz / 17.0 + 7.7));
+    // Caps are long along the wave and sit where the wind is strong.
+    let ridge = waves_at(p.xz * mat2x2(0.86, -0.51 * 0.35, 0.51, 0.86 * 0.35), 24.0, vec2(1.0, 0.0), 3.0, 1.0).height;
+    let crest = ridge * 0.55 + big.height * 0.35 + (gust - 0.5) * 0.8 + 0.14 * air(WET);
+    much += smoothstep(0.46, 1.0, crest) * smoothstep(3.0, 9.0, depth) * 0.62;
+    much = clamp(much, 0.0, 1.0);
+    var foam = lace(p.xz + slope * 5.0, much, far) * smoothstep(0.0, 0.25, much) * (0.30 + 0.65 * much);
     foam *= 1.0 - smoothstep(2.0, 9.0, far) * 0.6;
     foam = clamp(foam, 0.0, 1.0) * (1.0 - smoothstep(-40.0, 0.0, beyond));
 

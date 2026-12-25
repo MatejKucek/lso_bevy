@@ -24,6 +24,7 @@ const EARTH: Vec3 = Vec3::new(0.13, 0.10, 0.07);
 const SPARK: Vec3 = Vec3::new(0.25, 0.55, 1.0);
 
 /// Something that moves, grows and fades.
+#[derive(Default)]
 struct Bit {
     at: Vec3,
     velocity: Vec3,
@@ -35,6 +36,12 @@ struct Bit {
     cover: f32,
     light: f32,
     turn: f32,
+    /// How fast it falls faster, in m/s²; what has none is held by the air.
+    weight: f32,
+    /// Drawn as a streak, as long as its way in this many seconds.
+    streak: f32,
+    /// Height below which it does not fall.
+    floor: Option<f32>,
 }
 
 struct Mark {
@@ -43,6 +50,8 @@ struct Mark {
     size: f32,
     age: f32,
     turn: f32,
+    /// White water, which spreads and is soon gone.
+    foam: bool,
 }
 
 /// The cloud of an atomic explosion.
@@ -67,6 +76,7 @@ const MOST_BITS: usize = 16_000;
 const MOST_MARKS: usize = 2500;
 /// Seconds a burnt mark stays, and a mushroom cloud.
 const MARK_STAYS: f32 = 90.0;
+const FOAM_STAYS: f32 = 9.0;
 const MUSHROOM: f32 = 24.0;
 
 impl Effects {
@@ -99,6 +109,7 @@ impl Effects {
             cover,
             light: 0.0,
             turn,
+            ..default()
         });
     }
 
@@ -114,12 +125,16 @@ impl Effects {
             cover: 0.9,
             light,
             turn,
+            ..default()
         });
     }
 
     /// An explosion of this radius. Small ones and those far away are simple.
     pub fn explode(&mut self, at: Vec3, size: f32, near: bool, ground: bool) {
         self.fire(at, 0.12, size * 1.1, 26.0);
+        if near {
+            self.sparks(at, size);
+        }
         let count = if near { 5 } else { 1 };
         for _ in 0..count {
             let way = self.any_way();
@@ -131,17 +146,18 @@ impl Effects {
             let way = self.any_way();
             let way = way.with_y(way.y.abs() + 0.4) * size * 0.5;
             let lasts = 1.6 + self.roll() * 1.8;
-            self.smoke(at + way, lasts, size * 1.15, SOOT * 1.6, 0.7);
+            let (wide, shade) = (0.8 + self.roll() * 0.6, 1.2 + self.roll() * 1.6);
+            self.smoke(at + way, lasts, size * wide, SOOT * shade, 0.7);
         }
         if ground && near {
-            // Earth is thrown up and out.
+            // Dust runs out over the ground, and clods of earth fly in bows.
             for i in 0..6 {
                 let away = Vec2::from_angle(i as f32 * TAU / 6.0 + self.roll());
                 let turn = self.roll() * TAU;
                 let lasts = 0.9 + self.roll() * 0.5;
                 self.add(Bit {
                     at,
-                    velocity: vec3(away.x, 0.35, away.y) * size * 1.6,
+                    velocity: vec3(away.x, 0.12, away.y) * size * 2.4,
                     age: 0.0,
                     lasts,
                     size: (size * 0.3, size * 0.9),
@@ -149,28 +165,80 @@ impl Effects {
                     cover: 0.55,
                     light: 0.0,
                     turn,
+                    ..default()
+                });
+            }
+            for _ in 0..7 {
+                let away = Vec2::from_angle(self.roll() * TAU) * (0.25 + self.roll() * 0.7);
+                let up = 1.0 + self.roll() * 1.3;
+                self.add(Bit {
+                    at,
+                    velocity: vec3(away.x, up, away.y) * size * 1.9,
+                    lasts: 0.8 + up * 0.6,
+                    size: (size * 0.10, size * 0.20),
+                    color: EARTH * 0.6,
+                    cover: 0.95,
+                    weight: size * 2.8,
+                    streak: 0.10,
+                    ..default()
                 });
             }
         }
     }
 
-    /// What an explosion in the water throws up.
-    fn splash(&mut self, at: Vec3, size: f32) {
-        for i in 0..10 {
-            let (turn, up) = (self.roll() * TAU, 1.0 + self.roll() * 2.2);
-            let away = Vec2::from_angle(i as f32 * TAU / 10.0) * (0.15 + self.roll() * 0.4);
+    /// Glowing pieces that fly away from an explosion.
+    fn sparks(&mut self, at: Vec3, size: f32) {
+        for _ in 0..9 {
+            let way = self.any_way();
+            let way = way.with_y(way.y.abs() + 0.25).normalize_or(Vec3::Y);
+            let (speed, lasts) = (4.0 + self.roll() * 5.0, 0.35 + self.roll() * 0.55);
             self.add(Bit {
-                at,
-                velocity: vec3(away.x, up, away.y) * size * 1.7,
-                age: 0.0,
-                lasts: 1.1 + up * 0.35,
-                size: (size * 0.3, size * 0.8),
-                color: SPRAY,
-                cover: 0.7,
-                light: 0.0,
-                turn,
+                at: at + way * size * 0.3,
+                velocity: way * size * speed,
+                lasts,
+                size: (size * 0.045, size * 0.02),
+                color: FIRE,
+                cover: 1.0,
+                light: 24.0,
+                weight: size * 4.0,
+                streak: 0.07,
+                ..default()
             });
         }
+    }
+
+    /// What an explosion in the water throws up: a column that falls back, spray around it, and foam that stays.
+    pub fn splash(&mut self, at: Vec3, size: f32) {
+        for i in 0..18 {
+            let column = i % 3 == 0;
+            let (turn, up) = (self.roll() * TAU, self.roll());
+            let away = Vec2::from_angle(i as f32 * TAU / 18.0 + up);
+            let (up, away) = if column {
+                (1.6 + up * 1.2, away * 0.12)
+            } else {
+                (0.7 + up * 0.9, away * (0.35 + self.roll() * 0.6))
+            };
+            self.add(Bit {
+                at,
+                velocity: vec3(away.x, up, away.y) * size * 1.6,
+                lasts: 0.5 + up * 1.1,
+                size: (size * 0.25, size * if column { 0.9 } else { 0.8 }),
+                color: SPRAY,
+                cover: if column { 0.6 } else { 0.4 },
+                turn,
+                weight: size * 2.9,
+                floor: Some(at.y + size * 0.2),
+                ..default()
+            });
+        }
+        self.leave(Mark {
+            at: at + Vec3::Y * 0.05,
+            normal: Vec3::Y,
+            size: size * 1.5,
+            age: 0.0,
+            turn: at.x,
+            foam: true,
+        });
     }
 
     /// Clouds that the exhaust of a rocket drives over the ground.
@@ -190,22 +258,28 @@ impl Effects {
                 cover: 0.6,
                 light: 0.0,
                 turn,
+                ..default()
             });
         }
     }
 
     fn mark(&mut self, terrain: &Terrain, at: Vec2, size: f32) {
-        if self.marks.len() >= MOST_MARKS {
-            self.marks.swap_remove(0);
-        }
         let turn = self.roll() * TAU;
-        self.marks.push(Mark {
+        self.leave(Mark {
             at: vec3(at.x, terrain.height(at), at.y),
             normal: terrain.normal(at),
             size,
             age: 0.0,
             turn,
+            foam: false,
         });
+    }
+
+    fn leave(&mut self, mark: Mark) {
+        if self.marks.len() >= MOST_MARKS {
+            self.marks.swap_remove(0);
+        }
+        self.marks.push(mark);
     }
 
     fn burst(&mut self, burst: &Burst, terrain: &Terrain, eye: &Eye) {
@@ -254,6 +328,7 @@ impl Effects {
                     cover: 0.35,
                     light: 5.0,
                     turn: 0.0,
+                    ..default()
                 });
                 self.explode(burst.at, 6.0, true, false);
             }
@@ -313,6 +388,7 @@ impl Effects {
                     cover: 1.0,
                     light: 40.0,
                     turn: 0.0,
+                    ..default()
                 });
             }
         }
@@ -359,6 +435,7 @@ impl Effects {
                     cover: 0.35,
                     light: 0.0,
                     turn,
+                    ..default()
                 });
             }
             return;
@@ -367,26 +444,33 @@ impl Effects {
         let (lasts, wide) = if icbm {
             (7.0, half * 1.3)
         } else {
-            (1.3, half * 0.75)
+            (2.0, half * 0.75)
         };
         let light = if icbm { 30.0 } else { 14.0 };
         let turn = self.roll() * TAU;
         let flame = Puff::new(at - way * half, half * 0.6, FIRE, 1.0, light, turn);
         self.list.push(flame);
+        let tail = at - way * half * (3.6 + 0.8 * turn.sin());
+        let flame = Puff::streak(tail, at - way * half * 0.8, half * 0.38, FIRE, 0.9, light);
+        self.list.push(flame);
         // One cloud for so many metres, whatever the frame rate is.
-        let count = (step / (wide * 1.2)).ceil().min(16.0) as usize;
+        let count = (step / (wide * 0.9)).ceil().min(20.0) as usize;
         for i in 0..count {
-            let back = half + step * i as f32 / count as f32;
+            let back = half + step * (i as f32 + self.roll()) / count as f32;
+            // No two are the same, and the wind pulls them apart.
+            let (drift, wide) = (self.any_way() * wide, wide * (0.75 + self.roll() * 0.5));
+            let (turn, lasts) = (self.roll() * TAU, lasts * (0.7 + self.roll() * 0.5));
             self.add(Bit {
                 at: at - way * back,
-                velocity: Vec3::ZERO,
+                velocity: drift * if icbm { 0.3 } else { 0.9 },
                 age: 0.0,
                 lasts,
-                size: (wide * 0.45, wide * 1.5),
+                size: (wide * 0.4, wide * 1.9),
                 color: VAPOUR,
-                cover: 0.5,
+                cover: 0.42,
                 light: 0.0,
-                turn: turn + i as f32,
+                turn,
+                ..default()
             });
         }
     }
@@ -402,21 +486,50 @@ impl Effects {
             }
             b.at += b.velocity * dt;
             // The air stops everything soon, except what falls.
-            if b.velocity.y >= 0.0 {
+            if b.weight > 0.0 {
+                b.velocity *= 1.0 - (0.7 * dt).min(0.5);
+                b.velocity.y -= b.weight * dt;
+                b.at.y = b.floor.map_or(b.at.y, |floor| b.at.y.max(floor));
+            } else if b.velocity.y >= 0.0 {
                 b.velocity *= 1.0 - (2.2 * dt).min(0.5);
             }
             let size = b.size.0 + (b.size.1 - b.size.0) * part.sqrt();
+            if b.streak > 0.0 {
+                let way = b.velocity * b.streak;
+                if let Some(long) = eye.pixels(b.at, way.length()).filter(|p| *p > 3.0) {
+                    // Never thinner than a pixel.
+                    let half = size.max(way.length() / long);
+                    let (left, tail) = (1.0 - part, b.at - way);
+                    let (cover, light) = (b.cover * left.sqrt(), b.light * left);
+                    list.push(Puff::streak(tail, b.at, half, b.color, cover, light));
+                }
+                return true;
+            }
             if eye.pixels(b.at, size).is_some_and(|p| p > 0.7) {
                 let left = 1.0 - part;
                 let light = b.light * left * left;
                 let cover = b.cover * left.powf(0.8) * (part * 12.0 + 0.3).min(1.0);
                 let turn = b.turn + part * 0.5;
-                list.push(Puff::new(b.at, size, b.color, cover, light, turn));
+                let puff = Puff::new(b.at, size, b.color, cover, light, turn).worn(part * part);
+                list.push(if b.color == FIRE {
+                    puff.burning()
+                } else {
+                    puff
+                });
             }
             true
         });
         self.marks.retain_mut(|m| {
             m.age += dt;
+            if m.foam {
+                let part = m.age / FOAM_STAYS;
+                let size = m.size * (0.5 + 0.9 * part.min(1.0).sqrt());
+                if part < 1.0 && eye.pixels(m.at, size).is_some_and(|p| p > 1.5) {
+                    let cover = (1.0 - part) * (m.age * 3.0).min(1.0);
+                    list.push(Puff::foam(m.at, size, cover, m.turn));
+                }
+                return part < 1.0;
+            }
             let left = ((MARK_STAYS - m.age) / 20.0).min(1.0);
             if left > 0.0 && eye.pixels(m.at, m.size).is_some_and(|p| p > 1.5) {
                 list.push(Puff::mark(
@@ -498,23 +611,38 @@ impl Mushroom {
             ));
         }
         // The ball of fire rises and turns into smoke from outside.
-        let heat = (1.0 - t / 7.0).max(0.0);
+        let heat = 1.35 * (-t * 0.16).exp() * (1.0 - t / 15.0).max(0.0);
         let rise = 330.0 * (1.0 - (-t * 0.22).exp());
         let wide = 60.0 + 130.0 * (1.0 - (-t * 0.35).exp());
         let top = self.at + Vec3::Y * if self.high { rise * 0.2 } else { rise + 40.0 };
         let smoke = Vec3::new(0.19, 0.16, 0.14);
-        let color = smoke.lerp(FIRE, heat * 0.8);
-        const RING: usize = 22;
-        for i in 0..RING * 2 {
+        let color = SOOT.lerp(smoke, ((t - 4.0) / 11.0).clamp(0.0, 1.0));
+        let mut pattern = 0;
+        let mut boil = |at: Vec3, size: f32, heat: f32, turn: f32| {
+            pattern += 1;
+            list.push(Puff::new(at, size, color, 0.9 * left, heat, turn).boiling(pattern));
+        };
+        // It is a ring that rolls: hot gas comes up in the middle, cools on its way outwards and sinks there.
+        let roll = 3.2 * (1.0 - (-t * 0.16).exp());
+        const RING: usize = 17;
+        for i in 0..RING * 3 {
             let k = i as f32;
-            let inner = i >= RING;
-            let angle = k * TAU / RING as f32 + if inner { 0.14 } else { 0.0 };
-            let far = wide * if inner { 0.42 } else { 0.86 };
-            let lift = wide * if inner { 0.34 } else { 0.05 } * (1.0 + 0.3 * (k * 2.1).sin());
+            let angle = k * TAU / (RING * 3) as f32;
+            let round = (i % 3) as f32 * TAU / 3.0 + (k * 1.7).sin() * 0.4 - roll;
+            let far = wide * (0.62 + 0.30 * round.cos());
+            let lift = wide * 0.30 * round.sin();
             let at = top + vec3(angle.cos() * far, lift, angle.sin() * far);
-            let light = heat * heat * if inner { 7.0 } else { 4.0 };
-            let size = wide * (0.46 + 0.07 * (k * 1.3).sin());
-            list.push(Puff::new(at, size, color, 0.8 * left, light, k + t * 0.12));
+            // Hottest inside and below.
+            let hot = 0.80 - 0.28 * round.cos() - 0.10 * round.sin();
+            let hot = hot + 0.16 * (k * 2.9 + t * 0.4).sin();
+            let size = wide * (0.42 + 0.07 * (k * 1.3).sin());
+            boil(at, size, heat * hot, k + t * 0.12);
+        }
+        for i in 0..7 {
+            let k = i as f32;
+            let far = if i == 0 { 0.0 } else { wide * 0.36 };
+            let at = top + vec3((k * 1.05).cos() * far, wide * 0.36, (k * 1.05).sin() * far);
+            boil(at, wide * 0.44, heat * 0.95, k * 2.3 + t * 0.12);
         }
         if self.high {
             return;
@@ -526,8 +654,18 @@ impl Mushroom {
             let sway = vec3((k * 1.9).sin(), 0.0, (k * 2.7).cos()) * wide * 0.07;
             let at = self.at.lerp(top, share) + sway;
             let size = wide * (0.34 - 0.10 * (share * 3.1).sin());
-            let light = heat * heat * 5.0 * share;
-            list.push(Puff::new(at, size, color, 0.8 * left, light, k + t * 0.2));
+            boil(at, size, heat * (0.62 + 0.38 * share), k + t * 0.2);
+        }
+        // Fire at its foot, which goes out sooner.
+        const FOOT: usize = 12;
+        let burns = (1.0 - t / 7.0).max(0.0);
+        for i in 0..FOOT {
+            let k = i as f32;
+            let away =
+                Vec2::from_angle(k * TAU / FOOT as f32) * wide * (0.45 + 0.12 * (k * 2.1).sin());
+            let size = wide * 0.24 * (0.4 + 0.6 * burns);
+            let at = self.at + vec3(away.x, size * 0.4, away.y);
+            boil(at, size, heat * burns.sqrt(), k * 1.7 + t * 0.3);
         }
         // Dust runs out over the ground.
         let out = 60.0 + 230.0 * (1.0 - (-t * 0.9).exp());

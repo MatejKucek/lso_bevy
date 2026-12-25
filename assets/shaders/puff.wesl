@@ -14,10 +14,11 @@ struct Puff {
     size: f32,
     // colour as square roots, and how much it covers
     color: u32,
-    // how bright it is by itself; below zero it is a mark on the ground
+    // how bright it is by itself; below zero it is a mark on the ground, -2 is foam on the sea
     light: f32,
     turn: f32,
-    // x and z of the ground's normal
+    // x and z of the ground's normal; for others 7 bits how worn it is, 1 whether it burns, 8 how long it is
+    // stretched, 16 in which direction; if it is not stretched, 8 which pattern it has, and 8 whether it boils
     lean: u32,
 }
 
@@ -30,6 +31,10 @@ struct Out {
     @location(2) @interpolate(flat) light: f32,
     @location(3) @interpolate(flat) turn: f32,
     @location(4) world: vec3<f32>,
+    // how worn, whether it burns, whether it is stretched
+    @location(5) @interpolate(flat) kind: vec3<f32>,
+    // Zero, or the number of its pattern if it is a part of a boiling ball of fire.
+    @location(6) @interpolate(flat) boils: f32,
 }
 
 @vertex
@@ -43,6 +48,13 @@ fn vertex(vertex_in: Vertex) -> Out {
     out.turn = puff.turn;
     let color = unpack4x8unorm(puff.color);
     out.color = vec4(color.rgb * color.rgb, color.a);
+    let long = (puff.lean >> 8u) & 255u;
+    out.kind = vec3(f32(puff.lean & 127u) / 127.0, f32((puff.lean >> 7u) & 1u), f32(min(long, 1u)));
+    out.boils = select(0.0, f32((puff.lean >> 16u) & 255u) + 1.0, long == 0u && (puff.lean >> 24u) > 0u);
+    if puff.light < 0.0 {
+        out.kind = vec3(0.0);
+        out.boils = 0.0;
+    }
     if puff.size <= 0.0 {
         out.position = vec4(2.0, 2.0, 2.0, 1.0);
         return out;
@@ -56,6 +68,17 @@ fn vertex(vertex_in: Vertex) -> Out {
         position = puff.position + (x * corner.x + z * corner.y) * puff.size + up * 0.12;
         // A little closer to the eye, so that the ground does not cut through it.
         position += (view.world_position - position) * 0.004;
+    } else if long > 0u {
+        let flat_way = unpack4x8unorm(puff.lean).zw * 2.0 - 1.0;
+        var axis = vec3(flat_way.x, 1.0 - abs(flat_way.x) - abs(flat_way.y), flat_way.y);
+        if axis.y < 0.0 {
+            let folded = (1.0 - abs(axis.zx)) * select(vec2(-1.0), vec2(1.0), axis.xz >= vec2(0.0));
+            axis = vec3(folded.x, axis.y, folded.y);
+        }
+        axis = normalize(axis);
+        let side = normalize(cross(view.world_position - puff.position, axis) + vec3(0.0, 1e-5, 0.0));
+        let half_length = puff.size * exp2(f32(long - 1u) / 25.5);
+        position = puff.position + axis * corner.x * half_length + side * corner.y * puff.size;
     } else {
         let right = view.world_from_view[0].xyz;
         let up = view.world_from_view[1].xyz;
@@ -92,20 +115,90 @@ const SUN: vec3<f32> = vec3(0.537, 0.616, 0.577);
 const SUNLIGHT: vec3<f32> = vec3(2.3, 2.1, 1.8);
 const SKYLIGHT: vec3<f32> = vec3(0.50, 0.60, 0.75);
 
+// Colour of something that glows: white hot, then its own, then dark red.
+fn glow(color: vec3<f32>, heat: f32) -> vec3<f32> {
+    return pow(color, vec3(mix(1.5, 0.55, clamp(heat, 0.0, 1.0))));
+}
+
+// Light of burning gas: dark red, orange, yellow, and at last nearly white.
+fn blaze(heat: f32) -> vec3<f32> {
+    let h = clamp(heat, 0.0, 1.45);
+    let h2 = h * h;
+    return vec3(7.0, 0.75 + 2.1 * h2, 0.30 * h2 * h2 * h2) * h2;
+}
+
+// A part of a large ball of fire: bulges of soot, and between them cracks through which the fire inside is seen.
+// Here `light` is how hot it is, about 1 when it is orange.
+fn boiling(in: Out) -> vec4<f32> {
+    let c = cos(in.turn);
+    let s = sin(in.turn);
+    let turned = vec2(in.place.x * c - in.place.y * s, in.place.x * s + in.place.y * c);
+    // Coarse and fine ones move against each other, so that cracks open and close.
+    let seed = vec2(in.boils * 7.3, in.boils * 3.1);
+    let bent = noise(turned * 1.7 + seed + in.turn * 1.5) - 0.5;
+    let p = turned * 2.1 + seed + bent * 0.9;
+    let one = noise(p);
+    let two = noise(p * 2.2 - in.turn * 1.1 + 5.1);
+    let three = noise(p * 5.1 + in.turn * 1.7 + 1.7);
+    let curls = one * 0.5 + two * 0.31 + three * 0.19;
+    let r = length(in.place) + (curls - 0.35) * 0.75;
+    let thick = 1.0 - smoothstep(0.35, 0.92, r);
+    let edge = 1.0 - smoothstep(0.80, 1.0, length(in.place));
+    let cover = thick * edge * in.color.a;
+    if cover < 0.004 {
+        discard;
+    }
+    let cracks = (1.0 - abs(one * 2.0 - 1.0)) * 0.42 + (1.0 - abs(two * 2.0 - 1.0)) * 0.36 + three * 0.22;
+    let heat = in.light * mix(0.12, 1.55, smoothstep(0.30, 0.92, cracks)) * mix(0.55, 1.0, thick);
+    let flat_part = in.place + (curls - 0.5) * 0.9;
+    let deep = sqrt(max(1.0 - dot(in.place, in.place), 0.0));
+    let normal = normalize(
+        view.world_from_view[0].xyz * flat_part.x
+        + view.world_from_view[1].xyz * flat_part.y
+        + view.world_from_view[2].xyz * (deep + 0.25),
+    );
+    let lit = max(dot(normal, SUN) * 0.6 + 0.4, 0.0);
+    var color = in.color.rgb * (SUNLIGHT * lit + SKYLIGHT * (0.6 + 0.4 * normal.y)) * (0.6 + 0.8 * curls);
+    color = color * cloud_light(in.world.xz) + blaze(heat);
+    return vec4(hazy(color, in.world) * cover, cover);
+}
+
 @fragment
 fn fragment(in: Out) -> @location(0) vec4<f32> {
+    if in.kind.z > 0.0 {
+        // A streak: thick and hot at its head, thin and faint at its tail.
+        let x = in.place.x * 0.5 + 0.5;
+        let wide = mix(0.25, 1.0, x) * sqrt(max(1.0 - pow(max(x - 0.85, 0.0) / 0.15, 2.0), 0.0));
+        let core = 1.0 - smoothstep(0.0, max(wide, 0.01), abs(in.place.y));
+        let cover = core * smoothstep(0.0, 0.7, x) * in.color.a;
+        if cover < 0.004 {
+            discard;
+        }
+        let shine = in.color.rgb * SKYLIGHT + glow(in.color.rgb, core * x * 1.2) * in.light;
+        return vec4(hazy(shine, in.world) * cover, cover);
+    }
+    if in.boils > 0.0 {
+        return boiling(in);
+    }
     let c = cos(in.turn);
     let s = sin(in.turn);
     let turned = vec2(in.place.x * c - in.place.y * s, in.place.x * s + in.place.y * c);
     let grain = turned * 1.9 + fract(in.turn * 7.31) * 40.0;
-    let curls = noise(grain) * 0.6 + noise(grain * 2.3 + 5.1) * 0.4;
+    let coarse = noise(grain);
+    let curls = coarse * 0.52 + noise(grain * 2.3 + 5.1) * 0.31 + noise(grain * 5.3 + 1.7) * 0.17;
     // Curls eat into the edge, so that no two are round.
-    let r = length(in.place) + (curls - 0.35) * 0.55;
+    let worn = in.kind.x;
+    let r = length(in.place) + (curls - 0.35) * (0.60 + 0.9 * worn) + worn * 0.10;
     let thick = 1.0 - smoothstep(0.25, 0.95, r);
     let edge = 1.0 - smoothstep(0.80, 1.0, length(in.place));
     let cover = thick * edge * in.color.a;
     if cover < 0.004 {
         discard;
+    }
+    if in.light < -1.5 {
+        let web = 1.0 - abs(noise(grain * 3.1) * 2.0 - 1.0);
+        let foam = cover * smoothstep(0.35, 0.8, web * 0.6 + thick * 0.45);
+        return vec4(hazy(in.color.rgb * (SUNLIGHT * 0.45 + SKYLIGHT), in.world) * foam, foam);
     }
     if in.light < 0.0 {
         return vec4(hazy(in.color.rgb * SUNLIGHT * 0.5, in.world) * cover, cover);
@@ -117,10 +210,16 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
         + view.world_from_view[1].xyz * (flat_part.y + (curls - 0.5) * 0.8)
         + view.world_from_view[2].xyz * (deep + 0.25),
     );
-    let lit = max(dot(normal, SUN) * 0.6 + 0.4, 0.0);
-    var color = in.color.rgb * (SUNLIGHT * lit + SKYLIGHT * (0.6 + 0.4 * normal.y)) * (0.75 + 0.5 * curls);
+    // Curls throw shadows on each other: is there more smoke on the way to the sun?
+    let sun = vec2(dot(SUN, view.world_from_view[0].xyz), dot(SUN, view.world_from_view[1].xyz)) * 0.45;
+    let toward = noise(grain + vec2(sun.x * c - sun.y * s, sun.x * s + sun.y * c));
+    let shaded = clamp(1.0 + (coarse - toward) * 0.9, 0.45, 1.5);
+    let lit = max(dot(normal, SUN) * 0.6 + 0.4, 0.0) * shaded;
+    let own = mix(in.color.rgb, vec3(0.05, 0.045, 0.042), in.kind.y);
+    var color = own * (SUNLIGHT * lit + SKYLIGHT * (0.6 + 0.4 * normal.y)) * (0.75 + 0.5 * curls);
     color *= cloud_light(in.world.xz);
-    // Fire is hottest in the middle.
-    color += in.color.rgb * in.light * (0.35 + thick * thick * 1.1);
+    // Fire is hottest in the middle, and goes out first where the curls are thin.
+    let heat = clamp(thick * thick * (1.25 - 0.8 * curls) * (1.0 - 0.6 * worn), 0.0, 1.0);
+    color += mix(in.color.rgb, glow(in.color.rgb, heat), in.kind.y) * in.light * (0.12 + heat * 1.35);
     return vec4(hazy(color, in.world) * cover, cover);
 }
