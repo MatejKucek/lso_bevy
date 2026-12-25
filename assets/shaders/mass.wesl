@@ -341,7 +341,8 @@ fn fragment(in: Shown, @builtin(front_facing) is_front: bool) -> FragmentOutput 
         rough = 0.9;
         metal = 0.0;
     }
-    color = weathered(color, pbr_input.world_normal.y, select(0.5, 0.9, veiled));
+    // Little snow stays on what moves, or nobody would see it on white ground.
+    color = weathered(color, pbr_input.world_normal.y, select(0.12, 0.9, veiled));
     pbr_input.material.base_color = vec4(color, 1.0);
     pbr_input.material.perceptual_roughness = clamp(mix(rough, rough * 0.5, air(WET)), 0.09, 1.0);
     pbr_input.material.metallic = metal;

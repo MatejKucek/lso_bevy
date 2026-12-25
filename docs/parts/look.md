@@ -17,6 +17,8 @@ that fade after 40 s.
 - Airfields: asphalt runways with threshold, number after the compass (north is up on the map), aiming points and
   rubber; concrete slabs for taxiways and stands, bows in the yellow lines, lines to wait at in front of the runway,
   numbers and oil on the stands. Paving is laid a little wider than aircraft use it, only in the picture.
+- Snow: wheels keep two tracks clear in each lane, crossings are driven bare, runways and aprons are swept with a bank
+  of snow along their edges. Hardly any stays on units, so that one can tell them from the ground.
 - Asphalt, concrete, cracks and digits are worked out when the first match begins; there are no files for them.
 
 **Over the picture** (row of buttons at the lower right, on top of the orders)

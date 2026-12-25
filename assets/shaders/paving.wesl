@@ -1,7 +1,7 @@
 // Everything that is paved: roads, runways, taxiways and stands, and the paint on them. `render/paving.rs` makes the
 // shapes and the grid that tells which of them are near, `render/grain.rs` the pictures.
 
-import super::air::noise;
+import super::air::{air, noise, SNOW};
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(121) var<storage, read> shapes: array<vec4<f32>>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(122) var<storage, read> cells: array<u32>;
@@ -32,6 +32,8 @@ struct Paving {
     // Of the surface, along x and z.
     slope: vec2<f32>,
     rough: f32,
+    // How thick snow lies on it when it snows.
+    snow: f32,
 }
 
 // The pixel: its place, how that changes to the next pixels, and about how many metres it covers.
@@ -125,6 +127,31 @@ fn slabs(q: vec2<f32>, side: f32, size: f32) -> vec2<f32> {
     return vec2(joint, fract(sin(dot(i, vec2(12.9898, 78.233))) * 43758.547));
 }
 
+// Eight places around a pixel, to see whether snow lies beside it.
+const AROUND: array<vec2<f32>, 8> = array(
+    vec2(1.0, 0.0), vec2(0.7, 0.7), vec2(0.0, 1.0), vec2(-0.7, 0.7),
+    vec2(-1.0, 0.0), vec2(-0.7, -0.7), vec2(0.0, -1.0), vec2(0.7, -0.7),
+);
+
+// Snow in a lane: wheels keep two tracks clear, slush stays between them. `u` is the way of the road.
+fn lane_snow(p: vec2<f32>, u: vec2<f32>, across: f32) -> f32 {
+    // The same for all pieces of a straight road, whichever way each of them leads.
+    let way = select(-u, u, u.x + u.y * 0.001 > 0.0);
+    let along = dot(p, way);
+    let off = abs(across) - 4.7;
+    let sway = (noise(vec2(along / 17.0, 3.5)) - 0.5) * 0.5;
+    let fray = (noise(vec2(along / 2.3, across * 2.0)) - 0.5) * 0.45;
+    let track = abs(abs(off + sway) - 1.45) + fray;
+    let slush = mix(0.75, 0.30, smoothstep(2.6, 1.2, abs(off))) + 0.2 * (noise(p / 2.7) - 0.5);
+    return slush * smoothstep(0.55, 1.15, track);
+}
+
+// Snow where they have driven in all directions.
+fn scuffed(p: vec2<f32>) -> f32 {
+    let q = vec2(p.x * 0.8 - p.y * 0.6, p.x * 0.6 + p.y * 0.8);
+    return 0.35 * smoothstep(0.45, 0.75, noise(q / 3.7) * 0.5 + noise(p / 1.9) * 0.3 + noise(q * 1.7) * 0.2);
+}
+
 fn paving(s: Spot, deck: f32) -> Paving {
     var out: Paving;
     out.rough = 0.95;
@@ -154,6 +181,16 @@ fn paving(s: Spot, deck: f32) -> Paving {
     var spots = 0.0;
     var white = 0.0;
     var yellow = 0.0;
+    let snowy = air(SNOW) > 0.0;
+    // Snow that is left where somebody drives, and how much of a crossing this is.
+    var driven = 1.0;
+    // The same behind the end of a road, which is only seen on the outer side of a bend.
+    var rounded = 1.0;
+    var beside_road = false;
+    var hub = 0.0;
+    // Which of the places around are paved, too, one bit for each.
+    var beside = 0u;
+    let reach = 1.7 + (noise(s.p * 0.9) - 0.5) * 1.6 + (noise(s.p * 3.3) - 0.5) * 0.9;
     for (var i = 0u; i < count; i++) {
         let k = cells[(list >> 8u) + i] * 3u;
         let a = shapes[k];
@@ -171,6 +208,23 @@ fn paving(s: Spot, deck: f32) -> Paving {
                 // Only beside a road, not behind its end, is the corner to another one round.
                 let beside = smoothstep(0.0, 3.0, min(along, long - along));
                 road = joined(road, vec3(far - b.y, to / max(far, 1e-4) * beside), 9.0);
+                if snowy && far < 10.0 {
+                    let left = vec2(along, long - along);
+                    // Tracks of a road that leads into another one fade there.
+                    let waits = b.zw > vec2(0.0);
+                    let fade = select(vec2(1.0), smoothstep(vec2(0.0), vec2(7.0), left), waits);
+                    let lane = mix(1.0, lane_snow(s.p, u, far), fade.x * fade.y);
+                    if min(left.x, left.y) >= 0.0 {
+                        driven = min(driven, lane);
+                        beside_road = true;
+                    } else {
+                        rounded = min(rounded, lane);
+                    }
+                }
+                if snowy {
+                    let near = 1.0 - smoothstep(b.zw * 0.6, b.zw + 5.0, vec2(length(r), distance(s.p, a.zw)));
+                    hub = max(hub, max(select(0.0, near.x, b.z > 0.0), select(0.0, near.y, b.w > 0.0)));
+                }
                 if far < on.w {
                     on = vec4(along, across, long, far);
                     ends = b.zw;
@@ -182,7 +236,16 @@ fn paving(s: Spot, deck: f32) -> Paving {
                 let q = vec2(dot(r, a.zw), dot(r, vec2(-a.w, a.z)));
                 let far = box(q, b.yz);
                 let out = far.y * a.zw + far.z * vec2(-a.w, a.z);
-                apron = joined(apron, vec3(far.x, out), 7.0);
+                // Only outside of both is a corner; inside, the distance has to stay that to the edge.
+                apron = joined(apron, vec3(far.x, out), 7.0 * smoothstep(-0.3, 0.3, max(apron.x, far.x)));
+                if snowy && far.x < 2.0 && beside != 0xffu {
+                    let u = vec2(a.z, a.w) * reach;
+                    for (var j = 0u; j < 8u; j++) {
+                        let o = AROUND[j];
+                        let at = q + vec2(dot(o, u), dot(o, vec2(-u.y, u.x)));
+                        beside |= select(0u, 1u << j, all(abs(at) < b.yz));
+                    }
+                }
                 let c = shapes[k + 2u];
                 if far.x < slab_far {
                     slab_far = far.x;
@@ -259,6 +322,9 @@ fn paving(s: Spot, deck: f32) -> Paving {
     var rough = 0.9;
     // Paint that has been driven over lets the ground through.
     var paint_wear = 0.0;
+    var snow = 0.0;
+    // The plough leaves a bank along the edges, but not where one paved place leads into another.
+    let bank = smoothstep(0.0, 3.0, f32(8u - countOneBits(beside)));
 
     if on_apron < 1.0 || on_strip > 0.0 {
         let tar = surface(s, 5.0, ASPHALT);
@@ -308,6 +374,10 @@ fn paving(s: Spot, deck: f32) -> Paving {
         white = max(white, within(before, -0.4, 0.4, size) * within(-on.y, 0.5, 8.7, size) * step(0.5, ends.x));
         white = max(white, within(behind, -0.4, 0.4, size) * within(on.y, 0.5, 8.7, size) * step(0.5, ends.y));
         paint_wear += 0.35 * wheels + 0.3 * wear.x;
+        if snowy {
+            let banks = smoothstep(-1.9, -0.7, road.x + ragged * 0.8);
+            snow = max(min(select(rounded, driven, beside_road), mix(1.0, scuffed(s.p), hub)), max(loose, banks));
+        }
     }
     if on_apron > 0.0 && on_strip < 1.0 {
         let stone = surface(s, 7.0, CONCRETE);
@@ -331,6 +401,12 @@ fn paving(s: Spot, deck: f32) -> Paving {
         slope = mix(slope, (stone.yz * 2.0 - 1.0) * 0.7, much);
         rough = mix(rough, stone.w - 0.2 * spots, much);
         paint_wear = mix(paint_wear, 0.12 + 0.35 * smoothstep(0.45, 0.75, wear.z) + 0.3 * wear.x, much);
+        if snowy {
+            // Swept, but for thin streaks that the plough has left.
+            let left = noise(slab * vec2(0.07, 1.1)) * 0.6 + noise(s.p * 0.8) * 0.4;
+            let swept = 0.12 * smoothstep(0.62, 0.82, left);
+            snow = mix(snow, max(swept, bank), much);
+        }
     }
     if on_strip > 0.0 {
         let inner = lane_half.x - abs(lane.x);
@@ -367,6 +443,11 @@ fn paving(s: Spot, deck: f32) -> Paving {
         color = mix(color, WHITE, white * (1.0 - shabby) * on_strip);
         color = mix(color, vec3(0.020, 0.020, 0.021), rubber * on_strip);
         rough = mix(rough, 0.72, rubber * on_strip);
+        if snowy {
+            let left = noise(vec2(lane.x / 24.0, lane.y * 0.9)) * 0.65 + noise(vec2(lane.x / 5.0, lane.y * 2.7)) * 0.35;
+            let swept = 0.08 * smoothstep(0.62, 0.82, left);
+            snow = mix(snow, max(swept, bank), on_strip);
+        }
         white *= 1.0 - on_strip;
     }
     let whole = 1.0 - clamp(paint_wear, 0.0, 0.75);
@@ -374,7 +455,9 @@ fn paving(s: Spot, deck: f32) -> Paving {
     // Yellow lines on pale concrete have a dark border.
     color = mix(color, YELLOW, yellow * mix(whole, 1.0, 0.3));
     rough = mix(rough, 0.62, max(white, yellow) * whole);
-    out.color = color;
+    // What is clear of snow is wet from it.
+    out.color = color * (1.0 - 0.48 * air(SNOW) * (1.0 - snow));
+    out.snow = snow;
     out.slope = slope * smoothstep(0.35, 0.04, s.size);
     out.rough = rough;
     return out;

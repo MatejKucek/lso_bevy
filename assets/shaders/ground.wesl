@@ -98,8 +98,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     color = mix(color, sand * vec3(0.66, 0.57, 0.45) * (0.7 + 0.5 * fine), paved.dust * dry_land * 0.85);
     color = mix(color, paved.color, cover_paved);
 
-    // Snow lies thinner on roads and not at all under water.
-    let cover = smoothstep(0.1, 0.9, p.y) * mix(1.0, 0.35, cover_paved) * smoothstep(0.42, 0.72, fine * 0.7 + wide * 0.6);
+    // Snow lies in patches on the land, on roads where nobody drives or sweeps, and not at all under water.
+    let patches = smoothstep(0.42, 0.72, fine * 0.7 + wide * 0.6);
+    let cover = max(deck, smoothstep(0.1, 0.9, p.y)) * mix(patches, paved.snow, cover_paved);
     color = weathered(color, n.y, cover);
     pbr_input.material.base_color = vec4(color, 1.0);
     let rough = mix(0.95, paved.rough, cover_paved);
