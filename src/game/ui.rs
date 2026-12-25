@@ -30,13 +30,9 @@ const fn hex(rgb: u32) -> Color {
 }
 
 /// Of a button: as it is, under the mouse, chosen, and when it cannot be pressed.
-pub const CARD: Color = hex(0x353c27);
-pub const HOVERED: Color = hex(0x4a5436);
 pub const ON: Color = hex(0xf2b632);
-const OFF: Color = hex(0x262b1c);
 const EDGE: Color = hex(0x6b7550);
 const EDGE_ON: Color = hex(0xffe3a0);
-const EDGE_OFF: Color = hex(0x3a422b);
 /// Behind numbers that must stand out from a plate.
 pub const DARK: Color = hex(0x191d11);
 pub const TEXT: Color = hex(0xece9d8);
@@ -55,12 +51,21 @@ pub const ALARM: Face = Face {
 };
 
 /// Pictures all plates and buttons take theirs from. They are loaded once, when the program starts.
-pub const PLATE: Handle<Image> = uuid_handle!("5f4f4b5c-27c5-4c0b-8a86-1f0c8a0d7e01");
+/// Plates of olive paint, steel and brass.
+const PLATES: [Handle<Image>; 3] = [
+    uuid_handle!("5f4f4b5c-27c5-4c0b-8a86-1f0c8a0d7e01"),
+    uuid_handle!("5f4f4b5c-27c5-4c0b-8a86-1f0c8a0d7e05"),
+    uuid_handle!("5f4f4b5c-27c5-4c0b-8a86-1f0c8a0d7e06"),
+];
 pub const ICONS: Handle<Image> = uuid_handle!("5f4f4b5c-27c5-4c0b-8a86-1f0c8a0d7e02");
 
-/// Wear of the metal, see-through everywhere else; `tools/metal.js` makes both. The one for buttons is calmer, since
+/// Wear of the metal, see-through everywhere else; `tools/metal.js` makes them all. The one for buttons is calmer, since
 /// there is something to read on all of it.
-const METAL: Handle<Image> = uuid_handle!("5f4f4b5c-27c5-4c0b-8a86-1f0c8a0d7e03");
+const WEAR: [Handle<Image>; 3] = [
+    uuid_handle!("5f4f4b5c-27c5-4c0b-8a86-1f0c8a0d7e03"),
+    uuid_handle!("5f4f4b5c-27c5-4c0b-8a86-1f0c8a0d7e07"),
+    uuid_handle!("5f4f4b5c-27c5-4c0b-8a86-1f0c8a0d7e08"),
+];
 const SCRATCHES: Handle<Image> = uuid_handle!("5f4f4b5c-27c5-4c0b-8a86-1f0c8a0d7e04");
 
 /// Pictures in `hud/icons.png`, ten in a row.
@@ -192,6 +197,82 @@ pub struct Button {
     pub off: bool,
 }
 
+/// What sheets are made of. Most are olive; research is steel, and the designer brass like a cartridge.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Metal {
+    Olive,
+    Steel,
+    Brass,
+}
+
+/// Colours of one metal.
+struct Alloy {
+    /// Above and below.
+    plate: (u32, u32),
+    rim: (u32, u32),
+    /// How much of the light a band across the middle throws back.
+    sheen: f32,
+    line: u32,
+    face: Face,
+    hovered: Color,
+    off: Face,
+}
+
+impl Metal {
+    const ALL: [Self; 3] = [Self::Olive, Self::Steel, Self::Brass];
+
+    /// The metal a button lies on.
+    fn under(press: Press) -> Self {
+        match press {
+            Press::Nation(nation::Act::Perk(_)) => Self::Steel,
+            Press::Design(_) => Self::Brass,
+            _ => Self::Olive,
+        }
+    }
+
+    const fn alloy(self) -> Alloy {
+        const fn face(back: u32, edge: u32) -> Face {
+            Face {
+                back: hex(back),
+                edge: hex(edge),
+            }
+        }
+        match self {
+            Self::Olive => Alloy {
+                plate: (0x2f3722, 0x262d1b),
+                rim: (0x9aa779, 0x4c553a),
+                sheen: 0.0,
+                line: 0x0b0d07,
+                face: face(0x353c27, 0x6b7550),
+                hovered: hex(0x4a5436),
+                off: face(0x262b1c, 0x3a422b),
+            },
+            Self::Steel => Alloy {
+                plate: (0x484d50, 0x33383a),
+                rim: (0xdde3e6, 0x767f84),
+                sheen: 0.025,
+                line: 0x0a0c0d,
+                face: face(0x25292b, 0x7d878c),
+                hovered: hex(0x3a4145),
+                off: face(0x2c3133, 0x4a5154),
+            },
+            Self::Brass => Alloy {
+                plate: (0x6b5a22, 0x4a3d14),
+                rim: (0xffe89a, 0xa88a38),
+                sheen: 0.075,
+                line: 0x0f0a03,
+                face: face(0x26210f, 0xa89044),
+                hovered: hex(0x433a1b),
+                off: face(0x302a16, 0x5f5228),
+            },
+        }
+    }
+
+    pub const fn face(self) -> Face {
+        self.alloy().face
+    }
+}
+
 /// Colours of a button that is not like the others, while it is neither chosen nor under the mouse.
 #[derive(Component, Clone, Copy, PartialEq, Debug)]
 pub struct Face {
@@ -201,10 +282,7 @@ pub struct Face {
 
 impl Default for Face {
     fn default() -> Self {
-        Self {
-            back: CARD,
-            edge: EDGE,
-        }
+        Metal::Olive.face()
     }
 }
 
@@ -258,8 +336,9 @@ pub struct Words;
 const CUT: f32 = 9.0;
 const PLATE_SIDE: usize = 48;
 
-/// A plate: a dark line, a light edge and dull metal, with two corners cut off.
-fn plate_picture() -> Image {
+/// A plate: a dark line, a light edge and the metal, with two corners cut off.
+fn plate_picture(metal: Metal) -> Image {
+    let alloy = metal.alloy();
     let side = PLATE_SIDE as f32;
     let rgb = |c: Color| c.to_srgba().to_vec3();
     let mix = |a: u32, b: u32, share: f32| rgb(hex(a)).lerp(rgb(hex(b)), share.clamp(0.0, 1.0));
@@ -269,10 +348,12 @@ fn plate_picture() -> Image {
         let cut = |p: Vec2| (p.x + p.y - CUT) * std::f32::consts::FRAC_1_SQRT_2;
         let depth = p.min(far).min_element().min(cut(p)).min(cut(far));
         let high = p.y / side;
-        let metal = mix(0x2f3722, 0x262d1b, high);
-        let edge = mix(0x9aa779, 0x4c553a, high * 2.0);
+        let metal = mix(alloy.plate.0, alloy.plate.1, high);
+        let band = (-((high - 0.42) / 0.1).powi(2)).exp() * alloy.sheen;
+        let metal = metal * (1.0 + band / metal.max_element());
+        let edge = mix(alloy.rim.0, alloy.rim.1, high * 2.0);
         let color = edge.lerp(metal, (depth - 2.5).clamp(0.0, 1.0));
-        let color = rgb(hex(0x0b0d07)).lerp(color, (depth - 1.5).clamp(0.0, 1.0));
+        let color = rgb(hex(alloy.line)).lerp(color, (depth - 1.5).clamp(0.0, 1.0));
         let [r, g, b] = (color * 255.0).round().to_array().map(|v| v as u8);
         [r, g, b, ((depth + 0.5).clamp(0.0, 1.0) * 252.0) as u8]
     };
@@ -314,9 +395,13 @@ pub fn load(mut images: ResMut<Assets<Image>>, mut fonts: ResMut<Assets<Font>>) 
             .ok();
     }
     images.insert(&ICONS, read("icons")).ok();
-    images.insert(&METAL, read("metal")).ok();
+    for (metal, name) in Metal::ALL.into_iter().zip(["metal", "steel", "brass"]) {
+        images.insert(&WEAR[metal as usize], read(name)).ok();
+        images
+            .insert(&PLATES[metal as usize], plate_picture(metal))
+            .ok();
+    }
     images.insert(&SCRATCHES, read("scratches")).ok();
-    images.insert(&PLATE, plate_picture()).ok();
 }
 
 /// Finds the button under the mouse, the topmost if there are several.
@@ -382,11 +467,12 @@ pub fn touch(
                 }
             }
         }
-        let face = face.copied().unwrap_or_default();
+        let alloy = Metal::under(button.press).alloy();
+        let face = face.copied().unwrap_or(alloy.face);
         let (back, edge) = match (button.on, button.off, over) {
             (true, ..) => (ON, EDGE_ON),
-            (_, true, _) => (OFF, EDGE_OFF),
-            (.., true) => (HOVERED, face.edge),
+            (_, true, _) => (alloy.off.back, alloy.off.edge),
+            (.., true) => (alloy.hovered, face.edge),
             _ => (face.back, face.edge),
         };
         color.set_if_neq(BackgroundColor(back));
@@ -634,7 +720,12 @@ pub fn button(press: Press) -> impl Bundle {
         on: false,
         off: false,
     };
-    (button, BackgroundColor(CARD), BorderColor::all(EDGE))
+    let face = Metal::under(press).face();
+    (
+        button,
+        BackgroundColor(face.back),
+        BorderColor::all(face.edge),
+    )
 }
 
 /// All of what it lies in but a margin; a picture on that node itself would leave its padding out.
@@ -683,7 +774,11 @@ pub fn cut(
         if node.is_empty() {
             continue;
         }
-        let side = if image.image == METAL { 1024.0 } else { 512.0 };
+        let side = if image.image == SCRATCHES {
+            512.0
+        } else {
+            1024.0
+        };
         let size = node.size() * node.inverse_scale_factor();
         let size = size * (side / size.max_element()).min(1.0);
         let chance = |salt: u32| {
@@ -701,14 +796,31 @@ pub fn cut(
     }
 }
 
+/// Dark ground for coloured words that would be hard to read on bright metal.
+pub fn ground() -> impl Bundle {
+    let node = Node {
+        padding: UiRect::axes(px(7), px(2)),
+        align_items: AlignItems::Center,
+        column_gap: px(5),
+        flex_shrink: 0.0,
+        border_radius: BorderRadius::all(px(2)),
+        ..default()
+    };
+    (node, BackgroundColor(DARK))
+}
+
 /// The metal other things lie on; the node comes with it.
 pub fn plate(node: Node) -> impl Bundle {
+    plate_of(Metal::Olive, node)
+}
+
+pub fn plate_of(metal: Metal, node: Node) -> impl Bundle {
     let slicer = TextureSlicer {
         border: BorderRect::all(14.0),
         ..default()
     };
-    let metal = ImageNode {
-        image: PLATE,
+    let back = ImageNode {
+        image: PLATES[metal as usize].clone(),
         image_mode: NodeImageMode::Sliced(slicer),
         ..default()
     };
@@ -721,17 +833,22 @@ pub fn plate(node: Node) -> impl Bundle {
         },
         ..whole(3.0)
     };
-    let wear = (worn(METAL), within);
-    (node, Wall, children![(metal, whole(0.0)), wear])
+    let wear = (worn(WEAR[metal as usize].clone()), within);
+    (node, Wall, children![(back, whole(0.0)), wear])
 }
 
 /// A sheet other things lie on.
 pub fn sheet() -> impl Bundle {
-    plate(Node {
+    sheet_of(Metal::Olive)
+}
+
+pub fn sheet_of(metal: Metal) -> impl Bundle {
+    let node = Node {
         flex_direction: FlexDirection::Column,
         padding: UiRect::all(px(8)),
         ..default()
-    })
+    };
+    plate_of(metal, node)
 }
 
 /// What a button shows whose words change.

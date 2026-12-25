@@ -3,7 +3,7 @@
 use super::alerts::Alerts;
 use super::select::Pointer;
 use super::ui::{
-    self, Button, DIM, FAINT, LIVELY, Press, TEXT, Taps, Tip, WARM, button, card, text,
+    self, Button, DIM, FAINT, LIVELY, Metal, Press, TEXT, Taps, Tip, WARM, bold, button, card, text,
 };
 use super::{Battle, PLAYER};
 use crate::render::units::COLORS;
@@ -200,12 +200,14 @@ pub fn setup(mut commands: Commands) {
     commands
         .spawn((Frame(Page::Research), frame(right), GlobalZIndex(5)))
         .with_children(|frame| {
-            frame.spawn(ui::sheet()).with_children(|sheet| {
-                sheet.spawn(Node::default()).with_children(|parts| {
-                    parts.spawn(column()).with_children(compass);
-                    parts.spawn(column()).with_children(tree);
+            frame
+                .spawn(ui::sheet_of(Metal::Steel))
+                .with_children(|sheet| {
+                    sheet.spawn(Node::default()).with_children(|parts| {
+                        parts.spawn(column()).with_children(compass);
+                        parts.spawn(column()).with_children(tree);
+                    });
                 });
-            });
         });
     commands
         .spawn((Frame(Page::Players), frame(middle), GlobalZIndex(5)))
@@ -271,12 +273,13 @@ fn compass(side: &mut ChildSpawnerCommands) {
                 justify_content: JustifyContent::Center,
                 ..place(
                     middle + way * (RADIUS + 11.0) * Vec2::new(0.84, 1.0) + below,
-                    Vec2::new(90.0, 16.0),
+                    Vec2::new(100.0, 18.0),
                 )
             };
-            field
-                .spawn(label)
-                .with_child(text(format!("{regime:?}"), 12.0, color(regime)));
+            let name = bold(format!("{regime:?}"), 12.0, color(regime));
+            field.spawn(label).with_children(|label| {
+                label.spawn(ui::ground()).with_child(name);
+            });
         }
         for planned in [true, false] {
             let shade = if planned { FAINT } else { TEXT };
@@ -288,9 +291,9 @@ fn compass(side: &mut ChildSpawnerCommands) {
         }
     });
     side.spawn((Words::Regime, words(15.0, TEXT)));
-    side.spawn((Words::Brings, words(12.0, FAINT)));
+    side.spawn((Words::Brings, words(12.0, TEXT)));
     side.spawn((Words::Science, words(14.0, TEXT)));
-    side.spawn((Words::Plan, words(12.0, FAINT)));
+    side.spawn((Words::Plan, words(12.0, TEXT)));
 }
 
 /// One column for each kind of thing, the first steps at the top.
@@ -298,7 +301,7 @@ fn tree(body: &mut ChildSpawnerCommands) {
     body.spawn(Node::default()).with_children(|head| {
         for lane in Lane::ALL {
             head.spawn(card(CELL.x, 24.0))
-                .with_child(text(format!("{lane:?}"), 14.0, FAINT));
+                .with_child(bold(format!("{lane:?}"), 15.0, TEXT));
         }
     });
     for tier in 0..4 {
@@ -320,7 +323,7 @@ fn tree(body: &mut ChildSpawnerCommands) {
     }
     let hint = "Click: research it, and before it whatever it needs. Right click: take it back.";
     body.spawn(card(0.0, 22.0))
-        .with_child(text(hint, 12.0, FAINT));
+        .with_child(text(hint, 12.0, TEXT));
 }
 
 fn perk(list: &mut ChildSpawnerCommands, perk: Perk) {
@@ -350,7 +353,7 @@ fn perk(list: &mut ChildSpawnerCommands, perk: Perk) {
         node,
         ui::Face {
             edge: color(def.regime),
-            ..default()
+            ..Metal::Steel.face()
         },
         Tip(tip.into()),
     ))

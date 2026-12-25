@@ -7,9 +7,9 @@ use super::panel::{self, FIVE, LOW, MIDDLE, OWN, Shown, TOP, five, keyed, presse
 use super::presets;
 use super::select::Pointer;
 use super::ui::{
-    self, AMBER, DARK, DIM, FAINT, Icon, LIVELY, Part, Parts, Picture, Press, Role, TEXT, Taps,
-    Tile, WARM, bold, button, cap, cell, column, icon, one_line, picture, plate, put, row, text,
-    view,
+    self, AMBER, DARK, DIM, FAINT, Icon, LIVELY, Metal, Part, Parts, Picture, Press, Role, TEXT,
+    Taps, Tile, WARM, bold, button, cap, cell, column, icon, one_line, picture, plate_of, put, row,
+    text, view,
 };
 use super::{Battle, PLAYER};
 use crate::render::portrait::{Size, Studio, Wish};
@@ -468,37 +468,38 @@ pub fn setup(mut commands: Commands) {
     commands
         .spawn((Frame, whole, GlobalZIndex(10)))
         .with_children(|all| {
-            all.spawn(plate(sheet)).with_children(|sheet| {
-                header(sheet);
-                sheet.spawn(row(4.0)).with_children(|line| {
-                    for i in 0..HULLS {
-                        hull(line, Press::Design(Pick::Hull(i)));
-                    }
-                });
-                let node = Node {
-                    column_gap: px(12),
-                    ..default()
-                };
-                sheet.spawn(node).with_children(|middle| {
-                    stage(middle);
-                    slots(middle);
-                });
-                let list = |sheet: &mut ChildSpawnerCommands, from: usize, to: usize| {
+            all.spawn(plate_of(Metal::Brass, sheet))
+                .with_children(|sheet| {
+                    header(sheet);
                     sheet.spawn(row(4.0)).with_children(|line| {
-                        for i in from..to {
-                            choice(line, Press::Design(Pick::Weapon(i)), 187.0);
+                        for i in 0..HULLS {
+                            hull(line, Press::Design(Pick::Hull(i)));
                         }
                     });
-                };
-                list(sheet, 0, 6);
-                list(sheet, 6, WEAPONS);
-                sheet.spawn(row(4.0)).with_children(|line| {
-                    for i in 0..MODULES {
-                        choice(line, Press::Design(Pick::Module(i)), 160.0);
-                    }
+                    let node = Node {
+                        column_gap: px(12),
+                        ..default()
+                    };
+                    sheet.spawn(node).with_children(|middle| {
+                        stage(middle);
+                        slots(middle);
+                    });
+                    let list = |sheet: &mut ChildSpawnerCommands, from: usize, to: usize| {
+                        sheet.spawn(row(4.0)).with_children(|line| {
+                            for i in from..to {
+                                choice(line, Press::Design(Pick::Weapon(i)), 187.0);
+                            }
+                        });
+                    };
+                    list(sheet, 0, 6);
+                    list(sheet, 6, WEAPONS);
+                    sheet.spawn(row(4.0)).with_children(|line| {
+                        for i in 0..MODULES {
+                            choice(line, Press::Design(Pick::Module(i)), 160.0);
+                        }
+                    });
+                    footer(sheet);
                 });
-                footer(sheet);
-            });
         });
 }
 
@@ -526,7 +527,7 @@ fn header(sheet: &mut ChildSpawnerCommands) {
                 .with_child((bold(category.name(), 15.0, TEXT), one_line()));
         }
         space(line);
-        line.spawn(text("Name", 16.0, FAINT));
+        line.spawn(text("Name", 16.0, TEXT));
         let node = Node {
             padding: UiRect::axes(px(8), px(0)),
             ..cell(210.0, 34.0)
@@ -649,7 +650,10 @@ fn slots(middle: &mut ChildSpawnerCommands) {
         });
         space(side);
         for (words, bar) in [(Words::Weight, Bar::Weight), (Words::Speed, Bar::Speed)] {
-            side.spawn((words, text("", 15.0, TEXT), one_line()));
+            side.spawn(Node::default()).with_children(|line| {
+                line.spawn(ui::ground())
+                    .with_child((words, text("", 15.0, TEXT), one_line()));
+            });
             let track = Node {
                 height: px(10),
                 padding: UiRect::all(px(2)),
@@ -687,15 +691,16 @@ fn choice(line: &mut ChildSpawnerCommands, press: Press, width: f32) {
 }
 
 fn footer(sheet: &mut ChildSpawnerCommands) {
-    sheet.spawn(row(12.0)).with_children(|line| {
+    sheet.spawn(row(6.0)).with_children(|line| {
         for (i, (sign, _)) in FIVE.iter().enumerate() {
-            line.spawn(row(4.0)).with_children(|one| {
+            line.spawn(ui::ground()).with_children(|one| {
                 one.spawn(icon(*sign, 20.0, FAINT));
                 one.spawn((Words::Cost(i), bold("", 18.0, TEXT), one_line()));
             });
         }
         space(line);
-        line.spawn((Words::Verdict, bold("", 18.0, TEXT), one_line()));
+        line.spawn(ui::ground())
+            .with_child((Words::Verdict, bold("", 18.0, TEXT), one_line()));
         for (pick, words, wide) in [
             (Pick::Forget, "Delete", 90.0),
             (Pick::Cancel, "Cancel", 120.0),
@@ -924,7 +929,7 @@ pub fn write(
                 },
                 TEXT,
             ),
-            Words::Slots if weapons.is_empty() => ("Carries no weapons".into(), FAINT),
+            Words::Slots if weapons.is_empty() => ("Carries no weapons".into(), TEXT),
             Words::Slots => {
                 let what = if category == Category::Naval {
                     "Turrets"
@@ -933,14 +938,14 @@ pub fn write(
                 };
                 (format!("{what}  {} / {room}", design.armed().count()), TEXT)
             }
-            Words::Places if extras == 0 => ("No place for equipment".into(), FAINT),
+            Words::Places if extras == 0 => ("No place for equipment".into(), TEXT),
             Words::Places => {
                 let line = format!("Equipment  {} / {extras}", design.equipped().count());
                 (line, TEXT)
             }
             Words::Place(i) => match design.equipped().nth(i) {
                 Some(module) => (module.name().into(), LIVELY),
-                None if i < extras => ("Empty".into(), DIM),
+                None if i < extras => ("Empty".into(), FAINT),
                 None => default(),
             },
             Words::Facts => {
@@ -958,7 +963,7 @@ pub fn write(
                         line += &words;
                     }
                 }
-                (line, FAINT)
+                (line, TEXT)
             }
             Words::Weight => {
                 let most = design.chassis.def().class.load();

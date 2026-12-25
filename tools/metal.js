@@ -1,7 +1,12 @@
 // Scratches, chips, rust and grime of painted metal on nothing, so that they go on any colour; repeats on all sides.
-// Needs ffmpeg.  node tools/metal.js assets/hud/metal.png 1024 chips; node tools/metal.js assets/hud/scratches.png 512
+// Needs ffmpeg. node tools/metal.js FILE SIDE KIND makes, in assets/hud,
+//   metal.png 1024 chips (olive paint), scratches.png 512 (buttons), steel.png 1024 steel, brass.png 1024 brass
 const { execFileSync } = require('child_process');
 const [, , file, side, kind] = process.argv;
+const bare = {
+  steel: { light: [222, 230, 236], dark: [8, 10, 13], scratch: [232, 238, 242], stain: [92, 58, 36], stained: 0.2, brushed: 0.42 },
+  brass: { light: [255, 226, 130], dark: [24, 18, 2], scratch: [255, 240, 180], stain: [48, 36, 10], stained: 0.22, brushed: 0.09 },
+}[kind];
 const N = +side, chips = kind === 'chips', share = N / 1024;
 
 let seed = 20261226;
@@ -43,17 +48,18 @@ const grime = sum([noise(4), 0.35], [noise(9), 0.3], [noise(21), 0.2], [noise(47
 const worn = sum([noise(5), 0.45], [noise(12), 0.3], [noise(33), 0.25]);
 const ragged = sum([noise(70), 0.4], [noise(160), 0.35], [noise(380), 0.25]);
 const damp = sum([noise(6), 0.5], [noise(17), 0.3], [noise(55), 0.2]);
-const grain = noise(1024), brush = noise(24, 512), blotch = sum([noise(120), 0.5], [noise(300), 0.5]);
+const grain = noise(1024), brush = bare ? sum([noise(7, 1024), 0.6], [noise(40, 700), 0.4]) : noise(24, 512), blotch = sum([noise(120), 0.5], [noise(300), 0.5]);
 
 // Paint: lighter and darker patches with a fine grain.
 everywhere((x, y) => {
-  const m = (grime(x, y) - 0.5) * 0.75 + (grain(x, y) - 0.5) * 0.13 + (brush(x, y) - 0.5) * 0.05;
-  if (m > 0) over(x, y, [185, 190, 150], Math.min(0.28, m * 0.5));
-  else over(x, y, [6, 8, 3], Math.min(0.5, -m * 1.3));
+  const m = (grime(x, y) - 0.5) * 0.75 + (grain(x, y) - 0.5) * 0.13 + (brush(x, y) - 0.5) * (bare ? bare.brushed : 0.05);
+  if (m > 0) over(x, y, bare ? bare.light : [185, 190, 150], Math.min(0.28, m * 0.5));
+  else over(x, y, bare ? bare.dark : [6, 8, 3], Math.min(0.5, -m * 1.3));
 });
 
 const rusty = (x, y) => {
   const t = blotch(x, y);
+  if (bare) return bare.stain.map((c) => c * (0.6 + 0.8 * t));
   return [70 + 85 * t, 34 + 44 * t, 14 + 20 * t];
 };
 const chipped = (x, y) => ragged(x, y) + (worn(x, y) - 0.5) * 0.75;
@@ -61,14 +67,14 @@ const BARE = 0.95;
 
 // Rust: stains where it is damp, darker around bare metal.
 everywhere((x, y) => {
-  const stain = clamp((damp(x, y) + (ragged(x, y) - 0.5) * 0.7 - 0.76) * 4) * (chips ? 0.42 : 0.25);
+  const stain = clamp((damp(x, y) + (ragged(x, y) - 0.5) * 0.7 - 0.76) * 4) * (bare ? bare.stained : chips ? 0.42 : 0.25);
   const rim = chips ? clamp((chipped(x, y) - BARE + 0.13) * 9) * 0.75 : 0;
   const a = Math.max(stain, rim) * (0.55 + 0.45 * grain(x, y));
   if (a > 0.01) over(x, y, rusty(x, y), a);
 });
 
 // One scratch: the hand is not steady, the pressure comes and goes, and now and then it jumps.
-const STEEL = [198, 200, 178], DEEP = [9, 10, 5];
+const STEEL = bare ? bare.scratch : [198, 200, 178], DEEP = [9, 10, 5];
 const scratch = (x, y, length, width, strength, { angle = R() * 6.283, rust = 0, dark = false } = {}) => {
   const hit = new Map();
   // However long, it turns by no more than this.
@@ -121,7 +127,7 @@ often(16, (x, y) => {
   }
 });
 // Single ones that somebody remembers.
-often(chips ? 60 : 44, (x, y) => scratch(x, y, 30 + 300 * R() ** 2, between(0.5, 1.4), between(0.3, 0.75), { rust: R() < 0.4 ? 1 : 0 }));
+often(kind ? 60 : 44, (x, y) => scratch(x, y, 30 + 300 * R() ** 2, between(0.5, 1.4), between(0.3, 0.75), { rust: R() < 0.4 ? 1 : 0 }));
 if (chips) often(9, (x, y) => scratch(x, y, between(25, 130), between(1.6, 2.6), 0.75, { rust: 1 }));
 
 // Paint has come off down to the metal.
@@ -130,8 +136,8 @@ if (chips) everywhere((x, y) => {
   if (v > BARE - 0.03) over(x, y, [18, 13, 7], clamp((v - BARE + 0.03) / 0.025) * 0.5);
   if (v <= BARE) return;
   const g = grain(y, x) * 45, t = clamp((blotch(x, y) - 0.45) * 5);
-  const bare = [122 + g, 122 + g, 106 + g].map((c, i) => c * (1 - t) + rusty(x, y)[i] * t);
-  over(x, y, bare, clamp((v - BARE) / 0.02) * 0.6);
+  const steel = [122 + g, 122 + g, 106 + g].map((c, i) => c * (1 - t) + rusty(x, y)[i] * t);
+  over(x, y, steel, clamp((v - BARE) / 0.02) * 0.6);
 });
 
 const out = Buffer.alloc(N * N * 4);
