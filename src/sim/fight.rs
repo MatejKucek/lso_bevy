@@ -13,7 +13,7 @@ use super::sight::{Search, Sight, Spot, Stand};
 use super::smoke::Smoke;
 use super::travel::{Mode, Order, Route, between, turn};
 use super::units::{DT, Domain, UnitKind};
-use super::weapons::{Armor, Flight, Launch, Weapon, WeaponDef, layer};
+use super::weapons::{Armor, Flight, Launch, SLOTS, Weapon, WeaponDef, layer};
 use super::works::garrison::Shelter;
 use super::{
     Building, Death, Events, Facing, HEALTH_UNIT, Health, Height, Land, OWNERS, Pos, Prev,
@@ -30,17 +30,17 @@ use std::sync::atomic::Ordering::Relaxed;
 #[derive(Component, Clone, Copy, Default)]
 pub struct Gun {
     /// What each weapon aims at, and which of those are buildings, as bits.
-    pub targets: [Option<Entity>; 4],
+    pub targets: [Option<Entity>; SLOTS],
     built: u8,
     /// Shots left of the salvo that is being fired.
     salvo: u8,
     /// It fires at a place and has to keep its barrel on it.
     pub shells: bool,
     /// Ticks until each weapon's next shot, and what it is loaded with.
-    pub reload: [u16; 4],
-    pub ammo: [Ammo; 4],
+    pub reload: [u16; SLOTS],
+    pub ammo: [Ammo; SLOTS],
     /// What an aircraft has left.
-    pub rounds: [u8; 4],
+    pub rounds: [u8; SLOTS],
     /// What it has been told to attack.
     pub prey: Option<Target>,
     /// What an aircraft flies at by itself.
@@ -62,7 +62,7 @@ impl Gun {
     /// Forgets what it was to attack.
     pub fn stop(&mut self) {
         self.prey = None;
-        self.targets = [None; 4];
+        self.targets = [None; SLOTS];
     }
 
     /// Loads all weapons that take this with it, which takes as long as after a shot.
@@ -130,7 +130,7 @@ struct Shooter<'a> {
     y: f32,
     /// Of an aircraft, above the ground.
     height: f32,
-    weapons: &'a [Weapon; 4],
+    weapons: &'a [Weapon; SLOTS],
     velocity: Vec2,
     /// Radians per second of the turret.
     aim: f32,
@@ -625,7 +625,7 @@ pub fn aim_and_fire(
                         _ => false,
                     };
                     if idle {
-                        gun.targets = [None; 4];
+                        gun.targets = [None; SLOTS];
                         gun.shells = false;
                         return None;
                     }
@@ -667,6 +667,8 @@ pub fn aim_and_fire(
         if def.weapon == Weapon::None || !b.done {
             continue;
         }
+        let mut weapons = [Weapon::None; SLOTS];
+        weapons[0] = def.weapon;
         let gun = gun.bypass_change_detection();
         let skill = Skill {
             range: skills.powers.of(b.owner, Stat::FortRange),
@@ -679,7 +681,7 @@ pub fn aim_and_fire(
             at: b.at,
             y: land.terrain.top(b.at) + def.roof + 1.0,
             height: 0.0,
-            weapons: &[def.weapon, Weapon::None, Weapon::None, Weapon::None],
+            weapons: &weapons,
             velocity: Vec2::ZERO,
             aim: 100.0,
             flies: false,

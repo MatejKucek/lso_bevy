@@ -7,6 +7,7 @@ pub mod camera;
 pub mod designer;
 pub mod ferries;
 pub mod flight;
+pub mod gallery;
 pub mod groups;
 pub mod hud;
 pub mod keys;
@@ -20,6 +21,7 @@ pub mod operations;
 pub mod orbital;
 pub mod overlays;
 pub mod panel;
+pub mod presets;
 pub mod score;
 pub mod select;
 pub mod ui;
@@ -77,7 +79,7 @@ impl Plugin for GamePlugin {
             panel::setup,
             minimap::setup,
             bar::setup,
-            (groups::setup, operations::setup),
+            (groups::setup, operations::setup, designer::setup),
             alerts::setup,
             works::setup,
             overlays::setup,
@@ -102,11 +104,21 @@ impl Plugin for GamePlugin {
             .init_resource::<lines::Sketch>()
             .init_resource::<operations::Fresh>()
             .init_resource::<designer::Bench>()
+            .init_resource::<gallery::Gallery>()
             .init_resource::<works::Open>()
             .init_resource::<overlays::Layers>()
             .init_resource::<nation::Open>()
             .init_resource::<orbital::Space>()
-            .add_systems(Startup, camera::setup)
+            .add_systems(Startup, (camera::setup, ui::load))
+            .add_systems(
+                PostUpdate,
+                (
+                    ui::scratch.before(bevy::ui::UiSystems::Prepare),
+                    ui::cut.after(bevy::ui::UiSystems::PostLayout),
+                    ui::skin,
+                    ui::hide_tags,
+                ),
+            )
             .add_systems(OnEnter(Stage::Match), (fresh, panels).chain())
             .add_systems(OnExit(Stage::Match), menu::leave)
             .add_systems(OnExit(Stage::Menu), menu::clear)
@@ -119,6 +131,7 @@ impl Plugin for GamePlugin {
                     (menu::set_up, menu::arrive, menu::setup_screen)
                         .chain()
                         .run_if(in_state(Stage::Menu)),
+                    ui::ink.run_if(in_state(Stage::Menu)),
                 )
                     .chain()
                     .before(Controls),
@@ -127,7 +140,14 @@ impl Plugin for GamePlugin {
                 Update,
                 (
                     receive,
-                    (keys::help, menu::open, menu::act).chain(),
+                    (
+                        designer::keys.run_if(free),
+                        (designer::act, gallery::fetch),
+                        keys::help,
+                        menu::open,
+                        menu::act,
+                    )
+                        .chain(),
                     (
                         panel::choose,
                         works::press,
@@ -144,7 +164,7 @@ impl Plugin for GamePlugin {
                         (lines::draw, layouts::place),
                         (works::draw, orbital::aim).chain(),
                         bar::act,
-                        (groups::act, designer::act, operations::act),
+                        (groups::act, operations::act),
                         select::seek,
                         alerts::jump,
                         overlays::press,
@@ -164,7 +184,7 @@ impl Plugin for GamePlugin {
                         works::write,
                         nation::write,
                         (orbital::show, orbital::write),
-                        hud::write,
+                        (hud::count, hud::hint, hud::write),
                         minimap::draw,
                         (bar::write, designer::write, operations::write),
                         (
@@ -178,6 +198,7 @@ impl Plugin for GamePlugin {
                         alerts::show,
                         menu::show,
                     ),
+                    ui::ink,
                 )
                     .chain()
                     .in_set(Controls)
@@ -200,4 +221,47 @@ fn receive(time: Res<Time<Real>>, runner: Res<Runner>, mut battle: ResMut<Battle
         }
     }
     battle.share = battle.share.min(1.0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two queries of a system that want to change the same thing are only found when it runs for the first time.
+    #[test]
+    fn no_system_gets_in_its_own_way() {
+        let mut world = World::new();
+        macro_rules! ready {
+            ($($system:expr),* $(,)?) => {
+                $(IntoSystem::into_system($system).initialize(&mut world);)*
+            };
+        }
+        ready!(
+            ui::scratch,
+            ui::cut,
+            ui::skin,
+            ui::hide_tags,
+            ui::touch,
+            ui::ink,
+            hud::count,
+            hud::hint,
+            hud::write,
+            bar::write,
+            groups::write,
+            alerts::show,
+            overlays::press,
+            panel::choose,
+            panel::write,
+            designer::keys,
+            designer::act,
+            designer::write,
+            gallery::fetch,
+            works::press,
+            works::write,
+            nation::write,
+            orbital::write,
+            operations::write,
+            minimap::point,
+        );
+    }
 }

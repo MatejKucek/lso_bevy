@@ -25,6 +25,7 @@ use super::ships::Helm;
 use super::transport::{self, Lift};
 use super::travel::{Mode, Order, Route};
 use super::units::{Domain, UnitKind};
+use super::weapons::SLOTS;
 use super::work::Work;
 use super::works::{self, Job, territory::Territory};
 use super::{Building, Events, Land, Pos, Relations, Sea, Unit};
@@ -933,7 +934,7 @@ fn arrange(
             route[row] = Route::NEW;
             gun[row].prey = None;
             if mode == Mode::Move {
-                gun[row].targets = [None; 4];
+                gun[row].targets = [None; SLOTS];
             }
         }
     }

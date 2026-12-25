@@ -3,7 +3,7 @@
 
 use super::camera::Rig;
 use super::select::Pointer;
-use super::{Battle, PLAYER, orbital};
+use super::{Battle, PLAYER, orbital, ui};
 use crate::render::units::COLORS;
 use crate::sim::OWNERS;
 use crate::sim::terrain::Terrain;
@@ -14,8 +14,10 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::window::PrimaryWindow;
 
 /// Pixels along the side.
-pub const SIDE: usize = 256;
-pub const MARGIN: f32 = 12.0;
+pub const SIDE: usize = 208;
+/// The metal around it, and how wide both are.
+const FRAME: f32 = 4.0;
+pub const PLATE: f32 = SIDE as f32 + 2.0 * FRAME;
 /// Seconds between two pictures. In each of them some rows of the land are made anew, since somebody may have dug
 /// there; all at once would hold up the frame.
 const EVERY: f32 = 0.08;
@@ -36,9 +38,6 @@ pub struct Minimap {
     dragged: bool,
 }
 
-#[derive(Component)]
-pub struct Corner;
-
 pub fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
     let size = Extent3d {
         width: SIDE as u32,
@@ -52,20 +51,23 @@ pub fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
         TextureFormat::Rgba8UnormSrgb,
         RenderAssetUsages::default(),
     ));
-    commands.spawn((
-        Corner,
-        ImageNode::new(picture.clone()),
-        Node {
-            position_type: PositionType::Absolute,
-            left: px(MARGIN - 2.0),
-            bottom: px(MARGIN - 2.0),
-            width: px(SIDE as f32 + 4.0),
-            height: px(SIDE as f32 + 4.0),
-            border: UiRect::all(px(2)),
-            ..default()
-        },
-        BorderColor::all(Color::srgba(0.35, 0.42, 0.48, 0.9)),
-    ));
+    let frame = Node {
+        position_type: PositionType::Absolute,
+        left: px(0),
+        bottom: px(0),
+        padding: UiRect::all(px(FRAME)),
+        ..default()
+    };
+    let node = Node {
+        width: px(SIDE as f32),
+        height: px(SIDE as f32),
+        ..default()
+    };
+    // It is no wall: a click on the map is meant for the land.
+    commands
+        .spawn(ui::plate(frame))
+        .remove::<ui::Wall>()
+        .with_child((ImageNode::new(picture.clone()), node));
     commands.insert_resource(Minimap {
         picture,
         land: Vec::new(),
@@ -111,15 +113,22 @@ impl Fit {
 /// What lies beside the map.
 pub const BESIDE: [u8; 4] = [10, 12, 14, 255];
 
+/// Where the picture begins in the window.
+pub fn corner(window: &Window, scale: f32) -> Vec2 {
+    let (frame, side) = (FRAME * scale, SIDE as f32 * scale);
+    vec2(frame, window.height() - frame - side)
+}
+
 /// Place in the world under this point of the window, if that is on the map.
-fn under(window: &Window, at: Vec2, size: Vec2) -> Option<Vec2> {
-    let corner = vec2(MARGIN, window.height() - MARGIN - SIDE as f32);
-    Fit::new(size, SIDE).place(at - corner)
+fn under(window: &Window, scale: f32, at: Vec2, size: Vec2) -> Option<Vec2> {
+    let corner = corner(window, scale);
+    Fit::new(size, SIDE).place((at - corner) / scale)
 }
 
 /// On the map the pointer is where the map says, and the left button moves the camera.
 pub fn point(
     window: Option<Single<&Window, With<PrimaryWindow>>>,
+    scale: Res<UiScale>,
     buttons: Res<ButtonInput<MouseButton>>,
     battle: Res<Battle>,
     mut map: ResMut<Minimap>,
@@ -127,7 +136,7 @@ pub fn point(
     mut rig: Single<&mut Rig>,
 ) {
     let size = battle.terrain.size();
-    let place = window.and_then(|w| under(*w, w.cursor_position()?, size));
+    let place = window.and_then(|w| under(*w, scale.0, w.cursor_position()?, size));
     pointer.on_map = place.is_some();
     if !buttons.pressed(MouseButton::Left) {
         map.dragged = false;

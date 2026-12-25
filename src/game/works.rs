@@ -1,8 +1,8 @@
 //! Roads, walls, trenches and level land, which are drawn with the mouse; the market (M); and the card of the
 //! chosen building.
 
-use super::panel::{CARD, FAINT, HOVERED, LACKING, ON, TEXT, card, text};
 use super::select::{Pointer, Selection};
+use super::ui::{self, Button, FAINT, TEXT, Taps, WARM, button, card, plate, put, text, view};
 use super::{Battle, PLAYER};
 use crate::sim::buildings::BuildingKind;
 use crate::sim::orders::Command;
@@ -14,8 +14,6 @@ use crate::sim::works::{Job, level, roads, territory, walls};
 use crate::sim::{Building, HEALTH_UNIT};
 use bevy::math::vec3;
 use bevy::prelude::*;
-use bevy::ui::UiGlobalTransform;
-use bevy::window::PrimaryWindow;
 
 /// Things that are drawn from one place to another.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -303,7 +301,7 @@ pub fn send_in(
     there
 }
 
-#[derive(Component, Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Press {
     /// One load of the good with this number, or people.
     Trade(usize, bool),
@@ -339,9 +337,6 @@ pub enum Words {
     Level(usize, bool),
 }
 
-#[derive(Component)]
-pub struct Sheet;
-
 /// The market sheet is open.
 #[derive(Resource, Default)]
 pub struct Open(pub bool);
@@ -355,8 +350,8 @@ pub fn setup(mut commands: Commands) {
     commands.insert_resource(Open::default());
     let column = Node {
         position_type: PositionType::Absolute,
-        right: px(12),
-        top: px(56),
+        right: px(108),
+        top: px(58),
         flex_direction: FlexDirection::Column,
         align_items: AlignItems::FlexEnd,
         row_gap: px(8),
@@ -366,12 +361,10 @@ pub fn setup(mut commands: Commands) {
         let node = Node {
             flex_direction: FlexDirection::Column,
             padding: UiRect::all(px(8)),
-            border_radius: BorderRadius::all(px(6)),
             display: Display::None,
             ..default()
         };
-        let shade = BackgroundColor(Color::srgba(0.02, 0.03, 0.04, 0.80));
-        (Sheet, when, node, shade)
+        (when, plate(node))
     };
     let line = || Node {
         align_items: AlignItems::Center,
@@ -381,63 +374,53 @@ pub fn setup(mut commands: Commands) {
     let field = |width: f32| card(width, 24.0);
     commands.spawn(column).with_children(|column| {
         column.spawn(sheet(When::Market)).with_children(|sheet| {
-            sheet.spawn(card(464.0, 24.0)).with_child(text(
-                "Market   (M closes it)".into(),
-                15.0,
-                TEXT,
-            ));
+            sheet
+                .spawn(card(464.0, 24.0))
+                .with_child(text("Market   (M closes it)", 15.0, TEXT));
             for (g, name) in NAMES.iter().enumerate() {
                 sheet.spawn(line()).with_children(|row| {
-                    row.spawn(field(54.0))
-                        .with_child(text((*name).into(), 13.0, TEXT));
+                    row.spawn(field(54.0)).with_child(text(*name, 13.0, TEXT));
                     row.spawn(field(48.0))
-                        .with_child((Words::Price(g), text(String::new(), 13.0, FAINT)));
+                        .with_child((Words::Price(g), text("", 13.0, FAINT)));
                     row.spawn(field(84.0))
-                        .with_child((Words::Stock(g), text(String::new(), 13.0, FAINT)));
+                        .with_child((Words::Stock(g), text("", 13.0, FAINT)));
                     for buy in [true, false] {
-                        row.spawn((Press::Trade(g, buy), field(128.0), BackgroundColor(CARD)))
-                            .with_child((Words::Offer(g, buy), text(String::new(), 13.0, TEXT)));
+                        row.spawn((button(ui::Press::Works(Press::Trade(g, buy))), field(128.0)))
+                            .with_child((Words::Offer(g, buy), text("", 13.0, TEXT)));
                     }
                 });
             }
             sheet
                 .spawn(card(464.0, 22.0))
-                .with_child((Words::Runs, text(String::new(), 12.0, FAINT)));
+                .with_child((Words::Runs, text("", 12.0, FAINT)));
             let hint = "Trucks carry it to and from the edge of the map. Shift: five";
             sheet
                 .spawn(card(464.0, 20.0))
-                .with_child(text(hint.into(), 12.0, FAINT));
+                .with_child(text(hint, 12.0, FAINT));
         });
         column.spawn(sheet(When::Own)).with_children(|sheet| {
             sheet
                 .spawn(card(464.0, 24.0))
-                .with_child((Words::Title, text(String::new(), 15.0, TEXT)));
+                .with_child((Words::Title, text("", 15.0, TEXT)));
             sheet
                 .spawn(card(464.0, 22.0))
-                .with_child((Words::State, text(String::new(), 13.0, FAINT)));
+                .with_child((Words::State, text("", 13.0, FAINT)));
             for g in 0..PEOPLE {
                 sheet.spawn((When::Store, line())).with_children(|row| {
                     row.spawn(field(108.0))
-                        .with_child((Words::Goods(g), text(String::new(), 13.0, TEXT)));
+                        .with_child((Words::Goods(g), text("", 13.0, TEXT)));
                     for sell in [false, true] {
                         for by in [-NOTCH, NOTCH] {
                             if by > 0 {
-                                row.spawn(field(100.0)).with_child((
-                                    Words::Level(g, sell),
-                                    text(String::new(), 12.0, FAINT),
-                                ));
+                                row.spawn(field(100.0))
+                                    .with_child((Words::Level(g, sell), text("", 12.0, FAINT)));
                             }
                             let words = if by < 0 { "-" } else { "+" };
                             row.spawn((
-                                Press::Limit(g, sell, by),
+                                button(ui::Press::Works(Press::Limit(g, sell, by))),
                                 field(22.0),
-                                BackgroundColor(CARD),
                             ))
-                            .with_child(text(
-                                words.into(),
-                                13.0,
-                                TEXT,
-                            ));
+                            .with_child(text(words, 13.0, TEXT));
                         }
                     }
                 });
@@ -445,8 +428,8 @@ pub fn setup(mut commands: Commands) {
             let mut buttons = |list: &[(Press, When, &str)]| {
                 sheet.spawn(line()).with_children(|row| {
                     for (press, when, words) in list {
-                        row.spawn((*press, *when, field(150.0), BackgroundColor(CARD)))
-                            .with_child(text((*words).into(), 13.0, TEXT));
+                        row.spawn((button(ui::Press::Works(*press)), *when, field(150.0)))
+                            .with_child(text(*words, 13.0, TEXT));
                     }
                 });
             };
@@ -469,25 +452,17 @@ fn chosen(state: &Snapshot, selection: &Selection) -> Option<(Entity, Building, 
     all.find(|b| b.0 == id && b.1.owner == PLAYER).copied()
 }
 
-/// Mouse and keys on the sheets. The rest of the game does not see clicks on them.
+/// Mouse and keys on the sheets.
 pub fn press(
     keys: Res<ButtonInput<KeyCode>>,
-    buttons: Res<ButtonInput<MouseButton>>,
-    window: Option<Single<&Window, With<PrimaryWindow>>>,
+    taps: Res<Taps>,
     battle: Res<Battle>,
     runner: Res<Runner>,
     selection: Res<Selection>,
-    mut pointer: ResMut<Pointer>,
     mut open: ResMut<Open>,
-    sheets: Query<(&ComputedNode, &UiGlobalTransform), With<Sheet>>,
-    mut parts: Query<(
-        &Press,
-        &ComputedNode,
-        &UiGlobalTransform,
-        &mut BackgroundColor,
-    )>,
+    mut buttons: Query<&mut Button>,
 ) {
-    if keys.just_pressed(KeyCode::KeyM) {
+    if keys.just_pressed(KeyCode::KeyM) || taps.has(ui::Press::Market) {
         open.0 = !open.0;
     }
     if keys.just_pressed(KeyCode::Escape) {
@@ -495,35 +470,26 @@ pub fn press(
     }
     let state = &battle.snapshot;
     let building = chosen(state, &selection);
+    for mut button in &mut buttons {
+        let care = |has: fn(&Building) -> bool| building.is_some_and(|b| has(&b.1));
+        let on = match button.press {
+            ui::Press::Market => open.0,
+            ui::Press::Works(Press::Mend) => care(|b| b.care.mend),
+            ui::Press::Works(Press::First) => care(|b| b.care.first),
+            _ => continue,
+        };
+        if button.on != on {
+            button.on = on;
+        }
+    }
     if !open.0 && building.is_none() {
         return;
     }
     let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
-    let at = window.and_then(|w| w.physical_cursor_position());
-    let hit = |node: &ComputedNode, place: &UiGlobalTransform| {
-        node.size().min_element() > 0.0 && at.is_some_and(|at| node.contains_point(*place, at))
-    };
-    pointer.on_panel |= sheets.iter().any(|(node, place)| hit(node, place));
-    let mut pressed = None;
-    for (press, node, place, mut color) in &mut parts {
-        let over = hit(node, place);
-        if over && buttons.just_pressed(MouseButton::Left) {
-            pressed = Some(*press);
-        }
-        let on = building.is_some_and(|(_, b, _)| match press {
-            Press::Mend => b.care.mend,
-            Press::First => b.care.first,
-            _ => false,
-        });
-        let shade = if on {
-            ON
-        } else if over {
-            HOVERED
-        } else {
-            CARD
-        };
-        color.set_if_neq(BackgroundColor(shade));
-    }
+    let mut pressed = taps.list.iter().find_map(|t| match t.press {
+        ui::Press::Works(press) if !t.right => Some(press),
+        _ => None,
+    });
     if keys.just_pressed(KeyCode::Delete) {
         pressed = Some(if shift {
             Press::WholeWall
@@ -681,23 +647,18 @@ pub fn write(
             When::Wall => b.is_some_and(|b| b.kind.is_wall()),
             When::Post => b.is_some_and(|b| b.done && b.kind.is_post()),
         };
-        let display = if on { Display::Flex } else { Display::None };
-        if node.display != display {
-            node.display = display;
-        }
+        view(&mut node, on);
     }
     if !open.0 && building.is_none() {
         return;
     }
     for (what, mut text, mut color) in &mut words {
         let (new, lacking) = say(*what, state, building.as_ref());
-        if text.0 != new {
-            text.0 = new;
-        }
+        put(&mut text, new);
         let usual = match what {
             Words::Offer(..) | Words::Title | Words::Goods(_) => TEXT,
             _ => FAINT,
         };
-        color.set_if_neq(TextColor(if lacking { LACKING } else { usual }));
+        color.set_if_neq(TextColor(if lacking { WARM } else { usual }));
     }
 }

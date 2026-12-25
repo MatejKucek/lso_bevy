@@ -1,14 +1,17 @@
-//! News for the player (`UiAlerts.cs`, `AlertFeed.cs`): a list at the left; a click or Backspace goes there.
+//! News for the player (`UiAlerts.cs`, `AlertFeed.cs`): a list at the upper left; a click or Backspace goes there.
 
 use super::camera::Rig;
-use super::ui::{LIVELY, Press, TEXT, Taps, WARM, button, card, text};
+use super::ui::{
+    ALARM, Face, Icon, LIVELY, Picture, Press, TEXT, Taps, WARM, bold, button, cell, column, icon,
+    one_line, put, view,
+};
 use super::{Battle, PLAYER};
 use crate::sim::HEALTH_UNIT;
 use bevy::ecs::entity::EntityHashMap;
 use bevy::prelude::*;
 
 /// Lines in the list, and how long each stays.
-const LINES: usize = 7;
+const LINES: usize = 5;
 const STAYS: f32 = 14.0;
 /// The same thing at the same place is told again after so many seconds only.
 const QUIET: f32 = 12.0;
@@ -124,60 +127,80 @@ pub fn jump(
 
 #[derive(Component)]
 pub struct Line(usize);
+/// What has happened, and how often.
 #[derive(Component)]
-pub struct LineText(usize);
+pub struct LineText(usize, bool);
+#[derive(Component)]
+pub struct Sign(usize);
 
 pub fn setup(mut commands: Commands, mut alerts: ResMut<Alerts>) {
     *alerts = Alerts::default();
-    commands
-        .spawn(Node {
-            position_type: PositionType::Absolute,
-            left: px(8),
-            top: px(112),
-            flex_direction: FlexDirection::Column,
-            align_items: AlignItems::Start,
-            ..default()
-        })
-        .with_children(|list| {
-            for i in 0..LINES {
-                let node = Node {
-                    display: Display::None,
-                    ..card(0.0, 26.0)
-                };
-                list.spawn((Line(i), button(Press::Alert(i)), node))
-                    .with_child((LineText(i), text("", 14.0, TEXT)));
-            }
-        });
+    let place = Node {
+        position_type: PositionType::Absolute,
+        left: px(116),
+        top: px(8),
+        ..column(4.0)
+    };
+    commands.spawn(place).with_children(|list| {
+        for i in 0..LINES {
+            let node = Node {
+                display: Display::None,
+                padding: UiRect::axes(px(10), px(0)),
+                column_gap: px(9),
+                ..cell(256.0, 34.0)
+            };
+            list.spawn((Line(i), button(Press::Alert(i)), ALARM, node))
+                .with_children(|line| {
+                    line.spawn((Sign(i), icon(Icon::Warn, 18.0, WARM)));
+                    let grow = Node {
+                        flex_grow: 1.0,
+                        flex_basis: px(0),
+                        overflow: Overflow::clip(),
+                        ..default()
+                    };
+                    line.spawn(grow).with_child((
+                        LineText(i, false),
+                        bold("", 16.0, TEXT),
+                        one_line(),
+                    ));
+                    line.spawn((LineText(i, true), bold("", 16.0, TEXT), one_line()));
+                });
+        }
+    });
 }
 
 pub fn show(
     alerts: Res<Alerts>,
-    mut lines: Query<(&Line, &mut Node)>,
-    mut texts: Query<(&LineText, &mut Text, &mut TextColor)>,
+    mut lines: Query<(&Line, &mut Node, &mut Face)>,
+    mut signs: Query<(&Sign, &mut ImageNode)>,
+    mut texts: Query<(&LineText, &mut Text)>,
 ) {
     let line = |i: usize| alerts.list.iter().rev().nth(i);
-    for (i, mut node) in &mut lines {
-        let display = if line(i.0).is_some() {
-            Display::Flex
-        } else {
-            Display::None
-        };
-        if node.display != display {
-            node.display = display;
+    for (i, mut node, mut face) in &mut lines {
+        let alert = line(i.0);
+        view(&mut node, alert.is_some());
+        if let Some(alert) = alert {
+            face.set_if_neq(if alert.bad { ALARM } else { Face::default() });
         }
     }
-    for (i, mut text, mut color) in &mut texts {
+    for (i, mut image) in &mut signs {
         let Some(alert) = line(i.0) else { continue };
-        let words = match alert.count {
-            1 => alert.words.clone(),
-            n => format!("{} x{n}", alert.words),
+        let (sign, color) = if alert.bad {
+            (Icon::Warn, WARM)
+        } else {
+            (Icon::Check, LIVELY)
         };
-        if text.0 != words {
-            text.0 = words;
+        let part = Some(Picture::from(sign).part);
+        if image.rect != part {
+            (image.rect, image.color) = (part, color);
         }
-        let shade = if alert.bad { WARM } else { LIVELY };
-        color.set_if_neq(TextColor(
-            shade.with_alpha((STAYS - alert.age).clamp(0.2, 1.0)),
-        ));
+    }
+    for (i, mut text) in &mut texts {
+        let Some(alert) = line(i.0) else { continue };
+        match (i.1, alert.count) {
+            (false, _) => put(&mut text, alert.words.as_str()),
+            (true, 1) => put(&mut text, ""),
+            (true, n) => put(&mut text, format!("x{n}")),
+        }
     }
 }

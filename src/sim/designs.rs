@@ -3,7 +3,7 @@
 
 use super::OWNERS;
 use super::units::{Category, Chassis, Class, Domain, Goods, UnitKind};
-use super::weapons::Weapon;
+use super::weapons::{SLOTS, Weapon};
 use bevy::prelude::*;
 
 /// Equipment that takes one of the places inside.
@@ -71,7 +71,7 @@ impl Module {
 pub struct Design {
     pub chassis: Chassis,
     /// The most important first.
-    pub weapons: [Weapon; 4],
+    pub weapons: [Weapon; SLOTS],
     pub modules: [Option<Module>; 2],
 }
 
@@ -79,7 +79,7 @@ impl Design {
     pub fn bare(chassis: Chassis) -> Self {
         Self {
             chassis,
-            weapons: [Weapon::None; 4],
+            weapons: [Weapon::None; SLOTS],
             modules: [None; 2],
         }
     }
@@ -87,7 +87,7 @@ impl Design {
     /// How many weapons and pieces of equipment it has room for.
     pub fn room(&self) -> (usize, usize) {
         let class = self.chassis.def().class;
-        (class.mounts().min(4), class.extras().min(2))
+        (class.mounts().min(SLOTS), class.extras().min(2))
     }
 
     pub fn armed(&self) -> impl Iterator<Item = Weapon> {
@@ -110,7 +110,7 @@ impl Design {
     pub fn disarm(&mut self, weapon: Weapon) {
         if let Some(i) = self.weapons.iter().rposition(|w| *w == weapon) {
             self.weapons[i..].rotate_left(1);
-            self.weapons[3] = Weapon::None;
+            self.weapons[SLOTS - 1] = Weapon::None;
         }
     }
 
@@ -210,13 +210,48 @@ pub fn weapons(chassis: Chassis) -> &'static [Weapon] {
             Torpedo,
             DepthCharge,
             StrikeDrone,
+            Cruise,
             Icbm,
         ],
-        (_, Domain::Deep, _) => &[Torpedo, DepthCharge, AntiAir, Icbm],
-        (.., Class::Vtol) => &[AirToAir, AntiTank, StrafeGun, GlideBomb, Bombs],
-        (.., Class::Bomber) => &[AirToAir, AirToGround, GlideBomb, Icbm],
-        (.., Class::HeavyPlane) => &[AirToAir, AirToGround, GlideBomb, Torpedo, DepthCharge],
-        _ => &[AirToAir, AirToGround, StrafeGun, StrafeRockets, GlideBomb],
+        (_, Domain::Deep, _) => &[Torpedo, DepthCharge, AntiAir, AntiShip, Cruise, Icbm],
+        (.., Class::Vtol) => &[
+            AirToAir,
+            AirToGround,
+            AntiTank,
+            AntiShip,
+            StrafeGun,
+            StrafeRockets,
+            GlideBomb,
+            Bombs,
+        ],
+        (.., Class::Bomber) => &[
+            AirToAir,
+            AirToGround,
+            AntiShip,
+            AntiRadar,
+            Cruise,
+            GlideBomb,
+            Icbm,
+        ],
+        (.., Class::HeavyPlane) => &[
+            AirToAir,
+            AirToGround,
+            AntiShip,
+            AntiRadar,
+            Cruise,
+            GlideBomb,
+            Torpedo,
+            DepthCharge,
+        ],
+        _ => &[
+            AirToAir,
+            AirToGround,
+            AntiShip,
+            AntiRadar,
+            StrafeGun,
+            StrafeRockets,
+            GlideBomb,
+        ],
     }
 }
 
@@ -228,36 +263,74 @@ pub fn category(chassis: Chassis) -> Category {
 
 #[derive(Clone, Debug)]
 pub enum Job {
-    Keep { owner: u8, design: Design },
-    Drop { owner: u8, kind: UnitKind },
+    /// Adds it to the list under a name, or puts it in the place of another one.
+    Keep {
+        owner: u8,
+        design: Design,
+        name: String,
+        instead: Option<UnitKind>,
+    },
+    Drop {
+        owner: u8,
+        kind: UnitKind,
+    },
 }
 
 /// What each side has put together, oldest first.
 #[derive(Resource, Default, Clone)]
 pub struct Designs {
     pub own: [Vec<UnitKind>; OWNERS],
+    /// What the side calls them, in the same order.
+    names: [Vec<String>; OWNERS],
 }
 
 /// Designs a side can have.
-pub const MOST: usize = 16;
+pub const MOST: usize = 54;
 /// Goods a factory has room for.
 const ROOM: Goods = [200; 3];
 
 impl Designs {
+    /// What this side calls a kind of unit.
+    pub fn name(&self, owner: u8, kind: UnitKind) -> &str {
+        let own = self.own[owner as usize].iter().position(|k| *k == kind);
+        own.map_or(kind.def().name, |i| &self.names[owner as usize][i])
+    }
+
     pub fn carry_out(&mut self, job: Job) {
         match job {
-            Job::Keep { owner, design } => {
+            Job::Keep {
+                owner,
+                design,
+                name,
+                instead,
+            } => {
                 let own = &mut self.own[owner as usize];
-                if own.len() < MOST
-                    && let Some(kind) = UnitKind::own(&design)
-                    && !own.contains(&kind)
-                    && kind.def().cost.goods.iter().zip(ROOM).all(|(n, r)| *n <= r)
-                {
-                    own.push(kind);
+                let names = &mut self.names[owner as usize];
+                let Some(kind) = UnitKind::own(&design) else {
+                    return;
+                };
+                if !kind.def().cost.goods.iter().zip(ROOM).all(|(n, r)| *n <= r) {
+                    return;
+                }
+                let place = |k| own.iter().position(|o| *o == k);
+                match (place(kind), instead.and_then(place)) {
+                    // The same parts again: only the name is new.
+                    (Some(i), _) => names[i] = name,
+                    (_, Some(i)) => (own[i], names[i]) = (kind, name),
+                    _ if own.len() < MOST => {
+                        own.push(kind);
+                        names.push(name);
+                    }
+                    _ => {}
                 }
             }
             // Those that have been made or ordered stay what they are.
-            Job::Drop { owner, kind } => self.own[owner as usize].retain(|k| *k != kind),
+            Job::Drop { owner, kind } => {
+                if let Some(i) = self.own[owner as usize].iter().position(|k| *k == kind) {
+                    self.own[owner as usize].remove(i);
+                    self.names[owner as usize].remove(i);
+                }
+            }
         }
     }
 }

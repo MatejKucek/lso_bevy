@@ -563,7 +563,10 @@ fn land(sheet: &mut ChildSpawnerCommands, setup: &Setup, shown: &Shown, picture:
                 let mut mark = image.spawn((
                     button(Press::Menu(Choice::Place(place))),
                     node,
-                    BorderColor::all(color),
+                    ui::Face {
+                        edge: color,
+                        ..default()
+                    },
                     Tip(tip.into()),
                 ));
                 if let Some(owner) = owner {

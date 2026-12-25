@@ -90,7 +90,7 @@ pub fn setup(mut commands: Commands) {
     let bar = Node {
         position_type: PositionType::Absolute,
         width: percent(100),
-        top: px(52),
+        top: px(58),
         justify_content: JustifyContent::Center,
         ..default()
     };

@@ -665,26 +665,17 @@ pub struct Flag(usize);
 
 const WIDE: f32 = 560.0;
 
-/// The button at the top that opens the sheet.
-pub fn opener(row: &mut ChildSpawnerCommands) {
-    let press = Press::Orbital(Act::Open);
-    let tip = "Launch pads and satellites (K)";
-    row.spawn((button(press), card(0.0, 26.0), Tip(tip.into())))
-        .with_child(text("Orbit", 14.0, TEXT));
-}
-
 pub fn setup(mut commands: Commands) {
     commands.insert_resource(Space::default());
     let frame = Node {
         position_type: PositionType::Absolute,
         width: percent(100),
         top: px(58),
-        padding: UiRect::right(px(8)),
+        padding: UiRect::right(px(108)),
         justify_content: JustifyContent::End,
         display: Display::None,
         ..default()
     };
-    let shade = BackgroundColor(Color::srgba(0.02, 0.03, 0.04, 0.88));
     let key = |list: &mut ChildSpawnerCommands, act: Act, words: &str, width: f32, tip: &str| {
         let tip = Tip(tip.to_owned().into());
         list.spawn((button(Press::Orbital(act)), card(width, 24.0), tip))
@@ -764,45 +755,42 @@ pub fn setup(mut commands: Commands) {
     commands
         .spawn((Frame, frame, GlobalZIndex(4)))
         .with_children(|frame| {
-            frame
-                .spawn(ui::sheet())
-                .insert(shade)
-                .with_children(|sheet| {
-                    sheet
-                        .spawn(Node {
-                            justify_content: JustifyContent::SpaceBetween,
-                            ..flat()
-                        })
-                        .with_children(|line| {
-                            line.spawn(card(0.0, 24.0)).with_child(text(
-                                "Orbit   (K closes it)",
-                                15.0,
-                                TEXT,
-                            ));
-                            line.spawn(card(0.0, 24.0))
-                                .with_child((Words::Uplink, text("", 12.0, FAINT)));
-                        });
-                    let grid = Node {
-                        flex_wrap: FlexWrap::Wrap,
-                        width: px(WIDE),
-                        ..default()
-                    };
-                    sheet.spawn(grid).with_children(|grid| {
-                        for payload in Payload::ALL {
-                            let price = payload.price();
-                            let [steel, oil, chips] = price.goods;
-                            let tip = format!(
-                                "{}: {}\n${}, {steel} steel, {oil} oil, {chips} chips, {:.0} s",
-                                price.name, price.about, price.money, price.seconds
-                            );
-                            let act = Act::Build(payload);
-                            key(grid, act, price.name, WIDE / 4.0 - 4.0, &tip);
-                        }
+            frame.spawn(ui::sheet()).with_children(|sheet| {
+                sheet
+                    .spawn(Node {
+                        justify_content: JustifyContent::SpaceBetween,
+                        ..flat()
+                    })
+                    .with_children(|line| {
+                        line.spawn(card(0.0, 24.0)).with_child(text(
+                            "Orbit   (K closes it)",
+                            15.0,
+                            TEXT,
+                        ));
+                        line.spawn(card(0.0, 24.0))
+                            .with_child((Words::Uplink, text("", 12.0, FAINT)));
                     });
-                    rows(sheet, Part::Pads, "Launch pads");
-                    rows(sheet, Part::Own, "Own satellites");
-                    rows(sheet, Part::Others, "Other satellites");
+                let grid = Node {
+                    flex_wrap: FlexWrap::Wrap,
+                    width: px(WIDE),
+                    ..default()
+                };
+                sheet.spawn(grid).with_children(|grid| {
+                    for payload in Payload::ALL {
+                        let price = payload.price();
+                        let [steel, oil, chips] = price.goods;
+                        let tip = format!(
+                            "{}: {}\n${}, {steel} steel, {oil} oil, {chips} chips, {:.0} s",
+                            price.name, price.about, price.money, price.seconds
+                        );
+                        let act = Act::Build(payload);
+                        key(grid, act, price.name, WIDE / 4.0 - 4.0, &tip);
+                    }
                 });
+                rows(sheet, Part::Pads, "Launch pads");
+                rows(sheet, Part::Own, "Own satellites");
+                rows(sheet, Part::Others, "Other satellites");
+            });
         });
 }
 

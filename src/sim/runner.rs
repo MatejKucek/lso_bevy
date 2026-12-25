@@ -25,6 +25,7 @@ use super::terrain::Terrain;
 use super::transport::Lift;
 use super::units::DT;
 use super::vision::{self, Vision};
+use super::weapons::SLOTS;
 use super::work::{Task, Trip, Work, trips};
 use super::works;
 use super::{
@@ -60,7 +61,7 @@ pub struct UnitView {
     pub seen: Seen,
     pub stance: Stance,
     pub rank: u8,
-    pub ammo: [Ammo; 4],
+    pub ammo: [Ammo; SLOTS],
     pub air: AirView,
 }
 
@@ -69,7 +70,7 @@ pub struct UnitView {
 pub struct AirView {
     pub phase: Phase,
     pub duty: Duty,
-    pub rounds: [u8; 4],
+    pub rounds: [u8; SLOTS],
     pub altitude: u16,
     /// Lean to the side and up in 1/`TILT` radians, before and now.
     tilt: [[i16; 2]; 2],

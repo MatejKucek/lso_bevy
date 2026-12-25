@@ -1,11 +1,13 @@
-//! The groups above the map (`GroupBarController.cs`): how strong each is and what it does, and the keys and
+//! The groups at the upper left (`GroupBarController.cs`): how strong each is and what it does, and the keys and
 //! clicks that make, choose and feed them.
 
-use super::minimap::{MARGIN, SIDE};
 use super::select::{Pings, Pointer, Selection};
-use super::ui::{Button, FAINT, LIVELY, Press, TEXT, Taps, Tip, WARM, button, card, text};
+use super::ui::{
+    AMBER, Button, DARK, LIVELY, Press, Skin, TEXT, Taps, Tip, WARM, bold, button, column,
+    one_line, put, row, view,
+};
 use super::{Battle, PLAYER};
-use crate::sim::groups::{Doing, GROUPS, Group, Job, name};
+use crate::sim::groups::{Doing, GROUPS, Group, Job};
 use crate::sim::orders::Command;
 use crate::sim::runner::{Runner, Snapshot};
 use bevy::math::vec3;
@@ -22,64 +24,65 @@ pub struct Strength(usize);
 
 #[derive(Component)]
 pub enum Words {
-    Name(usize),
     Count(usize),
     Lost(usize),
     Doing(usize),
 }
 
+/// The plate all of them lie on.
+#[derive(Component)]
+pub struct Plate;
+
 pub fn setup(mut commands: Commands) {
     let place = Node {
         position_type: PositionType::Absolute,
-        left: px(MARGIN - 2.0),
-        bottom: px(SIDE as f32 + 2.0 * MARGIN),
-        width: px(SIDE as f32 + 8.0),
-        flex_wrap: FlexWrap::WrapReverse,
-        ..default()
+        left: px(0),
+        top: px(0),
+        padding: UiRect::all(px(5)),
+        display: Display::None,
+        ..column(4.0)
     };
     let line = || Node {
         width: percent(100),
         justify_content: JustifyContent::SpaceBetween,
-        ..default()
+        ..row(4.0)
     };
-    commands.spawn(place).with_children(|groups| {
+    commands.spawn((Plate, place)).with_children(|groups| {
         for n in (1..GROUPS).chain([0]) {
             let node = Node {
                 flex_direction: FlexDirection::Column,
                 display: Display::None,
-                ..card(126.0, 46.0)
+                ..Skin::Group.cell()
             };
             let tip = "Selects the group; twice shows it. Right click adds the selection, or what the \
                        selected factory makes";
             groups
-                .spawn((
-                    Chip(n),
-                    button(Press::Group(n)),
-                    node,
-                    Tip(tip.into()),
-                ))
+                .spawn((Chip(n), button(Press::Group(n)), node, Tip(tip.into())))
                 .with_children(|chip| {
                     chip.spawn(line()).with_children(|line| {
-                        line.spawn((Words::Name(n), text("", 13.0, TEXT)));
-                        line.spawn(Node::default()).with_children(|numbers| {
-                            numbers.spawn((Words::Count(n), text("", 13.0, TEXT)));
-                            numbers.spawn((Words::Lost(n), text("", 13.0, WARM)));
-                        });
+                        line.spawn(Node::default())
+                            .with_children(|cap| super::ui::key(cap, &n.to_string()));
+                        line.spawn((Words::Count(n), bold("", 19.0, TEXT), one_line()));
                     });
-                    chip.spawn(Node {
+                    let track = Node {
                         width: percent(100),
-                        height: px(3),
+                        height: px(6),
+                        padding: UiRect::all(px(1)),
                         ..default()
-                    })
-                    .with_child((
+                    };
+                    let full = Node {
+                        width: percent(100),
+                        ..default()
+                    };
+                    chip.spawn((track, BackgroundColor(DARK))).with_child((
                         Strength(n),
-                        Node {
-                            width: percent(100),
-                            ..default()
-                        },
+                        full,
                         BackgroundColor(LIVELY),
                     ));
-                    chip.spawn((Words::Doing(n), text("", 11.0, FAINT)));
+                    chip.spawn(line()).with_children(|line| {
+                        line.spawn((Words::Doing(n), bold("", 14.0, TEXT), one_line()));
+                        line.spawn((Words::Lost(n), bold("", 14.0, WARM), one_line()));
+                    });
                 });
         }
     });
@@ -190,22 +193,19 @@ pub fn act(
     }
 }
 
-/// What the group does, in a few words.
+/// What the group does, in a word.
 fn doing(state: &Snapshot, group: &Group) -> String {
     let mut fronts = state.fronts.all.iter();
     let holds = fronts.any(|f| f.owner == PLAYER && f.group == Some(group.number));
     let mut words = match group.doing {
-        Doing::Waiting if holds => "holds a front",
-        Doing::Waiting => "waits",
-        Doing::Going => "on the way",
-        Doing::Fighting => "fights",
+        Doing::Waiting if holds => "Holding",
+        Doing::Waiting => "Waiting",
+        Doing::Going => "Moving",
+        Doing::Fighting => "Fighting",
     }
     .to_owned();
-    if group.together {
-        words += ", as one";
-    }
     if !group.coming.is_empty() {
-        words += &format!("  +{}", group.coming.len());
+        words = format!("{} come", group.coming.len());
     }
     words
 }
@@ -213,6 +213,7 @@ fn doing(state: &Snapshot, group: &Group) -> String {
 pub fn write(
     battle: Res<Battle>,
     selection: Res<Selection>,
+    mut plate: Single<&mut Node, (With<Plate>, Without<Chip>, Without<Strength>)>,
     mut chips: Query<(&Chip, &mut Node, &mut Button)>,
     mut bars: Query<(&Strength, &mut Node, &mut BackgroundColor), Without<Chip>>,
     mut words: Query<(&Words, &mut Text)>,
@@ -224,39 +225,41 @@ pub fn write(
     let group = |n: usize| state.groups.find(PLAYER, n as u8);
     let whole = chosen(state, &selection);
     let feed = selection.building.and_then(|id| state.groups.feed(id));
+    let mut any = false;
     for (chip, mut node, mut button) in &mut chips {
         let there = group(chip.0).is_some() || !selection.groups[chip.0].is_empty();
-        let display = if there { Display::Flex } else { Display::None };
-        if node.display != display {
-            node.display = display;
-        }
+        view(&mut node, there);
+        any |= there;
         let number = chip.0 as u8;
         let on = whole == Some(number) || feed.is_some_and(|f| f.number == number);
         if button.on != on {
             button.on = on;
         }
     }
+    view(&mut plate, any);
     for (bar, mut node, mut color) in &mut bars {
         let share = group(bar.0).map_or(1.0, |g| g.health);
         let wide = percent((share * 100.0).round());
         if node.width != wide {
             node.width = wide;
         }
-        color.set_if_neq(BackgroundColor(WARM.mix(&LIVELY, share)));
+        let shade = match share {
+            s if s > 0.66 => LIVELY,
+            s if s > 0.33 => AMBER,
+            _ => WARM,
+        };
+        color.set_if_neq(BackgroundColor(shade));
     }
     for (words, mut text) in &mut words {
         let line = match *words {
-            Words::Name(n) => format!("{n} {}", name(n as u8)),
             Words::Count(n) => selection.groups[n].len().to_string(),
             Words::Lost(n) => match group(n).map_or(0, |g| g.lost) {
                 0 => String::new(),
-                lost => format!(" -{lost}"),
+                lost => format!("-{lost}"),
             },
             Words::Doing(n) => group(n).map(|g| doing(state, g)).unwrap_or_default(),
         };
-        if text.0 != line {
-            text.0 = line;
-        }
+        put(&mut text, line);
     }
 }
 

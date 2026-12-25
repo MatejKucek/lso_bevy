@@ -3,7 +3,7 @@
 use super::alerts::Alerts;
 use super::select::Pointer;
 use super::ui::{
-    self, Button, DIM, FAINT, LIVELY, Press, TEXT, Taps, Tip, WARM, button, card, text,
+    self, Button, DIM, FAINT, LIVELY, Metal, Press, TEXT, Taps, Tip, WARM, bold, button, card, text,
 };
 use super::{Battle, PLAYER};
 use crate::render::units::COLORS;
@@ -168,7 +168,7 @@ pub struct Reply(u8);
 #[derive(Component)]
 pub struct Caption(Act);
 
-/// Words on the buttons at the top that open the sheets.
+/// The word on the button that opens the tree.
 #[derive(Component)]
 pub struct Label;
 
@@ -176,30 +176,11 @@ const RADIUS: f32 = 92.0;
 const DOT: f32 = 10.0;
 const SIDE: f32 = 262.0;
 const CELL: Vec2 = Vec2::new(170.0, 27.0);
-/// There is much to read on these sheets, so the battle hardly shows through.
-const SHADE: BackgroundColor = BackgroundColor(Color::srgba(0.02, 0.03, 0.04, 0.94));
 
 fn column() -> Node {
     Node {
         flex_direction: FlexDirection::Column,
         ..default()
-    }
-}
-
-/// The buttons that open the sheets, for the row at the top.
-pub fn openers(row: &mut ChildSpawnerCommands) {
-    let list = [
-        (Page::Research, "Research", "Research and regime (N)"),
-        (Page::Players, "Players", "War, peace, alliances, gifts (U)"),
-    ];
-    for (page, words, tip) in list {
-        let press = Press::Nation(Act::Open(page));
-        let mut opener = row.spawn((button(press), card(0.0, 26.0), Tip(tip.into())));
-        if page == Page::Research {
-            opener.with_child((Label, text(words, 14.0, TEXT)));
-        } else {
-            opener.with_child(text(words, 14.0, TEXT));
-        }
     }
 }
 
@@ -209,7 +190,7 @@ pub fn setup(mut commands: Commands) {
         position_type: PositionType::Absolute,
         width: percent(100),
         top: px(58),
-        padding: UiRect::right(px(8)),
+        padding: UiRect::right(px(108)),
         justify_content: place,
         display: Display::None,
         ..default()
@@ -220,8 +201,7 @@ pub fn setup(mut commands: Commands) {
         .spawn((Frame(Page::Research), frame(right), GlobalZIndex(5)))
         .with_children(|frame| {
             frame
-                .spawn(ui::sheet())
-                .insert(SHADE)
+                .spawn(ui::sheet_of(Metal::Steel))
                 .with_children(|sheet| {
                     sheet.spawn(Node::default()).with_children(|parts| {
                         parts.spawn(column()).with_children(compass);
@@ -232,7 +212,7 @@ pub fn setup(mut commands: Commands) {
     commands
         .spawn((Frame(Page::Players), frame(middle), GlobalZIndex(5)))
         .with_children(|frame| {
-            frame.spawn(ui::sheet()).insert(SHADE).with_children(|sheet| {
+            frame.spawn(ui::sheet()).with_children(|sheet| {
                 sheet
                     .spawn(card(0.0, 26.0))
                     .with_child(text("Players   (U closes it)", 15.0, TEXT));
@@ -293,12 +273,13 @@ fn compass(side: &mut ChildSpawnerCommands) {
                 justify_content: JustifyContent::Center,
                 ..place(
                     middle + way * (RADIUS + 11.0) * Vec2::new(0.84, 1.0) + below,
-                    Vec2::new(90.0, 16.0),
+                    Vec2::new(100.0, 18.0),
                 )
             };
-            field
-                .spawn(label)
-                .with_child(text(format!("{regime:?}"), 12.0, color(regime)));
+            let name = bold(format!("{regime:?}"), 12.0, color(regime));
+            field.spawn(label).with_children(|label| {
+                label.spawn(ui::ground()).with_child(name);
+            });
         }
         for planned in [true, false] {
             let shade = if planned { FAINT } else { TEXT };
@@ -310,9 +291,9 @@ fn compass(side: &mut ChildSpawnerCommands) {
         }
     });
     side.spawn((Words::Regime, words(15.0, TEXT)));
-    side.spawn((Words::Brings, words(12.0, FAINT)));
+    side.spawn((Words::Brings, words(12.0, TEXT)));
     side.spawn((Words::Science, words(14.0, TEXT)));
-    side.spawn((Words::Plan, words(12.0, FAINT)));
+    side.spawn((Words::Plan, words(12.0, TEXT)));
 }
 
 /// One column for each kind of thing, the first steps at the top.
@@ -320,7 +301,7 @@ fn tree(body: &mut ChildSpawnerCommands) {
     body.spawn(Node::default()).with_children(|head| {
         for lane in Lane::ALL {
             head.spawn(card(CELL.x, 24.0))
-                .with_child(text(format!("{lane:?}"), 14.0, FAINT));
+                .with_child(bold(format!("{lane:?}"), 15.0, TEXT));
         }
     });
     for tier in 0..4 {
@@ -342,7 +323,7 @@ fn tree(body: &mut ChildSpawnerCommands) {
     }
     let hint = "Click: research it, and before it whatever it needs. Right click: take it back.";
     body.spawn(card(0.0, 22.0))
-        .with_child(text(hint, 12.0, FAINT));
+        .with_child(text(hint, 12.0, TEXT));
 }
 
 fn perk(list: &mut ChildSpawnerCommands, perk: Perk) {
@@ -370,7 +351,10 @@ fn perk(list: &mut ChildSpawnerCommands, perk: Perk) {
     list.spawn((
         button(Press::Nation(Act::Perk(perk))),
         node,
-        BorderColor::all(color(def.regime)),
+        ui::Face {
+            edge: color(def.regime),
+            ..Metal::Steel.face()
+        },
         Tip(tip.into()),
     ))
     .with_children(|cell| {
@@ -583,8 +567,8 @@ pub fn write(
     let nation = &state.nation.nations.side[PLAYER as usize];
     for mut label in &mut texts.p3() {
         let words = match nation.active {
-            Some(_) => format!("Research {:.0} %", nation.share() * 100.0),
-            None => "Research".into(),
+            Some(_) => format!("N {:.0}%", nation.share() * 100.0),
+            None => "N".into(),
         };
         set(&mut label, words);
     }

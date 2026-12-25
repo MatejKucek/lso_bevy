@@ -289,15 +289,23 @@ const OTHERS: [(&str, &[(&str, &str)]); 4] = [
     (
         "Match",
         &[
-            ("Tab", "makes units"),
-            ("Space", "builds"),
+            (
+                "Tab",
+                "production: a letter takes a unit, Z X C V order 1, 2, 5, 20",
+            ),
+            ("N, B", "there: a new unit of your own, or a change to one"),
+            (
+                "Shift+Z, Shift+X",
+                "there: repeat all orders; this factory makes only one",
+            ),
+            ("Space", "construction: ~ 1 2 3 4 turn the page"),
             ("M", "market"),
             ("N", "research and regime"),
             ("U", "players: war, peace, alliances, gifts"),
             ("K", "launch pads and satellites"),
             ("P, Pause", "stops and goes on"),
             ("+  -", "speed"),
-            ("F1", "this help"),
+            ("F1, Ctrl+F1", "this help, numbers about the program"),
             ("Esc", "cancels, or opens the menu"),
         ],
     ),
@@ -328,7 +336,8 @@ pub fn help(
     shown: Query<Entity, With<Help>>,
 ) {
     let close = keys.just_pressed(KeyCode::Escape);
-    let toggle = keys.any_just_pressed([KeyCode::F1, KeyCode::F12]);
+    let control = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
+    let toggle = !control && keys.any_just_pressed([KeyCode::F1, KeyCode::F12]);
     if let Ok(old) = shown.single() {
         if close || toggle {
             commands.entity(old).despawn();

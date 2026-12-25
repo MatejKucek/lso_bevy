@@ -14,7 +14,7 @@ use super::sight::Sight;
 use super::smoke::{self, Cloud, Smoke};
 use super::travel::{Mode, Order, Route};
 use super::units::{Class, DT, Domain, UnitKind};
-use super::weapons::{Flight, Pass, Warhead, Weapon, WeaponDef, layer};
+use super::weapons::{Flight, Pass, SLOTS, Warhead, Weapon, WeaponDef, layer};
 use super::{
     Building, Events, Health, Height, Land, OWNERS, Pos, Relations, Sea, Seen, Shot, Unit, Vel,
 };
@@ -312,7 +312,7 @@ impl Arsenal<'_, '_> {
                     arms.stance = stance;
                     gun.hold = matches!(stance, Stance::Return | Stance::Hold);
                     if stance != Stance::Free {
-                        gun.targets = [None; 4];
+                        gun.targets = [None; SLOTS];
                     }
                     self.tasks.ambushes |= stance == Stance::Ambush;
                 }

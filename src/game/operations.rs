@@ -57,9 +57,9 @@ pub fn open(battle: &Battle, fresh: &Fresh) -> Option<u8> {
 pub fn setup(mut commands: Commands) {
     let place = Node {
         position_type: PositionType::Absolute,
-        left: px(8),
+        left: px(116),
         // Under the news.
-        top: px(300),
+        top: px(204),
         display: Display::None,
         ..default()
     };

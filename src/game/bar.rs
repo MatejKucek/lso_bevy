@@ -1,32 +1,35 @@
-//! Buttons around the picture (`AbilityBar*.cs`): the kinds of units in the selection, and the orders they can get.
+//! The lower right (`AbilityBar*.cs`): what is selected, and under it the orders that can be given.
 
 use super::arms::Abilities;
+use super::hud::Chosen;
 use super::keys::{ORDERS, Order};
-use super::menu::Choice;
-use super::minimap::{MARGIN, SIDE};
 use super::select::{Pointer, Selection};
-use super::ui::{Button, FAINT, Press, SHEET, TEXT, Taps, Tip, Wall, button, card, text};
+use super::ui::{
+    self, Button, FAINT, Icon, LIT, Part, Parts, Picture, Press, Role, Skin, TEXT, Taps, Tile, Tip,
+    bold, button, cell, column, icon, one_line, picture, plate, put, row, text, view,
+};
 use super::{Battle, PLAYER};
-use crate::sim::runner::Runner;
 use crate::sim::units::{Domain, UnitKind};
 use bevy::prelude::*;
 
-/// Buttons in the row of kinds.
-const KINDS: usize = 14;
+/// Kinds of units there is room for, and orders shown at a time.
+const KINDS: usize = 15;
+const CELLS: usize = 12;
 
 #[derive(Component)]
 pub struct KindChip(usize);
 #[derive(Component)]
 pub struct KindCount(usize);
+#[derive(Component)]
+pub struct KindPicture(usize);
 
-#[derive(Component)]
-pub struct Orders;
-#[derive(Component)]
-pub struct OrderName(Order);
-
-/// Clock and speed at the top right.
-#[derive(Component)]
-pub struct Clock;
+/// The plate of the selection, the row of kinds on it, and the plate of the orders.
+#[derive(Component, PartialEq, Clone, Copy)]
+pub enum Plate {
+    Selection,
+    Kinds,
+    Orders,
+}
 
 /// What the selection consists of.
 #[derive(Default, Clone, Copy, PartialEq)]
@@ -63,96 +66,134 @@ impl Makeup {
             _ => self.arms.allows(order),
         }
     }
+
+    /// The first ones are always at the same place, whoever is selected; then come those that can be given.
+    fn orders(&self) -> Vec<Order> {
+        const ALWAYS: Order = Order::Follow;
+        let all = ORDERS.iter().map(|k| k.order);
+        // Without a selection there is only the button for the ICBMs.
+        let shows = |o: &Order| match o {
+            Order::Rally => self.factory,
+            o if *o as u8 <= ALWAYS as u8 => self.any,
+            o => self.allows(*o),
+        };
+        all.filter(shows).collect()
+    }
 }
 
+fn sign(order: Order) -> Icon {
+    match order {
+        Order::Attack => Icon::Attack,
+        Order::Move => Icon::Move,
+        Order::Stop => Icon::Stop,
+        Order::Hold => Icon::Hold,
+        Order::Patrol => Icon::Patrol,
+        Order::Follow => Icon::Guard,
+        Order::Work => Icon::Supply,
+        Order::Rally => Icon::Stance,
+        Order::Board => Icon::Board,
+        Order::Unload => Icon::Unload,
+        Order::Dive => Icon::Dive,
+        Order::Home => Icon::Home,
+        Order::Altitude => Icon::Altitude,
+        Order::Together => Icon::Together,
+        Order::Front => Icon::Front,
+        Order::Ferry => Icon::Board,
+        Order::Plan => Icon::Plan,
+        Order::Stance => Icon::Stance,
+        Order::Ammo => Icon::Rounds,
+        Order::Shell => Icon::Danger,
+        Order::LayMines => Icon::Mine,
+        Order::ClearMines => Icon::Clear,
+        Order::Launch => Icon::Icbm,
+    }
+}
+
+const WIDE: f32 = 352.0;
+
 pub fn setup(mut commands: Commands) {
-    let corner = |left: Val, right: Val, top: Val, bottom: Val| Node {
+    let place = Node {
         position_type: PositionType::Absolute,
-        left,
-        right,
-        top,
-        bottom,
-        ..default()
+        right: px(0),
+        bottom: px(0),
+        width: px(WIDE),
+        ..column(4.0)
     };
-    commands
-        .spawn(corner(
-            px(SIDE as f32 + 2.0 * MARGIN + 4.0),
-            Val::Auto,
-            Val::Auto,
-            px(MARGIN - 4.0),
-        ))
-        .with_children(|row| {
-            for i in 0..KINDS {
+    commands.spawn(place).with_children(|side| {
+        let node = Node {
+            display: Display::None,
+            padding: UiRect::all(px(5)),
+            ..column(3.0)
+        };
+        side.spawn((Plate::Selection, plate(node)))
+            .with_children(|sheet| {
                 let node = Node {
-                    display: Display::None,
-                    ..card(0.0, 28.0)
+                    flex_wrap: FlexWrap::Wrap,
+                    row_gap: px(4),
+                    ..row(4.0)
                 };
-                row.spawn((
-                    KindChip(i),
-                    button(Press::Kind(UnitKind::WORKER)),
-                    node,
-                    Tip("Only these; right click: all but these".into()),
-                ))
-                .with_child((KindCount(i), text("", 13.0, TEXT)));
-            }
+                sheet.spawn((Plate::Kinds, node)).with_children(|row| {
+                    (0..KINDS).for_each(|i| chip(row, i));
+                });
+                sheet.spawn((Chosen, text("", 15.0, FAINT)));
+            });
+        let node = Node {
+            display: Display::None,
+            padding: UiRect::all(px(6)),
+            flex_wrap: FlexWrap::Wrap,
+            column_gap: px(4),
+            row_gap: px(4),
+            ..default()
+        };
+        side.spawn((Plate::Orders, plate(node)))
+            .with_children(|orders| {
+                for key in ORDERS {
+                    let tip = format!("{}  {}: {}", key.key, key.name, key.tip);
+                    order(orders, Press::Order(key.order), sign(key.order), tip);
+                }
+                order(orders, Press::More, Icon::More, "The other orders".into());
+            });
+    });
+}
+
+fn chip(row: &mut ChildSpawnerCommands, i: usize) {
+    let node = Node {
+        display: Display::None,
+        padding: UiRect::axes(px(3), px(0)),
+        ..cell(64.8, 38.0)
+    };
+    let kind = UnitKind::WORKER;
+    row.spawn((KindChip(i), button(Press::Kind(kind)), node, Tip("".into())))
+        .with_children(|cell| {
+            cell.spawn((KindPicture(i), picture(Picture::unit(kind), 28.0, 28.0)));
+            cell.spawn((KindCount(i), bold("", 17.0, TEXT), one_line()));
         });
-    commands
-        .spawn((
-            Orders,
-            Wall,
-            Node {
-                width: px(4.0 * 100.0 + 12.0),
-                flex_wrap: FlexWrap::Wrap,
-                padding: UiRect::all(px(4)),
-                border_radius: BorderRadius::all(px(6)),
-                display: Display::None,
-                flex_direction: FlexDirection::Row,
-                ..corner(Val::Auto, px(MARGIN - 4.0), Val::Auto, px(MARGIN - 4.0))
-            },
-            BackgroundColor(SHEET),
-        ))
-        .with_children(|orders| {
-            for key in ORDERS {
-                orders
-                    .spawn((
-                        button(Press::Order(key.order)),
-                        card(96.0, 30.0),
-                        Tip(format!("{}  {}: {}", key.key, key.name, key.tip).into()),
-                    ))
-                    .with_children(|cell| {
-                        cell.spawn((OrderName(key.order), text(key.name, 14.0, TEXT)));
-                        cell.spawn(text(&key.key.replace("Ctrl ", "^"), 12.0, FAINT));
-                    });
-            }
-        });
-    commands
-        .spawn(corner(Val::Auto, px(8), px(6), Val::Auto))
-        .with_children(|row| {
-            super::nation::openers(row);
-            super::orbital::opener(row);
-            let mut add = |press: Choice, words: &str, tip: &'static str| {
-                row.spawn((button(Press::Menu(press)), card(0.0, 26.0), Tip(tip.into())))
-                    .with_child(text(words, 14.0, TEXT));
+}
+
+fn order(orders: &mut ChildSpawnerCommands, press: Press, sign: Icon, tip: String) {
+    let node = Node {
+        flex_direction: FlexDirection::Column,
+        justify_content: JustifyContent::Center,
+        overflow: Overflow::clip(),
+        ..Skin::Key.cell()
+    };
+    orders
+        .spawn((button(press), node, Tip(tip.into())))
+        .with_children(|cell| {
+            cell.spawn(icon(sign, 20.0, LIT));
+            cell.spawn((Part(press, Role::Name), bold("", 15.0, LIT), one_line()));
+            let corner = Node {
+                position_type: PositionType::Absolute,
+                right: px(8),
+                top: px(5),
+                ..default()
             };
-            add(Choice::Slower, "-", "Slower (-)");
-            add(Choice::Pause, "II", "Stop and go on (P)");
-            add(Choice::Faster, "+", "Faster (+)");
-            add(
-                Choice::Stats,
-                "Statistics",
-                "How the match goes for each side",
-            );
-            add(Choice::Escape, "Menu", "Menu and settings (Esc)");
+            cell.spawn(corner).with_child((
+                Part(press, Role::Side),
+                bold("", 13.0, FAINT),
+                one_line(),
+            ));
         });
-    commands.spawn((
-        Clock,
-        text("", 14.0, TEXT),
-        TextShadow {
-            offset: Vec2::splat(1.0),
-            color: Color::BLACK,
-        },
-        corner(Val::Auto, px(12), px(38), Val::Auto),
-    ));
 }
 
 /// Clicks on buttons do not reach the land behind them.
@@ -188,39 +229,24 @@ pub fn act(taps: Res<Taps>, battle: Res<Battle>, mut selection: ResMut<Selection
 pub fn write(
     time: Res<Time<Real>>,
     battle: Res<Battle>,
-    runner: Res<Runner>,
     pointer: Res<Pointer>,
+    taps: Res<Taps>,
     selection: Res<Selection>,
     mut since: Local<f32>,
-    mut boxes: ParamSet<(
-        Query<(&KindChip, &mut Node, &mut Button)>,
-        Single<&mut Node, With<Orders>>,
-        Query<(&mut Button, &mut Node)>,
-    )>,
-    mut texts: ParamSet<(
-        Query<(&KindCount, &mut Text)>,
-        Query<(&OrderName, &mut Text, &mut TextColor)>,
-        Single<&mut Text, With<Clock>>,
-    )>,
+    mut page: Local<(usize, Vec<Order>)>,
+    mut plates: Query<(&Plate, &mut Node), (Without<Button>, Without<Part>)>,
+    mut buttons: ParamSet<(Parts, Query<(&KindChip, &mut Button, &mut Tip, &mut Node)>)>,
+    mut pictures: Query<(&KindPicture, &mut ImageNode), Without<Part>>,
+    mut counts: Query<(&KindCount, &mut Text), (Without<Part>, Without<Chosen>)>,
+    chosen: Single<&Text, (With<Chosen>, Without<Part>)>,
 ) {
+    let more = taps.has(Press::More);
     *since += time.delta_secs();
-    if *since < 0.1 && !selection.is_changed() && !pointer.is_changed() {
+    if *since < 0.1 && !selection.is_changed() && !pointer.is_changed() && !more {
         return;
     }
     *since = 0.0;
     let state = &battle.snapshot;
-    let show = |node: &mut Mut<Node>, on: bool| {
-        let display = if on { Display::Flex } else { Display::None };
-        if node.display != display {
-            node.display = display;
-        }
-    };
-    let write = |text: &mut Mut<Text>, words: String| {
-        if text.0 != words {
-            text.0 = words;
-        }
-    };
-
     let mut kinds: Vec<(UnitKind, u32)> = Vec::new();
     let mut makeup = Makeup {
         group: super::groups::chosen(state, &selection).is_some(),
@@ -245,56 +271,91 @@ pub fn write(
             }
         }
     }
-    let building = state
-        .buildings
-        .iter()
-        .find(|b| Some(b.0) == selection.building);
-    makeup.factory = building.is_some_and(|(_, b, _)| b.owner == PLAYER && b.kind.is_factory());
-    kinds.sort_by_key(|k| k.0.index());
+    let building = selection.building.and_then(|id| state.building(id));
+    makeup.factory = building.is_some_and(|b| b.owner == PLAYER && b.kind.is_factory());
+    // The most first, so that whoever finds no room matters least.
+    kinds.sort_by_key(|k| (std::cmp::Reverse(k.1), k.0.index()));
 
-    for (chip, mut node, mut button) in &mut boxes.p0() {
-        show(&mut node, chip.0 < kinds.len());
-        if let Some(kind) = kinds.get(chip.0) {
-            button.press = Press::Kind(kind.0);
+    for (chip, mut button, mut tip, mut node) in &mut buttons.p1() {
+        view(&mut node, chip.0 < kinds.len());
+        let Some((kind, _)) = kinds.get(chip.0) else {
+            continue;
+        };
+        if button.press != Press::Kind(*kind) || tip.0.is_empty() {
+            button.press = Press::Kind(*kind);
+            let name = state.designs.name(PLAYER, *kind);
+            tip.0 = format!("{name}: only these; right click: all but these").into();
         }
     }
-    for (count, mut text) in &mut texts.p0() {
-        if let Some((kind, n)) = kinds.get(count.0) {
-            write(&mut text, format!("{n} {}", kind.def().name));
-        }
-    }
-    show(
-        &mut boxes.p1(),
-        pointer.grid.is_none() && (makeup.any || makeup.factory || makeup.allows(Order::Launch)),
-    );
-    for (mut button, mut node) in &mut boxes.p2() {
-        if let Press::Order(order) = button.press {
-            // Without a selection there is only the button for the ICBMs.
-            let usual = !order.is_special() && (makeup.any || makeup.factory);
-            show(&mut node, usual || makeup.allows(order));
-            let (off, on) = (!makeup.allows(order), pointer.armed == Some(order));
-            if (button.off, button.on) != (off, on) {
-                (button.off, button.on) = (off, on);
+    for (place, mut image) in &mut pictures {
+        if let Some((kind, _)) = kinds.get(place.0) {
+            let part = Some(Picture::unit(*kind).part);
+            if image.rect != part {
+                image.rect = part;
             }
         }
     }
-    for (name, mut text, mut color) in &mut texts.p1() {
-        if let Some(words) = makeup.arms.label(name.0) {
-            write(&mut text, words);
+    for (count, mut text) in &mut counts {
+        if let Some((_, n)) = kinds.get(count.0) {
+            put(&mut text, n.to_string());
         }
-        let shade = if makeup.allows(name.0) {
-            TEXT
-        } else {
-            super::ui::DIM
-        };
-        color.set_if_neq(TextColor(shade));
     }
-    let seconds = (state.tick as f32 * crate::sim::units::DT) as u32;
-    let speed = if runner.is_paused() {
-        "stopped".into()
+
+    let orders = makeup.orders();
+    let (page, before) = &mut *page;
+    // Others are selected: the usual orders come first again.
+    if *before != orders {
+        *page = 0;
+        before.clone_from(&orders);
+    }
+    let pages = if orders.len() > CELLS {
+        orders.len().div_ceil(CELLS - 1)
     } else {
-        format!("x{}", runner.speed())
+        1
     };
-    let clock = format!("{}:{:02}   {speed}", seconds / 60, seconds % 60);
-    write(&mut texts.p2(), clock);
+    if more {
+        *page += 1;
+    }
+    *page %= pages;
+    let shown = if pages > 1 {
+        let rest = orders.chunks(CELLS - 1).nth(*page);
+        rest.unwrap_or_default()
+    } else {
+        &orders[..]
+    };
+    for (plate, mut node) in &mut plates {
+        let on = match plate {
+            Plate::Selection => !kinds.is_empty() || !chosen.0.is_empty(),
+            Plate::Kinds => !kinds.is_empty(),
+            Plate::Orders => !shown.is_empty(),
+        };
+        view(&mut node, on);
+    }
+    // An open panel has the keys for itself.
+    let keys = pointer.grid.is_none();
+    let look = |press: Press| match press {
+        Press::More => (pages > 1).then(|| Tile {
+            name: "More".into(),
+            side: (format!("{}/{pages}", *page + 1), FAINT),
+            ..default()
+        }),
+        Press::Order(order) if shown.contains(&order) => {
+            let key = ORDERS.iter().find(|k| k.order == order)?;
+            let name = makeup.arms.label(order);
+            Some(Tile {
+                on: pointer.armed == Some(order),
+                off: !makeup.allows(order),
+                name: name.unwrap_or_else(|| key.name.into()),
+                side: if keys {
+                    (key.key.replace("Ctrl ", "^"), FAINT)
+                } else {
+                    (String::new(), FAINT)
+                },
+                ..default()
+            })
+        }
+        _ => None,
+    };
+    let mine = |p| matches!(p, Press::Order(_) | Press::More);
+    ui::dress(&mut buttons.p0(), mine, look);
 }

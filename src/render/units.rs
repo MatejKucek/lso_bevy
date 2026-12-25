@@ -19,7 +19,7 @@ use crate::game::{Battle, PLAYER};
 use crate::sim::rounds::RoundView;
 use crate::sim::runner::{ORE, Runner, UnitView};
 use crate::sim::units::{DT, Domain, UnitKind};
-use crate::sim::weapons::{Flight, Weapon};
+use crate::sim::weapons::{Flight, SLOTS, Weapon};
 use crate::sim::works::roads;
 use bevy::math::{Vec3Swizzles, vec2, vec3};
 use bevy::prelude::*;
@@ -162,6 +162,14 @@ fn round_model(weapon: Weapon) -> usize {
         Torpedo | DepthCharge => 7,
         Icbm => 8,
         _ => 0,
+    }
+}
+
+/// Model of what this weapon sends off, and half its length; nothing for guns.
+pub(super) fn round_name(weapon: Weapon) -> Option<(&'static str, f32)> {
+    match round_model(weapon) {
+        0 => None,
+        i => Some(ROUNDS[i]),
     }
 }
 
@@ -320,14 +328,14 @@ struct Move {
     /// Metres until the last tick and the one before.
     way: f32,
     last: f32,
-    shots: [f32; 4],
+    shots: [f32; SLOTS],
 }
 
 impl Move {
     const NONE: Self = Self {
         way: 0.0,
         last: 0.0,
-        shots: [f32::MIN; 4],
+        shots: [f32::MIN; SLOTS],
     };
 }
 

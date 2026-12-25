@@ -1,9 +1,12 @@
-//! Switches for what is laid over the picture (`StrategicOverlayBarController.cs`): a row of buttons at the lower
-//! right and their keys. `render/overlays.rs` draws it.
+//! Switches for what is laid over the picture (`StrategicOverlayBarController.cs`): a row of buttons above
+//! the map and their keys. `render/overlays.rs` draws it.
 
-use super::bar::Orders;
-use super::minimap::MARGIN;
-use super::ui::{Button, FAINT, Press, TEXT, Taps, Tip, button, card, text};
+use super::minimap;
+use super::select::Pointer;
+use super::ui::{
+    Button, FAINT, Icon, Press, TEXT, Taps, Tip, bold, button, cell, icon, key_size, one_line,
+    plate, row,
+};
 use crate::sim::runner::Runner;
 use bevy::prelude::*;
 
@@ -54,7 +57,7 @@ impl Layer {
                 "Where known enemy weapons reach, pink those against aircraft",
             ],
             Layer::Supply => ["F11", "Supply", "Who carries which goods where"],
-            Layer::Front => ["`", "Front", "Where own land and troops meet the enemy's"],
+            Layer::Front => ["~", "Front", "Where own land and troops meet the enemy's"],
         }
     }
 }
@@ -80,31 +83,41 @@ impl Layers {
     }
 }
 
-#[derive(Component)]
-pub struct Switches;
+fn sign(layer: Layer) -> Icon {
+    match layer {
+        Layer::Ranges => Icon::Ranges,
+        Layer::Sensors => Icon::Guard,
+        Layer::Danger => Icon::Danger,
+        Layer::Supply => Icon::Supply,
+        Layer::Front => Icon::Front,
+    }
+}
 
 pub fn setup(mut commands: Commands) {
     let node = Node {
         position_type: PositionType::Absolute,
-        right: px(MARGIN - 2.0),
-        bottom: px(MARGIN - 4.0),
-        ..default()
+        left: px(0),
+        bottom: px(minimap::PLATE + 3.0),
+        width: px(minimap::PLATE),
+        height: px(40),
+        padding: UiRect::all(px(4)),
+        justify_content: JustifyContent::SpaceBetween,
+        ..row(0.0)
     };
-    commands.spawn((Switches, node)).with_children(|row| {
+    commands.spawn(plate(node)).with_children(|row| {
         for layer in Layer::ALL {
             let [key, name, tip] = layer.words();
-            row.spawn((
-                button(Press::Layer(layer)),
-                Node {
-                    padding: UiRect::axes(px(6), px(3)),
-                    ..card(79.0, 24.0)
-                },
-                Tip(format!("{key}  {name}: {tip}").into()),
-            ))
-            .with_children(|cell| {
-                cell.spawn(text(name, 12.0, TEXT));
-                cell.spawn(text(key, 11.0, FAINT));
-            });
+            let node = Node {
+                justify_content: JustifyContent::Center,
+                column_gap: px(2),
+                ..cell(40.0, 32.0)
+            };
+            let tip = Tip(format!("{key}  {name}: {tip}").into());
+            row.spawn((button(Press::Layer(layer)), node, tip))
+                .with_children(|cell| {
+                    cell.spawn(icon(sign(layer), 16.0, TEXT));
+                    cell.spawn((bold(key, key_size(key, 12.0), FAINT), one_line()));
+                });
         }
     });
 }
@@ -113,27 +126,18 @@ pub fn press(
     keys: Res<ButtonInput<KeyCode>>,
     taps: Res<Taps>,
     runner: Res<Runner>,
+    pointer: Res<Pointer>,
     mut layers: ResMut<Layers>,
-    orders: Single<(&ComputedNode, &Node), With<Orders>>,
-    mut row: Single<&mut Node, (With<Switches>, Without<Orders>)>,
     mut buttons: Query<&mut Button>,
 ) {
     for layer in Layer::ALL {
-        if keys.just_pressed(layer.code()) || taps.has(Press::Layer(layer)) {
+        // An open panel has this key for its first page.
+        let taken = layer == Layer::Front && pointer.grid.is_some();
+        if keys.just_pressed(layer.code()) && !taken || taps.has(Press::Layer(layer)) {
             layers.flip(layer);
         }
     }
     runner.show_supply(layers.has(Layer::Supply));
-    // They lie on top of the orders, if there are any.
-    let (size, node) = *orders;
-    let high = match node.display {
-        Display::None => 0.0,
-        _ => size.size().y * size.inverse_scale_factor() + 4.0,
-    };
-    let bottom = px((MARGIN - 4.0 + high).round());
-    if row.bottom != bottom {
-        row.bottom = bottom;
-    }
     for mut button in &mut buttons {
         if let Press::Layer(layer) = button.press
             && button.on != layers.has(layer)
