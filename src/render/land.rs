@@ -4,7 +4,6 @@
 use super::ground::GroundMaterial;
 use crate::game::{Battle, Stage, camera::Rig};
 use crate::sim::terrain::{STEP, TILE, Terrain};
-use crate::sim::works::roads::Road;
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::primitives::Aabb;
 use bevy::camera::visibility::NoAutoAabb;
@@ -19,8 +18,6 @@ const PIECE: i32 = 64;
 /// A piece is taken apart when it is closer than so many times its size. More than 1.5, so that pieces side by
 /// side never differ by more than one level.
 const SHARP: f32 = 2.0;
-/// Farther away than this a road does not show in the ground.
-const FAR: f32 = 40.0;
 /// Up to this distance the land under roads and pits is drawn as if one stood closer.
 const BUSY: f32 = 6000.0;
 
@@ -38,7 +35,7 @@ struct Piece {
 #[derive(Resource)]
 pub struct Pieces {
     shown: HashMap<Key, Piece>,
-    material: Handle<GroundMaterial>,
+    pub material: Handle<GroundMaterial>,
     /// Where the eye was when they were chosen.
     eye: Vec3,
     /// Places whose ground must not get coarse although the eye is far away.
@@ -116,8 +113,7 @@ pub fn shape(
         .into_iter()
         .filter(|(key, joints)| old(key) != Some(*joints) || changed(key))
         .collect();
-    let roads = &state.works.roads;
-    let made = spread(list.len(), |i| mesh(terrain, roads, list[i].0, list[i].1));
+    let made = spread(list.len(), |i| mesh(terrain, list[i].0, list[i].1));
     for ((key, joints), (mesh, around)) in list.into_iter().zip(made) {
         if let Some(piece) = pieces.shown.get_mut(&key) {
             piece.joints = joints;
@@ -207,22 +203,16 @@ fn choose(terrain: &Terrain, eye: Vec3, busy: &[Vec2]) -> HashMap<Key, u8> {
 
 /// The land of one piece. Where its neighbour is coarser, every other corner of that side lies on the one before it,
 /// so that both have the same edge and nothing shines through.
-fn mesh(terrain: &Terrain, roads: &[Road], key: Key, joints: u8) -> (Mesh, Aabb) {
+fn mesh(terrain: &Terrain, key: Key, joints: u8) -> (Mesh, Aabb) {
     let (level, column, row) = key;
     let step = 1 << level;
     let first = ivec2(column, row) * (PIECE << level);
     let side = PIECE + 1;
     let (lo, hi) = bounds(key);
-    let near: Vec<&Road> = roads
-        .iter()
-        .filter(|r| {
-            level < 3 && r.a.min(r.b).cmplt(hi + FAR).all() && r.a.max(r.b).cmpgt(lo - FAR).all()
-        })
-        .collect();
     let count = (side * side) as usize;
     let mut positions = Vec::with_capacity(count);
     let mut normals = Vec::with_capacity(count);
-    // The first number tells how deep somebody has dug here, the second how far it is to the next road.
+    // The first number tells how deep somebody has dug here; the second is 1 on bridges only.
     let mut dug = Vec::with_capacity(count);
     let (mut low, mut high) = (f32::MAX, f32::MIN);
     for y in 0..side {
@@ -240,11 +230,10 @@ fn mesh(terrain: &Terrain, roads: &[Road], key: Key, joints: u8) -> (Mesh, Aabb)
                 at(0, -1) - at(0, 1),
             );
             normals.push(slope.normalize().to_array());
-            let road = near.iter().map(|r| r.distance(p)).fold(FAR, f32::min);
             let deep = terrain.dug(c.x, c.y);
             // Where nobody has dug it is how thick the wood is there, below 0.
             let first = if deep > 0.0 { deep } else { -terrain.wood(p) };
-            dug.push([first, road]);
+            dug.push([first, 0.0]);
         }
     }
     let corner = |mut x: i32, mut y: i32| {
@@ -380,7 +369,7 @@ mod tests {
     /// Corners that the triangles of a piece really use on the line x = `at`, as bits, so that they are compared
     /// exactly.
     fn edge(terrain: &Terrain, key: Key, joints: u8, at: f32) -> Vec<(u32, u32)> {
-        let (mesh, _) = mesh(terrain, &[], key, joints);
+        let (mesh, _) = mesh(terrain, key, joints);
         let places = mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap();
         let places = places.as_float3().unwrap();
         let used = mesh.indices().unwrap().iter().map(|i| places[i]);

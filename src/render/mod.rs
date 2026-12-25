@@ -1,11 +1,11 @@
 //! Everything that turns the simulation into pictures.
 
-pub mod airfield;
 pub mod city;
 pub mod contour;
 pub mod doors;
 pub mod effects;
 pub mod forest;
+pub mod grain;
 pub mod ground;
 pub mod icons;
 pub mod land;
@@ -15,6 +15,7 @@ pub mod models;
 pub mod orbital;
 pub mod overlays;
 pub mod pace;
+pub mod paving;
 pub mod puffs;
 pub mod rotors;
 pub mod ruins;
@@ -57,7 +58,7 @@ impl Plugin for PicturePlugin {
         .init_resource::<things::Scenery>()
         .init_resource::<veil::Veil>()
         .init_resource::<works::Shown>()
-        .init_resource::<airfield::Paved>()
+        .init_resource::<paving::Paved>()
         .init_resource::<overlays::Sheets>()
         .init_resource::<signs::Engineers>()
         .init_gizmo_group::<overlays::Reach>()
@@ -81,7 +82,7 @@ impl Plugin for PicturePlugin {
                 ground::buildings,
                 ground::rise,
                 (ruins::fall, doors::swing, signs::find_engineers),
-                airfield::pave,
+                paving::pave,
                 (works::earthworks, works::gates, works::borders),
                 trails::leave,
                 (overlays::survey, overlays::draw).chain(),
@@ -102,7 +103,7 @@ fn forget(
     mut forest: ResMut<forest::Forest>,
     mut town: ResMut<city::Town>,
     mut works: ResMut<works::Shown>,
-    mut paved: ResMut<airfield::Paved>,
+    mut paved: ResMut<paving::Paved>,
     mut veil: ResMut<veil::Veil>,
     mut scenery: ResMut<things::Scenery>,
 ) {
@@ -112,7 +113,7 @@ fn forget(
     forest.clear(&mut commands);
     *town = default();
     works.clear(&mut commands);
-    paved.clear(&mut commands);
+    *paved = default();
     veil.first = true;
 }
 

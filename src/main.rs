@@ -51,7 +51,7 @@ lso_bevy bench map <name> [km] [units]          armies that cross a map, and how
 lso_bevy controls [sea]                         tries keys and mouse, without a window
 lso_bevy shot <view> <file.png> [seconds] [units] [minutes before]
     views: base, pit, build, units, army, front, clash, map, works, gate, bridge, borders, sheets,
-    strait, harbour, sea, air, raid, drop, arms, sky, ranges, supply, danger, signs, ruins, hangar,
+    strait, harbour, sea, air, raid, drop, arms, sky, ranges, supply, danger, signs, ruins, hangar, crossing, stands,
     research, players, menu, escape, settings, stats, end, command, designs,
     pad, laser, space
     with +overcast, +rain, +snow or +fog behind it for other weather
@@ -192,7 +192,7 @@ struct Shot {
 
 fn shot(view: &str, file: &str, rest: &[&str]) {
     let number = |i: usize, or: f32| rest.get(i).and_then(|n| n.parse().ok()).unwrap_or(or);
-    let some = if matches!(view, "air" | "raid" | "drop" | "hangar") {
+    let some = if matches!(view, "air" | "raid" | "drop" | "hangar" | "stands") {
         80.0
     } else {
         20_000.0
@@ -275,6 +275,14 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
         "hangar" => (
             Scenario::Air(units),
             Rig::new(BASES[0] + Vec2::new(-62.0, 370.0), 110.0, 25.0, 22.0),
+        ),
+        "crossing" => (
+            Scenario::Skirmish,
+            Rig::new(BASES[0] + exhibit::CROSSING, 150.0, 20.0, 42.0),
+        ),
+        "stands" => (
+            Scenario::Air(units),
+            Rig::new(BASES[0] + Vec2::new(-20.0, 235.0), 85.0, -15.0, 45.0),
         ),
         "signs" => (
             Scenario::Skirmish,
@@ -414,6 +422,9 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
             }
             if view == "signs" {
                 exhibit::signs(sim);
+            }
+            if view == "crossing" {
+                exhibit::crossing(sim);
             }
             if view == "hangar" {
                 exhibit::hangar(sim);

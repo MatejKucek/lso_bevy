@@ -1,7 +1,7 @@
 # Works: roads, walls, land, market, keeping buildings
 
 Code: `src/sim/works/` (rules), `src/game/works.rs` (mouse, market sheet, building card), `src/render/works.rs`
-(bridges, gates, trenches, borders). Everything a player can order is one `works::Job`, sent as
+(bridges, gates, trenches, borders), `src/render/paving.rs` (the surface of roads). Everything a player can order is one `works::Job`, sent as
 `Command::Works(job)`. Look at it with `lso_bevy shot works|gate|bridge|borders|sheets <file> [seconds]`.
 
 ## Controls

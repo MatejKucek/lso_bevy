@@ -1,4 +1,4 @@
-//! Things put side by side, only for pictures of them: `lso_bevy shot signs|ruins|hangar`.
+//! Things put side by side, only for pictures of them: `lso_bevy shot signs|ruins|hangar|crossing`.
 
 use bevy::prelude::*;
 use lso_bevy::game::{Battle, PLAYER};
@@ -56,6 +56,25 @@ pub fn hangar(sim: &mut Sim) {
         count: 8,
     });
 }
+
+/// Roads that cross, end at each other, bend, and meet at an angle.
+pub fn crossing(sim: &mut Sim) {
+    let at = |x: f32, y: f32| BASES[0] + CROSSING + Vec2::new(x, y);
+    let ways = [
+        vec![at(-150.0, 0.0), at(150.0, 0.0)],
+        vec![at(0.0, 110.0), at(0.0, -110.0)],
+        vec![at(70.0, 0.0), at(110.0, -90.0)],
+        vec![at(-80.0, 0.0), at(-80.0, 60.0), at(-130.0, 100.0)],
+    ];
+    for through in ways {
+        let owner = PLAYER;
+        sim.send(Command::Works(Job::Road { owner, through }));
+        sim.step();
+    }
+}
+
+/// Where they lie, seen from the base.
+pub const CROSSING: Vec2 = Vec2::new(360.0, 40.0);
 
 /// Every other building of the player is torn down.
 pub fn ruins(battle: Res<Battle>, runner: Res<Runner>, mut done: Local<bool>) {

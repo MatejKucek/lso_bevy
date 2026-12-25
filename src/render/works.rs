@@ -1,5 +1,6 @@
 //! Roads over water, moving parts of gates, trenches, and whose land it is.
 
+use super::land::Pieces;
 use super::mass::{Copy, Tint};
 use super::things::{Catalog, Group, Place, Placed, Scenery, Thing};
 use super::units::COLORS;
@@ -69,13 +70,13 @@ impl Solid {
 
 const CONCRETE: Vec3 = Vec3::new(0.30, 0.30, 0.29);
 const TAR: Vec3 = Vec3::new(0.055, 0.056, 0.06);
-const PAINT: Vec3 = Vec3::new(0.55, 0.54, 0.48);
 const EARTH: Vec3 = Vec3::new(0.10, 0.07, 0.045);
 
-/// Decks where a road leads over water or a hollow, and the dashes in the middle of all roads.
-fn decks(roads: &[Road], terrain: &Terrain) -> Solid {
+/// Decks where a road leads over water or a hollow, and the surface to drive on, which the shader of the land paves.
+fn decks(roads: &[Road], terrain: &Terrain) -> (Solid, Mesh) {
     const PIECE: f32 = 4.0;
     let mut solid = Solid::default();
+    let mut top = Solid::default();
     for road in roads {
         let way = road.b - road.a;
         let along = way.normalize_or(Vec2::X);
@@ -91,12 +92,12 @@ fn decks(roads: &[Road], terrain: &Terrain) -> Solid {
         for i in 0..count {
             let (a, b) = (place(i), place(i + 1));
             let bridge = low(i) || low(i + 1);
-            let height = |p: Vec2| {
-                if bridge { DECK } else { terrain.height(p) }
-            };
             if bridge {
                 let at = |p: Vec2, h: f32| vec3(p.x, h, p.y);
-                solid.beam(at(a, DECK - 0.02), at(b, DECK - 0.02), HALF, 0.8, TAR);
+                solid.beam(at(a, DECK - 0.08), at(b, DECK - 0.08), HALF, 0.8, TAR);
+                let side = across * HALF;
+                let face = [a - side, a + side, b + side, b - side];
+                top.face(face.map(|p| at(p, DECK - 0.02)), TAR);
                 for side in [-1.0, 1.0] {
                     let aside = across * side * (HALF + 0.3);
                     let (a, b) = (a + aside, b + aside);
@@ -113,18 +114,15 @@ fn decks(roads: &[Road], terrain: &Terrain) -> Solid {
                     }
                 }
             }
-            if i % 3 == 0 {
-                let (a, b) = (a, a.lerp(b, 0.9));
-                let up = |p: Vec2| vec3(p.x, height(p) + 0.09, p.y);
-                let side = across * 0.16;
-                solid.face(
-                    [up(a - side), up(a + side), up(b + side), up(b - side)],
-                    PAINT,
-                );
-            }
         }
     }
-    solid
+    // The second number tells the shader that this is a bridge (`land.rs`).
+    let marks = vec![[0.0f32, 1.0]; top.positions.len()];
+    let mut top = top
+        .mesh()
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, marks);
+    top.remove_attribute(Mesh::ATTRIBUTE_COLOR);
+    (solid, top)
 }
 
 /// Metres of a trench that one model shows.
@@ -172,7 +170,8 @@ fn ditch(trench: &Trench, model: usize, terrain: &Terrain) -> (Solid, Group) {
 pub struct Shown {
     material: Handle<VeiledMaterial>,
     roads: Arc<Vec<Road>>,
-    decks: Option<Entity>,
+    /// Bridges and what one drives on.
+    decks: Vec<Entity>,
     trenches: Vec<(Trench, Entity, u32)>,
     /// Trenches so far, as numbers for `Place`.
     count: u32,
@@ -188,7 +187,7 @@ impl Shown {
     pub fn clear(&mut self, commands: &mut Commands) {
         let trenches = self.trenches.drain(..).map(|t| t.1);
         let borders = self.borders.take().map(|b| b.0);
-        for entity in trenches.chain(self.decks.take()).chain(borders) {
+        for entity in trenches.chain(self.decks.drain(..)).chain(borders) {
             commands.entity(entity).despawn();
         }
         self.gates.clear();
@@ -205,7 +204,7 @@ pub fn earthworks(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<VeiledMaterial>>,
     (catalog, mut scenery): (Res<Catalog>, ResMut<Scenery>),
-    veil: Res<Veil>,
+    (veil, land): (Res<Veil>, Res<Pieces>),
 ) {
     let works = &battle.snapshot.works;
     let shown = &mut *shown;
@@ -228,15 +227,22 @@ pub fn earthworks(
     }
     if !Arc::ptr_eq(&shown.roads, &works.roads) {
         shown.roads = works.roads.clone();
-        if let Some(old) = shown.decks.take() {
+        for old in shown.decks.drain(..) {
             commands.entity(old).despawn();
         }
-        let mesh = decks(&works.roads, &battle.terrain).mesh();
-        let decks = (
-            Mesh3d(meshes.add(mesh)),
-            MeshMaterial3d(shown.material.clone()),
-        );
-        shown.decks = Some(commands.spawn(decks).id());
+        let (solid, top) = decks(&works.roads, &battle.terrain);
+        if !solid.positions.is_empty() {
+            let below = (
+                Mesh3d(meshes.add(solid.mesh())),
+                MeshMaterial3d(shown.material.clone()),
+            );
+            let top = (
+                Mesh3d(meshes.add(top)),
+                MeshMaterial3d(land.material.clone()),
+            );
+            shown.decks.push(commands.spawn(below).id());
+            shown.decks.push(commands.spawn(top).id());
+        }
     }
     // A trench changes only by whole pieces.
     let same = |a: &Trench, b: &Trench| (a.a, a.b, pieces(a)) == (b.a, b.b, pieces(b));

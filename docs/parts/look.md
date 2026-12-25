@@ -8,6 +8,17 @@
 **Water**: waves, colour by depth, foam at the shore, white caps, the sky in it. Ships leave wakes, vehicles tracks
 that fade after 40 s.
 
+**Roads and airfields** (`src/render/paving.rs`, `grain.rs`, `assets/shaders/paving.wesl`)
+- Everything paved is a list of shapes on the graphics card, with a grid that tells which are near. The shader of the
+  land finds for each pixel how far it is to their edges, so nothing is laid over the ground, edges stay sharp however
+  close one is, and weather and veil cover them like the land. The top of a bridge uses the same shader.
+- Roads: round corners, lines that stop at crossings, a line to wait at on the right side, tracks of wheels, patches,
+  seams, cracks, dust at the edges, and ends that crumble into the land.
+- Airfields: asphalt runways with threshold, number after the compass (north is up on the map), aiming points and
+  rubber; concrete slabs for taxiways and stands, bows in the yellow lines, lines to wait at in front of the runway,
+  numbers and oil on the stands. Paving is laid a little wider than aircraft use it, only in the picture.
+- Asphalt, concrete, cracks and digits are worked out when the first match begins; there are no files for them.
+
 **Over the picture** (row of buttons at the lower right, on top of the orders)
 
 | Key | Button | Shows |
@@ -39,7 +50,7 @@ ammunition, holds its fire, hidden (ambush, or a submarine under water), in repa
 - Houses are models stretched to the size of the house. Trees are models up to 230 m from the camera, and crossed
   pictures behind that.
 
-**Pictures**: `shot sky|harbour|ranges|supply|danger|stats|signs|ruins|hangar <file>`, any view with `+overcast`, `+rain`,
+**Pictures**: `shot sky|harbour|ranges|supply|danger|stats|signs|ruins|hangar|crossing|stands <file>`, any view with `+overcast`, `+rain`,
 `+snow` or `+fog` behind it.
 
 ## Frame time

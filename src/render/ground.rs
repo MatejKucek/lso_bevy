@@ -4,7 +4,7 @@ use super::land::Pieces;
 use super::models::FOLDER;
 use super::things::{Catalog, Thing};
 use super::veil::Veil;
-use super::{doors, ruins};
+use super::{doors, grain, paving, ruins};
 use crate::game::Stage;
 use crate::game::{Battle, PLAYER};
 use crate::sim::Building;
@@ -36,6 +36,14 @@ pub struct GroundExtension {
     textures: Handle<Image>,
     #[storage(120, read_only)]
     veil: Handle<ShaderBuffer>,
+    /// What is paved, and the grid in which the shader finds it.
+    #[storage(121, read_only)]
+    pub shapes: Handle<ShaderBuffer>,
+    #[storage(122, read_only)]
+    pub cells: Handle<ShaderBuffer>,
+    #[texture(123, dimension = "2d_array")]
+    #[sampler(124)]
+    grains: Handle<Image>,
 }
 
 impl MaterialExtension for GroundExtension {
@@ -54,7 +62,13 @@ pub fn setup(
     mut grounds: ResMut<Assets<GroundMaterial>>,
     veil: Res<Veil>,
     mut media: ResMut<Assets<ScatteringMedium>>,
+    mut buffers: ResMut<Assets<ShaderBuffer>>,
+    mut grains: Local<Option<Handle<Image>>>,
 ) {
+    // The same for every match.
+    let grains = grains.get_or_insert_with(|| images.add(grain::picture()));
+    let grains = grains.clone();
+    let [shapes, cells] = paving::nothing().map(|b| buffers.add(b));
     let terrain = &*battle.terrain;
     let over = || DespawnOnExit(Stage::Match);
     let ground = grounds.add(GroundMaterial {
@@ -66,6 +80,9 @@ pub fn setup(
         extension: GroundExtension {
             textures: images.add(textures(&["grass", "rock", "sand"])),
             veil: veil.buffer.clone(),
+            shapes,
+            cells,
+            grains,
         },
     });
     commands.insert_resource(Pieces::new(ground));
@@ -351,8 +368,8 @@ pub fn buildings(
                 Transform::from_translation(building.at.extend(low).xzy())
                     .with_rotation(Quat::from_rotation_y(angle)),
             ));
-            // `airfield::pave` paints runways.
-            if kind != BuildingKind::Runway {
+            // `paving` paints runways and stands.
+            if !kind.is_flat() {
                 entity.insert(Thing { model, owner });
             }
             if kind == BuildingKind::AerialFactory {

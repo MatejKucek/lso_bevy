@@ -7,6 +7,7 @@ import bevy_pbr::render::{
     mesh_view_bindings::view,
 };
 import super::air::{air, seen, weathered, SNOW, WET};
+import super::paving::{paving, Spot};
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var textures: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var repeating: sampler;
@@ -50,6 +51,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     var pbr_input = pbr_input_from_standard_material(in, is_front);
     let p = in.world_position.xyz;
     let n = normalize(in.world_normal);
+    let dx = dpdx(p.xz);
+    let dy = dpdy(p.xz);
+    // The middle between how wide and how deep the pixel is, since seen flatly it is much deeper.
+    let spot = Spot(p.xz, dx, dy, sqrt(max(length(dx), length(dy)) * max(min(length(dx), length(dy)), 1e-4)));
     let wide = layers(p.xz / 210.0);
     let fine = layers(p.xz / 19.0);
 
@@ -84,23 +89,24 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let earth = mix(vec3(0.27, 0.19, 0.12), vec3(0.24, 0.12, 0.07), smoothstep(0.35, 0.75, layer))
         * (0.55 + 2.2 * mix(sand, rock, 0.5).r) * mix(0.8, 1.15, noise(p.xz / 3.1));
     color = mix(color, earth, dug);
-    // Roads: tar with worn tracks, a pale line at each side, and dust that has blown over the edge.
-    let road = in.uv.y;
-    let edge = fwidth(road) * 0.7 + 0.05;
-    let grain = noise(p.xz * 3.7) * 0.5 + noise(p.xz / 5.3) * 0.5;
-    let tar = vec3(0.060, 0.061, 0.064) * (0.75 + 0.5 * grain)
-        * (1.0 + 0.25 * smoothstep(1.3, 0.2, abs(abs(road - 4.6) - 1.4)));
-    let paved = 1.0 - smoothstep(10.0 - edge, 10.0 + edge, road);
-    color = mix(color, sand * vec3(0.62, 0.55, 0.45), (1.0 - smoothstep(9.5, 12.0, road + fine * 2.0)) * 0.8);
-    color = mix(color, tar, paved);
-    color = mix(color, vec3(0.42, 0.41, 0.37), (1.0 - smoothstep(0.12, 0.12 + edge, abs(road - 9.1))) * 0.8);
     color *= 0.82 + 0.36 * fine;
+    // Nothing is paved at the bottom of a lake; over it leads a bridge.
+    let deck = step(0.5, in.uv.y);
+    let paved = paving(spot, deck);
+    let dry_land = max(deck, smoothstep(0.2, 0.7, p.y));
+    let cover_paved = paved.cover * dry_land;
+    color = mix(color, sand * vec3(0.66, 0.57, 0.45) * (0.7 + 0.5 * fine), paved.dust * dry_land * 0.85);
+    color = mix(color, paved.color, cover_paved);
 
     // Snow lies thinner on roads and not at all under water.
-    let cover = smoothstep(0.1, 0.9, p.y) * mix(1.0, 0.35, paved) * smoothstep(0.42, 0.72, fine * 0.7 + wide * 0.6);
+    let cover = smoothstep(0.1, 0.9, p.y) * mix(1.0, 0.35, cover_paved) * smoothstep(0.42, 0.72, fine * 0.7 + wide * 0.6);
     color = weathered(color, n.y, cover);
     pbr_input.material.base_color = vec4(color, 1.0);
-    pbr_input.material.perceptual_roughness = mix(0.95, 0.55, air(WET) * (0.5 + 0.5 * paved));
+    let rough = mix(0.95, paved.rough, cover_paved);
+    pbr_input.material.perceptual_roughness = mix(rough, 0.55, air(WET) * (0.5 + 0.5 * cover_paved));
+    // Snow and a film of water hide the grain.
+    let grain = paved.slope * cover_paved * (1.0 - 0.6 * max(air(WET), air(SNOW) * cover));
+    pbr_input.N = normalize(pbr_input.N + vec3(grain.x, 0.0, grain.y));
     var out: FragmentOutput;
     out.color = apply_pbr_lighting(pbr_input);
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);

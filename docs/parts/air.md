@@ -2,7 +2,7 @@
 
 C#: `Air*.cs`, `AircraftSystem`, `RunwayField`, `Parachute.cs`, `CarrierDeck.cs`. Here: `sim/air.rs` (flying and
 attacking), `sim/airfield.rs` (runways, taxiways, places to live, decks), `sim/para.rs` (men who jump),
-`sim/frame.rs` (turned rectangles), `game/flight.rs` (keys and texts), `render/airfield.rs` (runways and taxiways).
+`sim/frame.rs` (turned rectangles), `game/flight.rs` (keys and texts), `render/paving.rs` (runways and taxiways).
 Who rides in what is `sim/transport.rs`, who carries goods is `sim/work.rs`.
 
 ## Controls
