@@ -19,6 +19,7 @@ pub mod puffs;
 pub mod rotors;
 pub mod ruins;
 pub mod signs;
+pub mod things;
 pub mod trails;
 pub mod units;
 pub mod upload;
@@ -53,6 +54,7 @@ impl Plugin for PicturePlugin {
         .init_resource::<ground::Shown>()
         .init_resource::<forest::Forest>()
         .init_resource::<city::Town>()
+        .init_resource::<things::Scenery>()
         .init_resource::<veil::Veil>()
         .init_resource::<works::Shown>()
         .init_resource::<airfield::Paved>()
@@ -102,11 +104,13 @@ fn forget(
     mut works: ResMut<works::Shown>,
     mut paved: ResMut<airfield::Paved>,
     mut veil: ResMut<veil::Veil>,
+    mut scenery: ResMut<things::Scenery>,
 ) {
     *traces = default();
+    scenery.0.clear();
     shown.clear(&mut commands);
     forest.clear(&mut commands);
-    town.clear(&mut commands);
+    *town = default();
     works.clear(&mut commands);
     paved.clear(&mut commands);
     veil.first = true;

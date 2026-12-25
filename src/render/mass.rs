@@ -9,6 +9,7 @@ use bevy::camera::visibility::NoFrustumCulling;
 use bevy::light::NotShadowCaster;
 use bevy::mesh::{Indices, MeshTag, PrimitiveTopology};
 use bevy::pbr::{ExtendedMaterial, MaterialExtension};
+use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use bevy::render::render_resource::AsBindGroup;
 use bevy::render::storage::ShaderBuffer;
@@ -27,6 +28,12 @@ pub struct MassExtension {
     copies: Handle<ShaderBuffer>,
     #[storage(103, read_only)]
     batches: Handle<ShaderBuffer>,
+    /// Colour and the owner's parts, or holes; then slopes, roughness and metal.
+    #[texture(104)]
+    #[sampler(106)]
+    color: Option<Handle<Image>>,
+    #[texture(105)]
+    surface: Option<Handle<Image>>,
     #[storage(120, read_only)]
     air: Handle<ShaderBuffer>,
 }
@@ -43,6 +50,10 @@ impl MaterialExtension for MassExtension {
     }
 
     fn prepass_vertex_shader() -> ShaderRef {
+        SHADER.into()
+    }
+
+    fn prepass_fragment_shader() -> ShaderRef {
         SHADER.into()
     }
 }
@@ -85,12 +96,39 @@ impl Copy {
         self
     }
 
+    /// Moves the parts of a model without animation: metres driven, seconds since its last shot, and seconds for
+    /// which what turns has been turning, 0 if it stands still.
+    pub fn moved(mut self, way: f32, shot: Option<f32>, spin: f32) -> Self {
+        let part = |v: f32, most: f32| (v / most * 65535.0) as u32 & 0xffff;
+        let shot = shot
+            .filter(|s| *s < SHOT_STAYS)
+            .map_or(0, |s| part(s, SHOT_STAYS).max(1));
+        self.frames = part(way.rem_euclid(WAY), WAY) | shot << 16;
+        self.mix_and_size &= 0xffff_0000;
+        if spin > 0.0 {
+            self.mix_and_size |= part(spin % SPIN, SPIN).max(1);
+        }
+        self
+    }
+
+    /// For models that are added as stretched: another size along each of its axes.
+    pub fn sized(mut self, size: Vec3) -> Self {
+        self.frames = u32::from(half(size.x)) | u32::from(half(size.z)) << 16;
+        self.mix_and_size = ((size.y * 256.0).clamp(1.0, 65535.0) as u32) << 16;
+        self
+    }
+
     /// For streaks: this long and with this rise per metre.
     pub fn stretched(mut self, length: f32, rise: f32) -> Self {
         self.up = u32::from(half(length)) | u32::from(half(rise)) << 16;
         self
     }
 }
+
+/// Where the numbers of `Copy::moved` begin again; `mass.wesl` knows them too.
+pub const WAY: f32 = 256.0;
+const SHOT_STAYS: f32 = 8.0;
+const SPIN: f32 = 60.0;
 
 /// 16 bit float of a number that is not extreme.
 fn half(v: f32) -> u16 {
@@ -111,13 +149,16 @@ fn half(v: f32) -> u16 {
 pub struct Tint(u32);
 
 impl Tint {
+    /// Of a wreck: everything is charred.
+    pub const BURNT: Self = Self(255 << 24);
+
     pub fn new(color: Vec3, glow: f32) -> Self {
         let part = |v: f32| (v.clamp(0.0, 1.0).sqrt() * 255.0 + 0.5) as u32;
         Self(
             part(color.x)
                 | part(color.y) << 8
                 | part(color.z) << 16
-                | ((glow.clamp(0.0, 1.0) * 255.0) as u32) << 24,
+                | ((glow.clamp(0.0, 1.0) * 254.0) as u32) << 24,
         )
     }
 }
@@ -134,11 +175,53 @@ struct Batch {
     unused: [u32; 2],
 }
 
+/// Bits of `Batch::kind`.
+mod flag {
+    pub const STREAK: u32 = 1;
+    pub const ANIMATED: u32 = 2;
+    pub const TEXTURED: u32 = 4;
+    pub const VEILED: u32 = 8;
+    pub const STRETCHED: u32 = 16;
+    pub const PARTS: u32 = 32;
+    pub const CUTOUT: u32 = 64;
+}
+
+/// How a model is drawn.
+#[derive(Clone, Copy, PartialEq, Default)]
+pub enum Way {
+    #[default]
+    Usual,
+    /// Tracers: as long as each copy says.
+    Streak,
+    /// What stands on the land, and is dark where nobody looks.
+    Veiled,
+    /// The same, and each copy has its own width, height and depth.
+    Stretched,
+}
+
+/// What a vertex looks like; the layout is that of `mass.wesl`.
+#[derive(Clone, Copy, Pod, Zeroable)]
+#[repr(C)]
+struct Skin {
+    color: u32,
+    /// Roughness, metal, openness, kind of part.
+    surface: u32,
+    uv: Vec2,
+    pivot: Vec2,
+    pace: f32,
+    unused: u32,
+}
+
+/// Colour picture and surface picture of a set of textures.
+pub type Pictures = HashMap<String, [Handle<Image>; 2]>;
+
 struct Kind {
     points: u32,
     paint: u32,
     vertices: u32,
-    streak: bool,
+    flags: u32,
+    /// Place in the list of materials.
+    material: usize,
     shadow: bool,
     indices: Vec<u32>,
     /// The mesh with many copies and the one with few, for the rest. Made when they are first needed: all of them
@@ -157,19 +240,42 @@ const MOST_BATCHES: usize = 4096;
 #[derive(Default)]
 pub struct Builder {
     points: Vec<UVec4>,
-    paint: Vec<u32>,
+    paint: Vec<Skin>,
     kinds: Vec<Kind>,
+    /// The textures each material needs, and whether they have holes.
+    looks: Vec<(Option<String>, bool)>,
 }
 
 impl Builder {
     /// Adds a model and returns its number.
-    pub fn add(&mut self, model: &Model, shadow: bool, streak: bool) -> usize {
+    pub fn add(&mut self, model: &Model, shadow: bool, way: Way) -> usize {
         let vertices = model.paint.len();
+        let look = (model.texture.clone(), model.cutout);
+        let material = self.looks.iter().position(|l| *l == look);
+        let material = material.unwrap_or_else(|| {
+            self.looks.push(look);
+            self.looks.len() - 1
+        });
+        let mut flags = match way {
+            Way::Usual => 0,
+            Way::Streak => flag::STREAK,
+            Way::Veiled => flag::VEILED,
+            Way::Stretched => flag::VEILED | flag::STRETCHED,
+        };
+        for (bit, is) in [
+            (flag::ANIMATED, model.frames.len() > 1),
+            (flag::TEXTURED, model.texture.is_some()),
+            (flag::PARTS, model.paint.iter().any(|p| p.part != 0)),
+            (flag::CUTOUT, model.cutout),
+        ] {
+            flags |= if is { bit } else { 0 };
+        }
         let kind = Kind {
             points: self.points.len() as u32,
             paint: self.paint.len() as u32,
             vertices: vertices as u32,
-            streak,
+            flags,
+            material,
             shadow,
             indices: model.indices.clone(),
             meshes: SIZES.map(|s| (None, (s / vertices).max(1) as u32)),
@@ -186,9 +292,23 @@ impl Builder {
             ));
         }
         self.paint.extend(model.paint.iter().map(|p| {
-            let part = |v: f32| (v.clamp(0.0, 1.0).sqrt() * 255.0 + 0.5) as u32;
+            let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
+            let root = |v: f32| byte(v.clamp(0.0, 1.0).sqrt());
             let c = p.color;
-            part(c.x) | part(c.y) << 8 | part(c.z) << 16 | (u32::from(p.team) * 255) << 24
+            Skin {
+                color: root(c.x)
+                    | root(c.y) << 8
+                    | root(c.z) << 16
+                    | (u32::from(p.team) * 255) << 24,
+                surface: byte(p.rough)
+                    | byte(p.metal) << 8
+                    | byte(p.open) << 16
+                    | u32::from(p.part) << 24,
+                uv: p.uv,
+                pivot: p.pivot,
+                pace: p.pace,
+                unused: 0,
+            }
         }));
         self.kinds.push(kind);
         self.kinds.len() - 1
@@ -198,31 +318,47 @@ impl Builder {
         self,
         buffers: &mut Assets<ShaderBuffer>,
         materials: &mut Assets<MassMaterial>,
+        pictures: &Pictures,
         air: Handle<ShaderBuffer>,
     ) -> Mass {
         let room =
             |bytes: usize| ShaderBuffer::with_size(bytes as u64, RenderAssetUsages::RENDER_WORLD);
         let copies = buffers.add(room(MOST_COPIES * size_of::<Copy>()));
         let batches = buffers.add(room(MOST_BATCHES * size_of::<Batch>()));
-        let material = materials.add(MassMaterial {
-            base: StandardMaterial {
-                perceptual_roughness: 0.75,
-                reflectance: 0.3,
-                double_sided: true,
-                cull_mode: None,
-                ..default()
-            },
-            extension: MassExtension {
-                points: buffers.add(ShaderBuffer::from(self.points)),
-                paint: buffers.add(ShaderBuffer::from(self.paint)),
-                copies: copies.clone(),
-                batches: batches.clone(),
-                air,
-            },
+        let points = buffers.add(ShaderBuffer::from(self.points));
+        let paint = buffers.add(ShaderBuffer::from(self.paint));
+        let looks = self.looks.into_iter().map(|(set, cutout)| {
+            let [color, surface] = match set.and_then(|s| pictures.get(&s)) {
+                Some([color, surface]) => [Some(color.clone()), Some(surface.clone())],
+                None => [None, None],
+            };
+            materials.add(MassMaterial {
+                base: StandardMaterial {
+                    reflectance: 0.4,
+                    double_sided: true,
+                    cull_mode: None,
+                    alpha_mode: if cutout {
+                        AlphaMode::Mask(0.5)
+                    } else {
+                        AlphaMode::Opaque
+                    },
+                    ..default()
+                },
+                extension: MassExtension {
+                    points: points.clone(),
+                    paint: paint.clone(),
+                    copies: copies.clone(),
+                    batches: batches.clone(),
+                    color,
+                    surface,
+                    air: air.clone(),
+                },
+            })
         });
+        let materials = looks.collect();
         Mass {
             kinds: self.kinds,
-            material,
+            materials,
             copies,
             batches,
             table: Vec::new(),
@@ -242,22 +378,18 @@ fn many(indices: &[u32], vertices: u32, copies: u32) -> Mesh {
     let indices: Vec<u32> = (0..copies)
         .flat_map(|c| indices.iter().map(move |i| i + c * vertices))
         .collect();
-    let colors = vec![[1.0f32; 4]; positions.len()];
-    let normals = vec![[0.0f32, 1.0, 0.0]; positions.len()];
     Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::RENDER_WORLD,
     )
     .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
-    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
     .with_inserted_indices(Indices::U32(indices))
 }
 
 #[derive(Resource)]
 pub struct Mass {
     kinds: Vec<Kind>,
-    material: Handle<MassMaterial>,
+    materials: Vec<Handle<MassMaterial>>,
     copies: Handle<ShaderBuffer>,
     batches: Handle<ShaderBuffer>,
     table: Vec<Batch>,
@@ -317,7 +449,7 @@ impl Mass {
                     points: kind.points,
                     paint: kind.paint,
                     vertices: kind.vertices,
-                    kind: u32::from(kind.streak),
+                    kind: kind.flags,
                     unused: [0; 2],
                 };
                 left -= count;
@@ -364,7 +496,7 @@ impl Mass {
             mesh.get_or_insert_with(|| meshes.add(many(&kind.indices, kind.vertices, *copies)));
         let mut entity = commands.spawn((
             Mesh3d(mesh.clone()),
-            MeshMaterial3d(self.material.clone()),
+            MeshMaterial3d(self.materials[kind.material].clone()),
             MeshTag::new(number as u32),
             NoFrustumCulling,
             Visibility::Visible,

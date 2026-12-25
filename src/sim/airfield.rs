@@ -148,6 +148,10 @@ pub struct Work {
 /// Slots on the deck of an aircraft carrier.
 pub const SLOTS: usize = 8;
 
+/// Height of a carrier's deck above the water, and where between its islands aircraft stand, in halves of its length.
+const CARRIER_DECK: f32 = 12.43;
+const BESIDE_ISLANDS: [f32; 4] = [-0.83, -0.60, 0.0, 0.59];
+
 pub struct Deck {
     pub id: Entity,
     pub owner: u8,
@@ -157,6 +161,8 @@ pub struct Deck {
     /// Of the deck above the water.
     pub height: f32,
     half: Vec2,
+    /// Its bridge and chimneys stand on the right side.
+    islands: bool,
     pub slots: [Option<Entity>; SLOTS],
     /// When somebody started or landed last.
     pub last: u32,
@@ -172,14 +178,20 @@ impl Deck {
         velocity: Vec2,
     ) -> Self {
         let def = kind.def();
+        let islands = def.chassis == super::units::Chassis::Carrier;
         Self {
             id,
             owner,
             at,
             angle,
             velocity,
-            height: (def.beam * 0.55).max(1.5),
+            height: if islands {
+                CARRIER_DECK
+            } else {
+                (def.beam * 0.55).max(1.5)
+            },
             half: vec2(def.radius, def.beam),
+            islands,
             slots: [None; SLOTS],
             last: 0,
         }
@@ -189,7 +201,12 @@ impl Deck {
     pub fn place(&self, slot: u8) -> Vec2 {
         let row = f32::from(slot / 2) - 1.5;
         let side = if slot.is_multiple_of(2) { -1.0 } else { 1.0 };
-        let p = vec2(row * self.half.x * 1.35 / 4.0, side * self.half.y * 0.22);
+        let along = if self.islands && side > 0.0 {
+            BESIDE_ISLANDS[usize::from(slot / 2) % 4]
+        } else {
+            row * 1.35 / 4.0
+        };
+        let p = vec2(along * self.half.x, side * self.half.y * 0.22);
         self.at + Vec2::from_angle(self.angle).rotate(p)
     }
 

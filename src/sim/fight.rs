@@ -190,6 +190,7 @@ impl Shooter<'_> {
                 weapon: self.weapons[slot],
                 kind: self.kind,
                 slot: slot as u8,
+                by: Some(self.id),
                 owner: self.owner,
             },
             by: self.id,

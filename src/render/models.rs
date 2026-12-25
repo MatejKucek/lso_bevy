@@ -1,18 +1,48 @@
 //! Reads the GLB models of the C# version and prepares them for drawing in masses: animation baked to
-//! frames, coarser levels for the distance, everything in two buffers that a shader indexes.
+//! frames, coarser levels for the distance, everything in two buffers that a shader indexes. What the files
+//! contain is written in the C# version's `projects/blender/ASSET_CONTRACT.md`.
 
-use bevy::math::{Affine3A, Quat, Vec3};
+use bevy::math::{Affine3A, Quat, Vec2, Vec3, Vec3Swizzles};
 use bevy::platform::collections::HashMap;
 use bevy::prelude::Color;
 use gltf::animation::util::ReadOutputs;
 
 pub const FOLDER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/assets");
 
-/// Colour of a vertex, and whether it is the owner's colour.
+/// What a vertex looks like, and with which part of the model it moves.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Paint {
+    /// With a texture it only multiplies.
     pub color: Vec3,
+    /// It is the owner's colour. With a texture, the texture knows.
     pub team: bool,
+    pub rough: f32,
+    pub metal: f32,
+    /// How much of the sky reaches it.
+    pub open: f32,
+    /// Place in the texture.
+    pub uv: Vec2,
+    /// Number of the kind of part: wheel, track, barrel, radar and so on; 0 does not move.
+    pub part: u8,
+    /// Around what the part turns, and how fast or how far it moves.
+    pub pivot: Vec2,
+    pub pace: f32,
+}
+
+impl Paint {
+    pub const fn new(color: Vec3, team: bool) -> Self {
+        Self {
+            color,
+            team,
+            rough: 0.75,
+            metal: 0.0,
+            open: 1.0,
+            uv: Vec2::ZERO,
+            part: 0,
+            pivot: Vec2::ZERO,
+            pace: 0.0,
+        }
+    }
 }
 
 /// Triangles whose vertices have one position and normal per frame.
@@ -21,6 +51,9 @@ pub struct Model {
     pub frames: Vec<Vec<(Vec3, Vec3)>>,
     pub paint: Vec<Paint>,
     pub indices: Vec<u32>,
+    /// Name of its textures, if it has any, and whether they have holes.
+    pub texture: Option<String>,
+    pub cutout: bool,
 }
 
 /// Colours of the palette: pure reds stand for the owner's colour, skin, cloth and leather
@@ -37,11 +70,43 @@ fn paint([r, g, b]: [f32; 3]) -> Paint {
     } else {
         ([r, g, b], false)
     };
+    Paint::new(linear(shown), team)
+}
+
+fn linear(shown: [f32; 3]) -> Vec3 {
     let color = Color::srgb_from_array(shown).to_linear();
-    Paint {
-        color: Vec3::new(color.red, color.green, color.blue),
-        team,
-    }
+    Vec3::new(color.red, color.green, color.blue)
+}
+
+/// What a soldier is made of (`SlotColor` in `VatInstanced.fx`): the colour as it is shown, and how rough it is.
+/// The first is the owner's colour.
+const CLOTHES: [([f32; 3], f32); 8] = [
+    ([1.00, 1.00, 1.00], 0.78),
+    ([0.70, 0.50, 0.38], 0.55),
+    ([0.38, 0.39, 0.26], 0.90),
+    ([0.15, 0.14, 0.12], 0.62),
+    ([0.34, 0.31, 0.21], 0.85),
+    ([0.28, 0.30, 0.19], 0.85),
+    ([0.30, 0.31, 0.32], 0.40),
+    ([0.07, 0.09, 0.11], 0.14),
+];
+const METAL: usize = 6;
+
+/// `slot` holds the number of the material and how open the place is, `shade` how light: 0.5 is as it should be.
+fn clothes(slot: [f32; 2], shade: f32) -> Paint {
+    let number = ((slot[0] * 8.0) as usize).min(7);
+    let (color, rough) = CLOTHES[number];
+    let light = 0.40 + 1.20 * shade;
+    let mut paint = Paint::new(linear(color.map(|c| (c * light).min(1.0))), number == 0);
+    paint.rough = rough;
+    paint.metal = if number == METAL { 0.7 } else { 0.0 };
+    paint.open = slot[1];
+    paint
+}
+
+/// Whether there is a file for this level of a model.
+pub fn exists(name: &str) -> bool {
+    std::path::Path::new(&format!("{FOLDER}/models/{name}.glb")).exists()
 }
 
 fn open(name: &str) -> (gltf::Document, Vec<u8>) {
@@ -84,13 +149,33 @@ impl Model {
                 model.frames[0].extend(positions.zip(normals));
                 match reader.read_colors(0) {
                     Some(colors) => model.paint.extend(colors.into_rgb_f32().map(paint)),
-                    // Rounds, runways and parking places are of one colour.
+                    // Runways and parking places are of one colour.
                     None => {
-                        let plain = Paint {
-                            color: Vec3::splat(0.16),
-                            team: false,
-                        };
+                        let plain = Paint::new(Vec3::splat(0.16), false);
                         model.paint.resize(model.frames[0].len(), plain);
+                    }
+                }
+                let new = &mut model.paint[first as usize..];
+                let material = primitive.material();
+                if let Some(set) = material.name().and_then(|n| n.strip_prefix("tex_")) {
+                    let cut = set.strip_prefix("cut_");
+                    model.cutout = cut.is_some();
+                    model.texture = Some(cut.unwrap_or(set).to_owned());
+                }
+                let set = |n: u32| reader.read_tex_coords(n).map(|t| t.into_f32());
+                // Only finished models have the fourth set; in others the first ones mean nothing.
+                if let (Some(a), Some(b), Some(c), Some(d)) = (set(0), set(1), set(2), set(3)) {
+                    let all = a.zip(b).zip(c.zip(d));
+                    for (paint, ((a, b), (c, d))) in new.iter_mut().zip(all) {
+                        if model.texture.is_some() {
+                            paint.uv = a.into();
+                        } else {
+                            [paint.rough, paint.metal] = a;
+                        }
+                        paint.open = b[0];
+                        paint.pivot = c.into();
+                        paint.part = (d[0] * 16.0).round() as u8;
+                        paint.pace = (d[1] - 0.5) * 16.0;
                     }
                 }
                 let indices = reader.read_indices().expect("indices").into_u32();
@@ -202,20 +287,16 @@ impl Model {
                 );
             }
         }
+        let set = |n: u32| reader.read_tex_coords(n).expect("materials").into_f32();
         Self {
             frames,
-            paint: reader
-                .read_colors(0)
-                .expect("colours")
-                .into_rgb_f32()
-                .map(paint)
-                .collect(),
+            paint: set(0).zip(set(1)).map(|(a, b)| clothes(a, b[0])).collect(),
             indices: reader.read_indices().expect("indices").into_u32().collect(),
+            ..Self::default()
         }
     }
 
-    /// Half the edges of the box around the first frame, and its middle.
-    /// Makes it larger or smaller.
+    /// Makes it larger or smaller. For models without moving parts.
     pub fn scale(&mut self, by: f32) {
         for frame in &mut self.frames {
             for (at, _) in frame {
@@ -224,6 +305,27 @@ impl Model {
         }
     }
 
+    /// Moves it, and makes it larger or smaller around its new middle.
+    pub fn fit(&mut self, by: f32, shift: Vec3) {
+        for (at, _) in self.frames.iter_mut().flatten() {
+            *at = (*at + shift) * by;
+        }
+        for paint in &mut self.paint {
+            let shift = match paint.part {
+                1 | 7 => Vec2::new(shift.x, shift.y),
+                4 => Vec2::new(shift.x, shift.z),
+                5 | 6 => Vec2::new(shift.y, shift.z),
+                _ => continue,
+            };
+            paint.pivot = (paint.pivot + shift) * by;
+            // These paces are lengths, the others turns per second.
+            if matches!(paint.part, 1 | 7) {
+                paint.pace *= by;
+            }
+        }
+    }
+
+    /// Half the edges of the box around the first frame, and its middle.
     pub fn extent(&self) -> (Vec3, Vec3) {
         let points = self.frames[0].iter().map(|p| p.0);
         let (lo, hi) = points.fold((Vec3::MAX, Vec3::MIN), |(lo, hi), p| (lo.min(p), hi.max(p)));
@@ -235,7 +337,7 @@ impl Model {
         self.extent().0.max_element() * 2.0
     }
 
-    /// Melts all vertices within cubes of side `cell` together. Faces that look in different directions keep
+    /// Melts all vertices within cubes of side `cell` together, for models without a texture. Faces that look in different directions keep
     /// vertices of their own, so that edges stay sharp.
     pub fn coarser(&self, cell: f32) -> Self {
         let mut cubes: HashMap<[i32; 3], usize> = HashMap::default();
@@ -291,11 +393,16 @@ impl Model {
             .map(|(_, own)| {
                 let team = own.iter().filter(|v| self.paint[**v].team).count() * 2 > own.len();
                 let same = own.iter().filter(|v| self.paint[**v].team == team);
+                let count = same.clone().count().max(1) as f32;
+                let mean = |of: fn(&Paint) -> f32| {
+                    same.clone().map(|v| of(&self.paint[*v])).sum::<f32>() / count
+                };
                 let sum = same.clone().map(|v| self.paint[*v].color).sum::<Vec3>();
-                Paint {
-                    color: sum / same.count().max(1) as f32,
-                    team,
-                }
+                let mut paint = Paint::new(sum / count, team);
+                paint.rough = mean(|p| p.rough);
+                paint.metal = mean(|p| p.metal);
+                paint.open = mean(|p| p.open);
+                paint
             })
             .collect();
         let mut seen = bevy::platform::collections::HashSet::<[usize; 3]>::default();
@@ -319,6 +426,7 @@ impl Model {
             frames,
             paint,
             indices,
+            ..Self::default()
         }
     }
 
@@ -337,7 +445,7 @@ impl Model {
                 for (a, b) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
                     let corner = normal + (u * a + v * b) * sign;
                     model.frames[0].push((middle + corner * half, normal));
-                    model.paint.push(Paint { color, team });
+                    model.paint.push(Paint::new(color, team));
                 }
                 let order = if sign > 0.0 {
                     [0, 1, 2, 0, 2, 3]
@@ -360,10 +468,7 @@ impl Model {
             let (s, c) = (i as f32 * std::f32::consts::TAU / corners as f32).sin_cos();
             for r in [inner, outer] {
                 model.frames[0].push((Vec3::new(c * r, 0.0, s * r), Vec3::Y));
-                model.paint.push(Paint {
-                    color: Vec3::ONE,
-                    team: true,
-                });
+                model.paint.push(Paint::new(Vec3::ONE, true));
             }
             let (a, b) = (i * 2, (i + 1) % corners * 2);
             model.indices.extend([a, b, a + 1, a + 1, b, b + 1]);
@@ -384,10 +489,7 @@ impl Model {
                 let (sa, ca) = (a as f32 * std::f32::consts::TAU / around as f32).sin_cos();
                 let p = Vec3::new(s * ca, c, s * sa);
                 model.frames[0].push((p, p));
-                model.paint.push(Paint {
-                    color: Vec3::ONE,
-                    team: true,
-                });
+                model.paint.push(Paint::new(Vec3::ONE, true));
                 if r < rings {
                     let (b, down) = ((a + 1) % around, around);
                     let row = r * around;
@@ -405,5 +507,3 @@ impl Model {
         model
     }
 }
-
-use bevy::math::Vec3Swizzles;

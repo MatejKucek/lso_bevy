@@ -4,19 +4,20 @@
 use super::effects::{Effects, FIRE, SOOT};
 use super::icons::{self, Heap, Icon, Icons, flag};
 use super::looks::{Look, Looks, is_animated};
-use super::mass::{Builder, Copy, Lists, Mass, MassMaterial, Tint};
-use super::models::Model;
+use super::mass::{Builder, Copy, Lists, Mass, MassMaterial, Tint, WAY, Way};
+use super::models::{self, Model};
 use super::orbital;
 use super::puffs::{Puff, Puffs};
 use super::rotors;
 use super::signs::{self, Engineers};
+use super::things::{self, Catalog, Scenery, Thing};
 use super::upload::Uploads;
 use super::veil::Veil;
 use crate::game::camera::Rig;
 use crate::game::select::Selection;
 use crate::game::{Battle, PLAYER};
 use crate::sim::rounds::RoundView;
-use crate::sim::runner::{ORE, Runner};
+use crate::sim::runner::{ORE, Runner, UnitView};
 use crate::sim::units::{DT, Domain, UnitKind};
 use crate::sim::weapons::{Flight, Weapon};
 use crate::sim::works::roads;
@@ -177,10 +178,15 @@ const CANOPY: Vec3 = Vec3::new(0.86, 0.80, 0.61);
 const CANOPY_SIZE: f32 = 2.8;
 
 /// The model itself, three coarser ones and a box.
-fn coarser(model: Model) -> [Model; LEVELS] {
-    let size = model.size();
+fn levels(name: &str, load: impl Fn(&str) -> Model) -> [Model; LEVELS] {
+    let [model, a, b] = things::files(name, load);
     let (half, middle) = model.extent();
-    let [a, b, c] = [26.0, 12.0, 5.0].map(|parts| model.coarser(size / parts));
+    let made = model.texture.is_some() || models::exists(&format!("{name}_lod2"));
+    let c = if made {
+        b.clone()
+    } else {
+        model.coarser(model.size() / 5.0)
+    };
     let block = Model::block(half * 0.9, middle, Vec3::ONE, true);
     [model, a, b, c, block]
 }
@@ -189,6 +195,7 @@ pub fn setup(
     mut commands: Commands,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     mut materials: ResMut<Assets<MassMaterial>>,
+    mut images: ResMut<Assets<Image>>,
     veil: Res<Veil>,
 ) {
     let mut builder = Builder::default();
@@ -197,54 +204,68 @@ pub fn setup(
     let made: Vec<[Model; LEVELS]> = ComputeTaskPool::get().scope(|scope| {
         for name in &looks.models {
             scope.spawn(async move {
-                coarser(if is_animated(name) {
-                    Model::load_animated(name, &CLIPS)
-                } else if !rotors::of(name).is_empty() {
-                    rotors::load(name)
-                } else {
-                    Model::load(name)
+                levels(name, |file| {
+                    if is_animated(name) {
+                        Model::load_animated(file, &CLIPS)
+                    } else if !rotors::of(name).is_empty() {
+                        rotors::load(file)
+                    } else {
+                        Model::load(file)
+                    }
                 })
             });
         }
         for (name, half) in ROUNDS {
             scope.spawn(async move {
-                let mut model = Model::load(name);
-                model.scale(half / (model.size() * 0.5));
-                coarser(model)
+                let by = half / (Model::load(name).size() * 0.5);
+                levels(name, |file| {
+                    let mut model = Model::load(file);
+                    model.fit(by, Vec3::ZERO);
+                    model
+                })
             });
         }
         for (name, scale) in orbital::MODELS {
             scope.spawn(async move {
-                let mut model = Model::load(name);
-                model.scale(scale);
-                coarser(model)
+                levels(name, |file| {
+                    let mut model = Model::load(file);
+                    model.fit(scale, Vec3::ZERO);
+                    model
+                })
             });
         }
     });
+    let standing = things::load_all();
+    let all = made.iter().flatten();
+    let all = all.chain(standing.iter().flat_map(|m| &m.1));
+    let pictures = things::pictures(all, &mut images);
+    let catalog = things::add(&mut builder, &standing, &pictures);
     let mut models: Vec<[usize; LEVELS]> = made
         .iter()
         .map(|levels| {
             std::array::from_fn(|i| {
                 let near = i < 3;
-                builder.add(&levels[i], near, false)
+                builder.add(&levels[i], near, Way::Usual)
             })
         })
         .collect();
     let rounds = models.split_off(looks.models.len());
     let space = std::array::from_fn(|i| rounds[ROUNDS.len() + i]);
     let rounds = std::array::from_fn(|i| rounds[i]);
-    let ring = builder.add(&Model::ring(0.91, 1.0, 36), false, false);
+    let ring = builder.add(&Model::ring(0.91, 1.0, 36), false, Way::Usual);
     let bolt = Model::block(vec3(0.5, 1.0, 1.0), vec3(0.5, 0.0, 0.0), Vec3::ONE, true);
-    let streak = builder.add(&bolt, false, true);
-    let ball = builder.add(&Model::ball(6), false, false);
+    let streak = builder.add(&bolt, false, Way::Streak);
+    let ball = builder.add(&Model::ball(6), false, Way::Usual);
     let mut canopy = Model::ball(6);
     for (p, _) in &mut canopy.frames[0] {
         p.y = p.y.max(0.0) * 0.6;
     }
-    let canopy = builder.add(&canopy, true, false);
+    let canopy = builder.add(&canopy, true, Way::Usual);
     let crate_ = Model::block(Vec3::ONE, Vec3::ZERO, Vec3::ONE, true);
-    let cargo = builder.add(&crate_, true, false);
-    commands.insert_resource(builder.finish(&mut buffers, &mut materials, veil.buffer.clone()));
+    let cargo = builder.add(&crate_, true, Way::Usual);
+    let air = veil.buffer.clone();
+    commands.insert_resource(builder.finish(&mut buffers, &mut materials, &pictures, air));
+    commands.insert_resource(catalog);
     commands.insert_resource(Shapes {
         names: looks.models,
         looks: looks.looks,
@@ -281,6 +302,86 @@ pub struct Traces {
     shots: Vec<Trace>,
     wrecks: Vec<Wreck>,
     effects: Effects,
+    motion: Motion,
+}
+
+/// What moves the parts of units: how far each has driven, and when each of its weapons has fired.
+#[derive(Default)]
+struct Motion {
+    tick: u32,
+    /// Seconds by the clock of the game.
+    clock: f32,
+    /// By the index of the entity.
+    units: Vec<Move>,
+}
+
+#[derive(Clone, Copy)]
+struct Move {
+    /// Metres until the last tick and the one before.
+    way: f32,
+    last: f32,
+    shots: [f32; 4],
+}
+
+impl Move {
+    const NONE: Self = Self {
+        way: 0.0,
+        last: 0.0,
+        shots: [f32::MIN; 4],
+    };
+}
+
+/// Farther away nobody sees a wheel turn.
+const MOVES_WITHIN: f32 = 700.0;
+/// Seconds for which a rotary gun goes on turning after a shot.
+const RUNS_ON: f32 = 1.2;
+
+impl Motion {
+    fn of(&mut self, id: Entity) -> &mut Move {
+        let i = id.index_u32() as usize;
+        if i >= self.units.len() {
+            self.units.resize(i + 256, Move::NONE);
+        }
+        &mut self.units[i]
+    }
+
+    fn drive(&mut self, tick: u32, units: &[UnitView], eye: Vec3) {
+        if tick == self.tick {
+            return;
+        }
+        self.tick = tick;
+        let eye = eye.xz();
+        for unit in units {
+            if unit.at.distance_squared(eye) > MOVES_WITHIN * MOVES_WITHIN {
+                continue;
+            }
+            let step = (unit.at - unit.last).dot(Vec2::from_angle(unit.facing.body));
+            let own = self.of(unit.id);
+            let whole = (own.way / WAY).floor() * WAY;
+            own.last = own.way - whole;
+            own.way = own.last + step;
+        }
+    }
+
+    /// Lets the parts of a body or of the turret in this slot stand as they do now. `flies` lets propellers run.
+    fn pose(&self, copy: Copy, id: Entity, slot: Option<usize>, share: f32, flies: bool) -> Copy {
+        let own = self.units.get(id.index_u32() as usize);
+        let own = own.unwrap_or(&Move::NONE);
+        let shot = match slot {
+            Some(slot) => own.shots[slot],
+            None => own.shots.into_iter().fold(f32::MIN, f32::max),
+        };
+        let age = self.clock - shot;
+        let spin = if flies {
+            1.0
+        } else if age < RUNS_ON {
+            self.clock
+        } else {
+            0.0
+        };
+        let way = own.last + (own.way - own.last) * share;
+        copy.moved(way, Some(age), spin)
+    }
 }
 
 struct Trace {
@@ -354,6 +455,12 @@ pub fn draw(
     shapes: Res<Shapes>,
     mut battle: ResMut<Battle>,
     (selection, engineers): (Res<Selection>, Res<Engineers>),
+    (catalog, scenery, standing, places): (
+        Res<Catalog>,
+        Res<Scenery>,
+        Query<(&Thing, &Transform, Option<&ChildOf>)>,
+        Query<&Transform>,
+    ),
     space: Res<crate::game::orbital::Space>,
     camera: Single<(&Camera, &GlobalTransform, &Projection), With<Rig>>,
     mut mass: ResMut<Mass>,
@@ -393,7 +500,10 @@ pub fn draw(
         w.age += dt;
         w.age < WRECK_STAYS
     });
-    let wrecks = &traces.wrecks;
+    traces.motion.clock += dt;
+    let state = &battle.snapshot;
+    traces.motion.drive(state.tick, &state.units, eye.at);
+    let (wrecks, motion) = (&traces.wrecks, &traces.motion);
     let terrain = &*battle.terrain;
     let map = battle.snapshot.map.as_deref();
     let share = battle.share;
@@ -402,7 +512,17 @@ pub fn draw(
 
     let (shapes, eye_ref, empty) = (&*shapes, &eye, mass.lists());
     let (empty, chosen, engineers) = (&empty, &selection.units, &*engineers);
+    let (catalog, groups) = (&*catalog, scenery.0.values().collect::<Vec<_>>());
     let made: Vec<(Lists, Heap, Vec<Puff>)> = ComputeTaskPool::get().scope(|scope| {
+        for chunk in groups.chunks(24) {
+            scope.spawn(async move {
+                let mut lists = empty.clone();
+                for group in chunk {
+                    group.show(catalog, eye_ref, &mut lists);
+                }
+                (lists, Heap::default(), Vec::new())
+            });
+        }
         for chunk in wrecks.chunks(1024) {
             scope.spawn(async move {
                 let (mut lists, mut soft) = (empty.clone(), Vec::new());
@@ -505,16 +625,21 @@ pub fn draw(
                             Vec3::Y
                         };
                         let mut copy = copy.leaning(normal);
-                        if look.rotors && unit.height.now > 0.3 {
+                        let flies = def.domain == Domain::Air && unit.height.now > 0.3;
+                        if !look.rotors {
+                            copy = motion.pose(copy, unit.id, None, share, flies);
+                        } else if flies {
                             let (a, b, mix) = SPIN.at(now + unit.id.index_u32() as f32 * 0.03);
                             copy = copy.posed(a, b, mix);
                         }
                         lists[model[level]].push(copy);
-                        for mount in look.mounts.iter().flatten() {
+                        for (slot, mount) in look.mounts.iter().enumerate() {
+                            let Some(mount) = mount else { continue };
                             let seat = at + on(normal, body, mount.seat) * size;
                             let yaw = blend(f.last_turret, f.turret, share);
-                            lists[shapes.levels[mount.model][level]]
-                                .push(Copy::new(seat, yaw, size, tint).leaning(normal));
+                            let turret = Copy::new(seat, yaw, size, tint).leaning(normal);
+                            let turret = motion.pose(turret, unit.id, Some(slot), share, false);
+                            lists[shapes.levels[mount.model][level]].push(turret);
                         }
                     }
                     if unit.cargo > 0 && level < BOX {
@@ -573,6 +698,13 @@ pub fn draw(
     let mut over = Vec::new();
     building_signs(battle, &selection, &eye, &mut under, &mut over);
     let mut extra = mass.lists();
+    for (thing, place, above) in &standing {
+        let place = match above.map(|a| places.get(a.parent())) {
+            Some(Ok(above)) => *above * *place,
+            _ => *place,
+        };
+        things::show(thing, &place, catalog, &eye, &mut extra);
+    }
     let seen = |p: Vec2| battle.snapshot.visible_to(friends, p);
     let rounds = battle.snapshot.rounds.iter();
     // An ICBM is seen by everybody.
@@ -692,6 +824,10 @@ fn remember(battle: &mut Battle, traces: &mut Traces, shapes: &Shapes, eye: &Eye
     let ground = |p: Vec2| vec3(p.x, terrain.height(p), p.y);
     let friends = battle.snapshot.relations.friends[PLAYER as usize];
     for shot in battle.happened.shots.drain(..) {
+        if let (Some(id), Some(_)) = (shot.by, shot.kind) {
+            let now = traces.motion.clock;
+            traces.motion.of(id).shots[usize::from(shot.slot) % 4] = now;
+        }
         let visible = |p: Vec3| battle.snapshot.visible_to(friends, p.xz());
         if traces.shots.len() >= MOST_TRACES
             || !(friends >> shot.owner & 1 != 0 || visible(shot.from) || visible(shot.to))
@@ -859,8 +995,7 @@ fn show_wreck(w: &Wreck, shapes: &Shapes, eye: &Eye, lists: &mut Lists, soft: &m
             let tint = Tint::new(COLORS[w.owner as usize] * 0.4, 0.0);
             lists[model[level]].push(Copy::new(at, w.yaw, 1.0, tint).posed(a, b, mix));
         } else {
-            let tint = Tint::new(Vec3::splat(0.01), 0.0);
-            lists[model[level]].push(Copy::new(at, w.yaw, 1.0, tint));
+            lists[model[level]].push(Copy::new(at, w.yaw, 1.0, Tint::BURNT));
             // Over every third a column of smoke, thinner with time.
             let puffs = if w.at.x.to_bits().is_multiple_of(3) && pixels > 2.0 {
                 12

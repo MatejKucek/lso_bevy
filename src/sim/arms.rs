@@ -553,6 +553,7 @@ pub fn launch(
             weapon: Weapon::Icbm,
             kind,
             slot: slot as u8,
+            by: Some(by),
             owner,
         };
         rounds.start(

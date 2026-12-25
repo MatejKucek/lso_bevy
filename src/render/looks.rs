@@ -93,9 +93,9 @@ fn land_turret(weapon: Weapon) -> Option<(&'static str, Vec3)> {
         }
         AntiTank => ("TurretAtMissileLauncher", vec3(1.29, 0.84, 0.0)),
         AntiAir | Manpads => ("TurretAaMissileLauncher", vec3(0.536, 1.117, 0.0)),
-        Howitzer | Mortar => ("TurretArtillery", vec3(6.539, 2.782, 0.0)),
-        TankGun | NavalGun => ("TurretMainShellGun", vec3(6.3, 0.6, 0.0)),
-        Icbm => ("TurretIcbmLauncher", vec3(2.822, 4.608, 0.0)),
+        Howitzer | Mortar => ("TurretArtillery", vec3(6.562, 2.171, 0.0)),
+        TankGun | NavalGun => ("TurretMainShellGun", vec3(6.3, 0.21, 0.0)),
+        Icbm => ("TurretIcbmLauncher", vec3(2.801, 4.742, 0.0)),
         _ => return Option::None,
     })
 }
@@ -103,8 +103,8 @@ fn land_turret(weapon: Weapon) -> Option<(&'static str, Vec3)> {
 fn naval_turret(weapon: Weapon, heavy: bool) -> Option<(&'static str, Vec3)> {
     use Weapon::*;
     Some(match weapon {
-        Howitzer => ("NavalTurretCannon", vec3(25.2, 1.6, 0.0)),
-        NavalGun if heavy => ("NavalTurretCannon", vec3(25.2, 1.6, 0.0)),
+        Howitzer => ("NavalTurretCannon", vec3(21.5, 1.6, 0.0)),
+        NavalGun if heavy => ("NavalTurretCannon", vec3(21.5, 1.6, 0.0)),
         NavalGun | MachineGun | Rifle => ("NavalTurretLightGun", vec3(7.2, 1.2, 0.0)),
         Autocannon => ("NavalTurretGatling", vec3(4.6, 1.55, 0.0)),
         AntiAir | Manpads => ("NavalTurretAaMissile", vec3(1.53, 1.71, 0.0)),
@@ -121,28 +121,28 @@ fn naval_turret(weapon: Weapon, heavy: bool) -> Option<(&'static str, Vec3)> {
 /// Places for turrets on a body.
 fn seats(model: &str) -> Vec<Vec3> {
     match model {
-        "Hammer" => vec![vec3(-0.78, 2.14, 0.0)],
-        "Apc" => vec![vec3(-0.35, 2.54, 0.0)],
-        "Tank" => vec![vec3(0.15, 2.0, 0.0)],
-        "Pickup" => vec![vec3(-1.55, 1.48, 0.0)],
-        "Tel" => vec![vec3(-0.9, 1.92, 0.0)],
-        "Boat" => vec![vec3(4.3, 3.752, 0.0)],
-        "Corvette" => vec![vec3(13.0, 4.9257, 0.0), vec3(-16.5, 4.49, 0.0)],
+        "Hammer" => vec![vec3(-0.42, 2.261, 0.0)],
+        "Apc" => vec![vec3(-0.859, 2.789, 0.0)],
+        "Tank" => vec![vec3(0.15, 1.483, 0.0)],
+        "Pickup" => vec![vec3(-1.74, 1.54, 0.0)],
+        "Tel" => vec![vec3(-1.95, 2.46, 0.0)],
+        "Boat" => vec![vec3(4.4, 3.447, 0.0)],
+        "Corvette" => vec![vec3(13.0, 4.796, 0.0), vec3(-18.8, 3.776, 0.0)],
         "Destroyer" => vec![
-            vec3(24.0, 6.0582, 0.0),
-            vec3(-16.0, 5.4622, 0.0),
-            vec3(-27.0, 5.3708, 0.0),
+            vec3(24.0, 6.365, 0.0),
+            vec3(-18.4, 5.793, 0.0),
+            vec3(-30.0, 4.781, 0.0),
         ],
         "Cruiser" => vec![
-            vec3(40.0, 7.7567, 0.0),
-            vec3(27.0, 9.14, 0.0),
-            vec3(-27.0, 6.84, 0.0),
-            vec3(-39.0, 6.7317, 0.0),
+            vec3(38.6, 7.61, 0.0),
+            vec3(22.4, 5.81, 0.0),
+            vec3(-30.0, 5.314, 0.0),
+            vec3(-48.5, 4.108, 0.0),
         ],
         "Carrier" => vec![
-            vec3(52.0, 12.64, -24.5),
-            vec3(52.0, 12.64, 24.5),
-            vec3(-52.0, 12.64, -24.5),
+            vec3(52.0, 12.43, -24.4),
+            vec3(52.0, 12.43, 24.4),
+            vec3(-52.0, 12.43, -24.4),
         ],
         _ => vec![],
     }

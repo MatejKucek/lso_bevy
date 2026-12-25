@@ -12,14 +12,14 @@ pub const TURN: f32 = 0.2;
 /// Middle and axis of a rotor; which vertices belong to it is written in the model.
 type Rotor = (Vec3, Vec3);
 
-const DRONE: Vec3 = vec3(1.28, 0.0, 1.012);
+const DRONE: Vec3 = vec3(1.0282, 0.0, 1.0594);
 const HELICOPTER: [Rotor; 2] = [
     (vec3(0.5, 0.0, 0.0), Vec3::Y),
     (vec3(-9.65, 3.95, 0.0), Vec3::NEG_Z),
 ];
 const TRANSPORT: [Rotor; 2] = [
-    (vec3(6.5, 0.0, 0.0), Vec3::Y),
-    (vec3(-7.0, 0.0, 0.0), Vec3::NEG_Y),
+    (vec3(6.2068, 0.0, -0.0094), Vec3::Y),
+    (vec3(-6.1766, 0.0, -0.0094), Vec3::NEG_Y),
 ];
 const QUAD: [Rotor; 4] = [
     (vec3(DRONE.x, 0.0, -DRONE.z), Vec3::Y),
@@ -28,8 +28,9 @@ const QUAD: [Rotor; 4] = [
     (vec3(-DRONE.x, 0.0, -DRONE.z), Vec3::NEG_Y),
 ];
 
+/// Rotors of a model, or of one of its coarser levels.
 pub fn of(model: &str) -> &'static [Rotor] {
-    match model {
+    match model.split("_lod").next().unwrap_or(model) {
         "AttackHelicopter" => &HELICOPTER,
         "TransportHelicopter" => &TRANSPORT,
         "QuadDrone" => &QUAD,

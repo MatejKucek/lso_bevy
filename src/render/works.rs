@@ -1,7 +1,7 @@
 //! Roads over water, moving parts of gates, trenches, and whose land it is.
 
-use super::ground::building_mesh_of;
-use super::models::Model;
+use super::mass::{Copy, Tint};
+use super::things::{Catalog, Group, Place, Placed, Scenery, Thing};
 use super::units::COLORS;
 use super::veil::{Veil, VeilExtension, VeiledMaterial};
 use crate::game::camera::ON_LAND;
@@ -127,43 +127,45 @@ fn decks(roads: &[Road], terrain: &Terrain) -> Solid {
     solid
 }
 
-/// The part of a trench that is dug: the model of the C# version, lifted so far that its parapets stand above the
-/// ground, because the land itself is not cut open.
-fn ditch(trench: &Trench, model: &Model, terrain: &Terrain) -> Solid {
-    const PIECE: f32 = 2.0;
+/// Metres of a trench that one model shows.
+const PIECE: f32 = 2.0;
+
+/// Pieces of a trench, and how many of them are dug.
+fn pieces(trench: &Trench) -> (i32, i32) {
+    let count = (trench.length() / PIECE).ceil().max(1.0);
+    (count as i32, (count * trench.share()).floor() as i32)
+}
+
+/// The part of a trench that is dug: models of the C# version, lifted so far that their parapets stand above the
+/// ground, because the land itself is not cut open, and the earth between them.
+fn ditch(trench: &Trench, model: usize, terrain: &Terrain) -> (Solid, Group) {
     const LIFT: f32 = 0.55;
     let mut solid = Solid::default();
-    let count = (trench.length() / PIECE).round().max(1.0);
-    let done = (count * trench.share()).floor() as i32;
-    let along = (trench.b - trench.a).normalize_or(Vec2::X);
+    let (count, done) = pieces(trench);
+    let way = trench.b - trench.a;
+    let along = way.normalize_or(Vec2::X);
     let place = |x: f32, z: f32| {
         let p = trench.a + along * x + along.perp() * z;
         vec3(p.x, terrain.height(p), p.y)
     };
-    let stretch = trench.length() / (count * PIECE);
-    for i in 0..done {
-        let middle = (i as f32 + 0.5) * PIECE * stretch;
-        let first = solid.positions.len() as u32;
-        for (p, n) in &model.frames[0] {
-            let at = place(middle + p.x * stretch, p.z);
-            solid.positions.push(at + Vec3::Y * (p.y + LIFT));
-            let flat = along * n.x + along.perp() * n.z;
-            solid.normals.push(vec3(flat.x, n.y, flat.y));
-        }
-        let colors = model.paint.iter().map(|p| p.color.extend(1.0).to_array());
-        solid.colors.extend(colors);
-        solid
-            .indices
-            .extend(model.indices.iter().map(|i| first + i));
-        let (a, b) = (
-            middle - PIECE * 0.5 * stretch,
-            middle + PIECE * 0.5 * stretch,
-        );
+    let step = trench.length() / count as f32;
+    let tint = Tint::new(COLORS[trench.owner as usize], 0.0);
+    let list = (0..done).map(|i| {
+        let (a, b) = (i as f32 * step, (i + 1) as f32 * step);
         let up = Vec3::Y * 0.08;
         let floor = [(a, -1.9), (a, 1.9), (b, 1.9), (b, -1.9)].map(|(x, z)| place(x, z) + up);
         solid.face(floor, EARTH);
-    }
-    solid
+        let middle = place((a + b) * 0.5, 0.0);
+        let copy = Copy::new(middle + Vec3::Y * LIFT, along.to_angle(), 1.0, tint);
+        Placed {
+            model,
+            copy: copy.leaning(terrain.normal(middle.xz())),
+            middle,
+            radius: 3.6,
+        }
+    });
+    let list = list.collect();
+    (solid, Group::new(list))
 }
 
 #[derive(Resource, Default)]
@@ -171,11 +173,11 @@ pub struct Shown {
     material: Handle<VeiledMaterial>,
     roads: Arc<Vec<Road>>,
     decks: Option<Entity>,
-    trenches: Vec<(Trench, Entity)>,
-    run: Option<Model>,
+    trenches: Vec<(Trench, Entity, u32)>,
+    /// Trenches so far, as numbers for `Place`.
+    count: u32,
     /// Arms and leaves of each gate.
     gates: HashMap<Entity, Vec<Entity>>,
-    parts: HashMap<(BuildingKind, u8), Handle<Mesh>>,
     borders: Option<(Entity, Handle<GizmoAsset>)>,
     drawn: (u32, usize),
     since: f32,
@@ -202,6 +204,7 @@ pub fn earthworks(
     mut shown: ResMut<Shown>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<VeiledMaterial>>,
+    (catalog, mut scenery): (Res<Catalog>, ResMut<Scenery>),
     veil: Res<Veil>,
 ) {
     let works = &battle.snapshot.works;
@@ -236,28 +239,30 @@ pub fn earthworks(
         shown.decks = Some(commands.spawn(decks).id());
     }
     // A trench changes only by whole pieces.
-    let pieces = |t: &Trench| (t.share() * (t.length() / 2.0).round()) as i32;
     let same = |a: &Trench, b: &Trench| (a.a, a.b, pieces(a)) == (b.a, b.b, pieces(b));
-    shown.trenches.retain(|(old, entity)| {
+    shown.trenches.retain(|(old, entity, number)| {
         let stays = works.trenches.iter().any(|t| same(t, old));
         if !stays {
             commands.entity(*entity).despawn();
+            scenery.0.remove(&Place::Trench(*number));
         }
         stays
     });
     for trench in &works.trenches {
-        if pieces(trench) == 0 || shown.trenches.iter().any(|(t, _)| same(t, trench)) {
+        if pieces(trench).1 == 0 || shown.trenches.iter().any(|t| same(&t.0, trench)) {
             continue;
         }
-        let model = shown.run.get_or_insert_with(|| Model::load("TrenchRun"));
-        let mesh = ditch(trench, model, &battle.terrain).mesh();
+        let (floor, group) = ditch(trench, catalog.number("TrenchRun"), &battle.terrain);
+        let mesh = floor.mesh();
         let entity = commands
             .spawn((
                 Mesh3d(meshes.add(mesh)),
                 MeshMaterial3d(shown.material.clone()),
             ))
             .id();
-        shown.trenches.push((*trench, entity));
+        shown.count += 1;
+        scenery.0.insert(Place::Trench(shown.count), group);
+        shown.trenches.push((*trench, entity, shown.count));
     }
 }
 
@@ -282,7 +287,7 @@ pub fn gates(
     battle: Res<Battle>,
     houses: Res<super::ground::Shown>,
     mut shown: ResMut<Shown>,
-    mut meshes: ResMut<Assets<Mesh>>,
+    catalog: Res<Catalog>,
     mut places: Query<&mut Transform>,
 ) {
     let shown = &mut *shown;
@@ -307,25 +312,21 @@ pub fn gates(
             }
             continue;
         }
-        let mesh = shown.parts.entry((b.kind, b.owner)).or_insert_with(|| {
-            let barrier = b.kind == BuildingKind::BoomBarrier;
-            let name = if barrier {
-                "WallBoomBarrierArm"
-            } else {
-                "WallIronGateLeaf"
-            };
-            meshes.add(building_mesh_of(name, b.owner))
-        });
+        let name = if b.kind == BuildingKind::BoomBarrier {
+            "WallBoomBarrierArm"
+        } else {
+            "WallIronGateLeaf"
+        };
+        let part = Thing {
+            model: catalog.number(name),
+            owner: b.owner,
+        };
         // They go with the building they hang on.
         let parts = stands
             .into_iter()
             .map(|stand| {
-                let look = (
-                    Mesh3d(mesh.clone()),
-                    MeshMaterial3d(houses.material()),
-                    stand,
-                );
-                commands.spawn((look, ChildOf(house))).id()
+                let part = (part, stand, Visibility::default(), ChildOf(house));
+                commands.spawn(part).id()
             })
             .collect();
         shown.gates.insert(*id, parts);

@@ -1,7 +1,6 @@
 //! The doors of the aircraft factory open when an aircraft rolls out (`HangarDoorSystem.cs`).
 
-use super::ground::building_mesh_of;
-use super::veil::VeiledMaterial;
+use super::things::{Catalog, Thing};
 use crate::game::Battle;
 use crate::sim::Building;
 use crate::sim::air::Phase;
@@ -24,28 +23,22 @@ pub struct Door {
     open: f32,
 }
 
-pub type Panels = Option<[Handle<Mesh>; 2]>;
-
 /// Hangs both doors into a new factory.
-pub fn hang(
-    factory: &mut EntityCommands,
-    b: &Building,
-    panels: &mut Panels,
-    meshes: &mut Assets<Mesh>,
-    material: &Handle<VeiledMaterial>,
-) {
+pub fn hang(factory: &mut EntityCommands, b: &Building, catalog: &Catalog) {
     let names = ["AirFactoryDoorFront", "AirFactoryDoorBack"];
-    let panels = panels.get_or_insert_with(|| names.map(|n| meshes.add(building_mesh_of(n, 0))));
     factory.with_children(|parts| {
-        for (mesh, side) in panels.iter().zip([1.0, -1.0]) {
+        for (name, side) in names.into_iter().zip([1.0, -1.0]) {
             parts.spawn((
                 Door {
                     factory: b.at,
                     side,
                     open: 0.0,
                 },
-                Mesh3d(mesh.clone()),
-                MeshMaterial3d(material.clone()),
+                Thing {
+                    model: catalog.number(name),
+                    owner: b.owner,
+                },
+                Visibility::default(),
                 Transform::IDENTITY,
             ));
         }

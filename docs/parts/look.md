@@ -32,6 +32,13 @@ ammunition, holds its fire, hidden (ambush, or a submarine under water), in repa
 - Rotors turn as long as a helicopter or drone is in the air. The doors of an aerial factory open for aircraft on
   their way in and out.
 
+**Models**
+- Colour, slopes, roughness and metal come from textures; the owner's colour is a part of them.
+- Wheels roll and tracks run as far as the vehicle drives, barrels jump back with each shot, rotary guns, propellers and
+  radars turn, flags wave.
+- Houses are models stretched to the size of the house. Trees are models up to 230 m from the camera, and crossed
+  pictures behind that.
+
 **Pictures**: `shot sky|harbour|ranges|supply|danger|stats|signs|ruins|hangar <file>`, any view with `+overcast`, `+rain`,
 `+snow` or `+fog` behind it.
 
@@ -67,5 +74,7 @@ To find such things: build with `--features bevy/trace_chrome` into a target fol
 - No sheets of what a unit under the mouse can reach, no heat map of losses, no reach of planned buildings beyond
   what the placing of a building shows anyway.
 - Signs for "stunned" and "no fuel": the first is shown by sparks, fuel does not exist here.
-- Buildings do not break into pieces of their own model; the heap is the same for all, only stretched.
+- Lamps of the models do not glow, buildings do not show damage before they fall, and soldiers carry no weapons in
+  their hands.
+- Buildings do not break into pieces of their own model; the heap is one model for all, only stretched.
 - Hangar doors only at the aerial factory; the gates of roads and walls belong to the part "works".

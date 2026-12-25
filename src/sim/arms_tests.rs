@@ -86,6 +86,7 @@ fn fire(sim: &mut Sim, weapon: Weapon, ammo: Ammo, owner: u8, to: Vec2, target: 
         weapon,
         kind: None,
         slot: 0,
+        by: None,
         owner,
     };
     let fired = Fired {

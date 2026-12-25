@@ -1,62 +1,39 @@
-//! The houses of the towns, and the rubble of those that have fallen. All houses of one piece of land are one shape.
+//! The houses of the towns, and the rubble of those that have fallen. The models of the C# version are stretched until
+//! they fill the ground on which a house stands and are as high as it.
 
-use super::forest::Shape;
-use super::veil::{Veil, VeilExtension, VeiledMaterial};
+use super::mass::{Copy, Tint};
+use super::things::{Catalog, Group, Place, Placed, Scenery};
 use crate::game::Battle;
 use crate::sim::city::House;
-use crate::sim::frame::Frame;
 use crate::sim::scenario::Dice;
 use crate::sim::terrain::Terrain;
-use bevy::math::{Vec3Swizzles, vec2, vec3};
+use bevy::math::{vec2, vec3};
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
+use std::f32::consts::{FRAC_PI_2, PI};
 
 /// Side of a piece in metres.
 const SIDE: f32 = 256.0;
-const FLOOR: f32 = 3.2;
 
 #[derive(Resource, Default)]
 pub struct Town {
-    /// What shows the houses of each piece, and how many of them have fallen.
-    pieces: HashMap<IVec2, (Entity, u32)>,
+    /// How many houses of each piece have fallen.
+    pieces: HashMap<IVec2, u32>,
     fallen: Option<u32>,
-}
-
-impl Town {
-    pub fn clear(&mut self, commands: &mut Commands) {
-        for (_, (entity, _)) in self.pieces.drain() {
-            commands.entity(entity).despawn();
-        }
-        self.fallen = None;
-    }
 }
 
 /// Puts up the houses, and again those of a piece in which one has fallen.
 pub fn build(
-    mut commands: Commands,
     battle: Res<Battle>,
+    catalog: Res<Catalog>,
     mut town: ResMut<Town>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<VeiledMaterial>>,
-    mut material: Local<Handle<VeiledMaterial>>,
-    veil: Res<Veil>,
+    mut scenery: ResMut<Scenery>,
 ) {
     let state = &battle.snapshot;
     if state.houses.is_empty() || town.fallen == Some(state.fallen) {
         return;
     }
     town.fallen = Some(state.fallen);
-    if *material == Handle::default() {
-        *material = materials.add(VeiledMaterial {
-            base: StandardMaterial {
-                perceptual_roughness: 0.8,
-                ..default()
-            },
-            extension: VeilExtension {
-                veil: veil.buffer.clone(),
-            },
-        });
-    }
     let mut pieces: HashMap<IVec2, Vec<usize>> = HashMap::default();
     for (i, house) in state.houses.iter().enumerate() {
         let at = (house.frame.at / SIDE).floor().as_ivec2();
@@ -67,59 +44,63 @@ pub fn build(
             .iter()
             .filter(|i| state.houses[**i].health <= 0.0)
             .count() as u32;
-        if town.pieces.get(&at).is_some_and(|p| p.1 == ruins) {
+        if town.pieces.insert(at, ruins) == Some(ruins) {
             continue;
         }
-        let corner = at.as_vec2() * SIDE;
-        let mut shape = Shape::default();
+        let mut list = Vec::new();
         for i in houses {
-            add(&mut shape, &battle.terrain, &state.houses[i], i, corner);
+            add(&mut list, &catalog, &battle.terrain, &state.houses[i], i);
         }
-        let entity = commands
-            .spawn((
-                Mesh3d(meshes.add(shape.mesh())),
-                MeshMaterial3d(material.clone()),
-                Transform::from_translation(corner.extend(0.0).xzy()),
-            ))
-            .id();
-        if let Some((old, _)) = town.pieces.insert(at, (entity, ruins)) {
-            commands.entity(old).despawn();
-        }
+        scenery.0.insert(Place::House(at), Group::new(list));
     }
 }
 
-fn add(shape: &mut Shape, terrain: &Terrain, house: &House, number: usize, corner: Vec2) {
+/// How a model is used: its names, the height of its roof without what stands on it, and the ground it is made for.
+struct Style {
+    names: [&'static str; 2],
+    high: f32,
+    ground: Vec2,
+}
+
+fn style(height: f32) -> Style {
+    let (names, high, ground) = match height {
+        h if h < 14.0 => (["Rowhouse", "RowhouseB"], 11.28, vec2(30.0, 11.0)),
+        h if h < 27.0 => (["Apartment", "ApartmentB"], 17.98, vec2(32.0, 14.0)),
+        h if h < 45.0 => (["ApartmentT", "ApartmentT"], 17.98, vec2(32.0, 14.0)),
+        _ => (["Tower", "Tower"], 67.4, vec2(24.0, 24.0)),
+    };
+    Style {
+        names,
+        high,
+        ground,
+    }
+}
+
+fn add(list: &mut Vec<Placed>, catalog: &Catalog, terrain: &Terrain, house: &House, number: usize) {
     let mut dice = Dice(number as u64 * 7919 + 3);
     dice.roll();
-    let frame = Frame {
-        at: house.frame.at - corner,
-        ..house.frame
+    let frame = &house.frame;
+    let corners = frame.corners().map(|c| terrain.height(c));
+    let low = corners.into_iter().fold(f32::MAX, f32::min);
+    // Seen along the longer side.
+    let long = frame.half.x >= frame.half.y;
+    let (half, turn) = if long {
+        (frame.half, 0.0)
+    } else {
+        (frame.half.yx(), FRAC_PI_2)
     };
-    let corners = house.frame.corners().map(|c| terrain.height(c));
-    let low = corners.into_iter().fold(f32::MAX, f32::min) - 0.3;
-    if house.health <= 0.0 {
-        for _ in 0..14 {
-            let half = vec2(1.5 + 4.0 * dice.roll(), 1.0 + 3.0 * dice.roll());
-            let inner =
-                (vec2(dice.roll(), dice.roll()) * 2.0 - 1.0) * (frame.half - half).max(Vec2::ZERO);
-            let part = Frame {
-                at: frame.outer(inner),
-                half,
-                angle: dice.roll() * 3.0,
-            };
-            let gray = 0.05 + 0.10 * dice.roll();
-            slab(
-                shape,
-                &part,
-                low,
-                low + 0.8 + 2.4 * dice.roll(),
-                vec3(gray, gray * 0.93, gray * 0.85),
-                true,
-            );
+    let fallen = house.health <= 0.0;
+    let style = if fallen {
+        Style {
+            names: ["Rubble"; 2],
+            high: 1.0,
+            ground: vec2(17.0, 15.0),
         }
-        return;
-    }
-    // Plaster, concrete, brick and stone.
+    } else {
+        style(house.height)
+    };
+    let tiles = (half * 2.0 / style.ground).round().max(Vec2::ONE);
+    let size = half * 2.0 / tiles;
     let walls = [
         vec3(0.42, 0.37, 0.29),
         vec3(0.30, 0.30, 0.29),
@@ -128,57 +109,33 @@ fn add(shape: &mut Shape, terrain: &Terrain, house: &House, number: usize, corne
         vec3(0.24, 0.27, 0.30),
     ];
     let wall = walls[(dice.roll() * 4.99) as usize] * (0.75 + 0.4 * dice.roll());
-    let glass = vec3(0.030, 0.040, 0.055);
-    let top = low + house.height;
-    let floors = ((house.height - 1.0) / FLOOR) as i32;
-    let mut up = low;
-    for _ in 0..floors {
-        slab(shape, &frame, up, up + 1.3, wall, false);
-        slab(shape, &frame.grown(-0.25), up + 1.3, up + 2.7, glass, false);
-        slab(shape, &frame, up + 2.7, up + FLOOR, wall, false);
-        up += FLOOR;
-    }
-    slab(shape, &frame, up, top, wall * 0.9, false);
-    slab(
-        shape,
-        &frame.grown(-0.6),
-        top - 0.5,
-        top - 0.45,
-        vec3(0.10, 0.10, 0.10),
-        true,
-    );
-    // Something always stands on a roof.
-    let lift = Frame {
-        at: frame.outer(frame.half * (vec2(dice.roll(), dice.roll()) - 0.5)),
-        half: vec2(2.4, 1.8),
-        angle: frame.angle,
-    };
-    slab(shape, &lift, top - 0.5, top + 2.2, wall * 0.7, true);
-}
-
-/// Four walls between two heights, with a lid if wanted.
-fn slab(shape: &mut Shape, frame: &Frame, low: f32, high: f32, color: Vec3, lid: bool) {
-    let corners = frame.corners();
-    let color = color.extend(1.0).to_array();
-    let mut face = |points: [Vec3; 4], normal: Vec3| {
-        let first = shape.positions.len() as u32;
-        shape.positions.extend(points);
-        shape.normals.extend([normal; 4]);
-        shape.colors.extend([color; 4]);
-        shape.indices.extend([0, 1, 2, 2, 1, 3].map(|i| first + i));
-    };
-    for i in 0..4 {
-        let (a, b) = (corners[i], corners[(i + 1) % 4]);
-        let at = |p: Vec2, y: f32| vec3(p.x, y, p.y);
-        let out = (b - a).normalize_or_zero();
-        // Seen from outside the corners go round to the left.
-        face(
-            [at(a, high), at(b, high), at(a, low), at(b, low)],
-            vec3(out.y, 0.0, -out.x),
-        );
-    }
-    if lid {
-        let [a, b, c, d] = corners.map(|p| vec3(p.x, high, p.y));
-        face([a, d, b, c], Vec3::Y);
+    let tint = Tint::new(wall, 0.0);
+    let name = style.names[(dice.roll() * 1.99) as usize];
+    let model = catalog.number(name);
+    let shape = &catalog.shapes[model];
+    let ground = if fallen { Vec2::ONE } else { style.ground };
+    for i in 0..tiles.x as i32 {
+        for j in 0..tiles.y as i32 {
+            let local = (vec2(i as f32, j as f32) + 0.5) * size - half;
+            let local = if long { local } else { vec2(-local.y, local.x) };
+            let p = frame.outer(local);
+            let high = if fallen {
+                4.0 + 4.0 * dice.roll()
+            } else {
+                house.height / style.high
+            };
+            // The front is at -z, so what is behind looks the other way.
+            let back = j > 0 && j as f32 >= tiles.y * 0.5;
+            let back = if back { PI } else { 0.0 };
+            let scale = vec3(size.x / ground.x, high, size.y / ground.y);
+            let at = vec3(p.x, low, p.y);
+            let top = shape.hi.y * high;
+            list.push(Placed {
+                model,
+                copy: Copy::new(at, frame.angle + turn + back, 1.0, tint).sized(scale),
+                middle: at + Vec3::Y * top * 0.5,
+                radius: vec3(size.x, top, size.y).length() * 0.5,
+            });
+        }
     }
 }

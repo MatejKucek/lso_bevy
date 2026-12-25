@@ -1,9 +1,9 @@
 //! The land, the water, the buildings and the light on them.
 
 use super::land::Pieces;
-use super::models::{FOLDER, Model};
-use super::units::COLORS;
-use super::veil::{Veil, VeilExtension, VeiledMaterial};
+use super::models::FOLDER;
+use super::things::{Catalog, Thing};
+use super::veil::Veil;
 use super::{doors, ruins};
 use crate::game::Stage;
 use crate::game::{Battle, PLAYER};
@@ -20,7 +20,6 @@ use bevy::light::atmosphere::ScatteringMedium;
 use bevy::light::light_consts::lux;
 use bevy::light::{Atmosphere, CascadeShadowConfigBuilder, SunDisk};
 use bevy::math::Vec3Swizzles;
-use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::pbr::{ExtendedMaterial, MaterialExtension};
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
@@ -172,19 +171,16 @@ fn textures(names: &[&str]) -> Image {
     image
 }
 
-/// Entities that show buildings, and what they are made of.
+/// Entities that show buildings.
 #[derive(Resource, Default)]
 pub struct Shown {
     entities: HashMap<Entity, Entity>,
-    meshes: HashMap<(BuildingKind, u8), (Handle<Mesh>, f32)>,
     /// Buildings under construction, how high they are, and their height on the ground when done.
     rising: HashMap<Entity, (f32, f32)>,
-    pub material: Handle<VeiledMaterial>,
-    doors: doors::Panels,
 }
 
 impl Shown {
-    /// Removes the pictures of all buildings; their shapes are kept for the next match.
+    /// Removes the pictures of all buildings.
     pub fn clear(&mut self, commands: &mut Commands) {
         for (_, entity) in self.entities.drain() {
             commands.entity(entity).despawn();
@@ -197,10 +193,6 @@ impl Shown {
     /// What shows this building.
     pub fn entity(&self, building: Entity) -> Option<Entity> {
         self.entities.get(&building).copied()
-    }
-
-    pub fn material(&self) -> Handle<VeiledMaterial> {
-        self.material.clone()
     }
 }
 
@@ -241,29 +233,6 @@ fn building_model(kind: BuildingKind) -> &'static str {
     }
 }
 
-pub fn building_mesh(kind: BuildingKind, owner: u8) -> Mesh {
-    building_mesh_of(building_model(kind), owner)
-}
-
-pub fn building_mesh_of(name: &str, owner: u8) -> Mesh {
-    let model = Model::load(name);
-    let (positions, normals): (Vec<Vec3>, Vec<Vec3>) = model.frames[0].iter().copied().unzip();
-    let color = COLORS[owner as usize];
-    let colors: Vec<[f32; 4]> = model
-        .paint
-        .iter()
-        .map(|p| if p.team { color } else { p.color }.extend(1.0).to_array())
-        .collect();
-    Mesh::new(
-        PrimitiveTopology::TriangleList,
-        RenderAssetUsages::default(),
-    )
-    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
-    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
-    .with_inserted_indices(Indices::U32(model.indices))
-}
-
 /// Share of the goods for a building that have been brought.
 pub fn progress(b: &Building) -> f32 {
     let all: i32 = b.kind.def().cost.goods.iter().sum();
@@ -279,6 +248,7 @@ pub fn rise(
     time: Res<Time>,
     battle: Res<Battle>,
     mut shown: ResMut<Shown>,
+    catalog: Res<Catalog>,
     mut places: Query<&mut Transform>,
 ) {
     let shown = &mut *shown;
@@ -291,7 +261,7 @@ pub fn rise(
         };
         let goal = progress(b);
         *up = (*up + time.delta_secs() * 0.25).min(goal);
-        let height = shown.meshes[&(b.kind, b.owner)].1;
+        let height = catalog.shape(building_model(b.kind)).hi.y;
         if let Ok(mut place) = places.get_mut(shown.entities[id]) {
             // A little shows from the beginning, so that one sees the site.
             place.translation.y = *low - height * 0.93 * (1.0 - *up);
@@ -324,9 +294,7 @@ pub fn buildings(
     mut commands: Commands,
     battle: Res<Battle>,
     mut shown: ResMut<Shown>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<VeiledMaterial>>,
-    veil: Res<Veil>,
+    catalog: Res<Catalog>,
 ) {
     let shown = &mut *shown;
     let friends = battle.snapshot.relations.friends[PLAYER as usize];
@@ -340,17 +308,6 @@ pub fn buildings(
     {
         return;
     }
-    if shown.material == Handle::default() {
-        shown.material = materials.add(VeiledMaterial {
-            base: StandardMaterial {
-                perceptual_roughness: 0.85,
-                ..default()
-            },
-            extension: VeilExtension {
-                veil: veil.buffer.clone(),
-            },
-        });
-    }
     let rising = &mut shown.rising;
     shown.entities.retain(|id, entity| {
         let stands = list.iter().any(|b| b.0 == *id);
@@ -363,14 +320,7 @@ pub fn buildings(
     for (id, building, _) in list {
         shown.entities.entry(*id).or_insert_with(|| {
             let (kind, owner) = (building.kind, building.owner);
-            let mesh = shown.meshes.entry((kind, owner)).or_insert_with(|| {
-                let mesh = building_mesh(kind, owner);
-                let top = mesh
-                    .attribute(Mesh::ATTRIBUTE_POSITION)
-                    .and_then(|p| p.as_float3())
-                    .map_or(0.0, |p| p.iter().fold(0.0, |top, p| p[1].max(top)));
-                (meshes.add(mesh), top)
-            });
+            let model = catalog.number(building_model(kind));
             // It stands on the lowest corner, so that no side hangs in the air.
             let corners = building.frame().corners();
             let low = corners
@@ -393,24 +343,20 @@ pub fn buildings(
             }
             let stands = ruins::Stands {
                 half: kind.def().half,
-                high: mesh.1,
+                high: catalog.shapes[model].hi.y,
             };
             let mut entity = commands.spawn((
                 stands,
-                Mesh3d(mesh.0.clone()),
-                MeshMaterial3d(shown.material.clone()),
-                // `airfield::pave` paints runways.
-                if kind == BuildingKind::Runway {
-                    Visibility::Hidden
-                } else {
-                    Visibility::Inherited
-                },
+                Visibility::default(),
                 Transform::from_translation(building.at.extend(low).xzy())
                     .with_rotation(Quat::from_rotation_y(angle)),
             ));
+            // `airfield::pave` paints runways.
+            if kind != BuildingKind::Runway {
+                entity.insert(Thing { model, owner });
+            }
             if kind == BuildingKind::AerialFactory {
-                let shapes = (&mut *meshes, &shown.material);
-                doors::hang(&mut entity, building, &mut shown.doors, shapes.0, shapes.1);
+                doors::hang(&mut entity, building, &catalog);
             }
             entity.id()
         });

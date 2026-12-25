@@ -1,13 +1,15 @@
 // Draws many copies of a model with one mesh (`render/mass.rs`). The mesh only says which vertex of which copy
-// a corner is; the model and the copies are in buffers.
+// a corner is; the model and the copies are in buffers. Models of the C# version are finished as its
+// `ASSET_CONTRACT.md` says: a colour picture whose alpha is the owner's part, a surface picture, and parts that move.
 
 import bevy_pbr::render::{
     mesh_functions,
     view_transformations::position_world_to_clip,
 };
+import super::veil::veil;
 
 @if(PREPASS_PIPELINE)
-import bevy_pbr::prepass::io::{Vertex, UncompressedVertex, VertexOutput, decompress_vertex};
+import bevy_pbr::prepass::io::{Vertex, UncompressedVertex, decompress_vertex};
 @if(!PREPASS_PIPELINE)
 import bevy_pbr::render::{
     forward_io::{Vertex, UncompressedVertex, VertexOutput, decompress_vertex, FragmentOutput},
@@ -15,16 +17,17 @@ import bevy_pbr::render::{
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
 @if(!PREPASS_PIPELINE)
-import super::air::{cloud_light, hazy, weathered};
+import super::air::{air, cloud_light, hazy, seen, weathered, WET};
 
 struct Copy {
     position: vec3<f32>,
     yaw: f32,
     // x and z of the direction that is up for it
     up: u32,
-    // owner's colour, and in the highest byte how much it glows by itself
+    // owner's colour, and in the highest byte how much it glows by itself; 255 is a burnt wreck
     tint: u32,
-    // two frames, how far it is from the first to the second, and its size in 1/256
+    // two frames, how far it is from the first to the second, and its size in 1/256; without animation the way
+    // driven, the time since the last shot, and how long it has been turning; if stretched, its width and depth
     frames: u32,
     mix_and_size: u32,
 }
@@ -36,16 +39,45 @@ struct Batch {
     points: u32,
     paint: u32,
     vertices: u32,
-    // tracers are as long as the copy's `up` says
     kind: u32,
     unused_a: u32,
     unused_b: u32,
 }
 
+struct Skin {
+    // square roots of the colour, and whether it is the owner's
+    color: u32,
+    // roughness, metal, how open to the sky, and the kind of part
+    surface: u32,
+    uv: vec2<f32>,
+    pivot: vec2<f32>,
+    pace: f32,
+    unused: u32,
+}
+
+const STREAK: u32 = 1u;
+const ANIMATED: u32 = 2u;
+const TEXTURED: u32 = 4u;
+const VEILED: u32 = 8u;
+const STRETCHED: u32 = 16u;
+const PARTS: u32 = 32u;
+const CUTOUT: u32 = 64u;
+
+// Textures are painted for the light of the C# version, which is weaker than the sun here.
+const PAINTED: f32 = 0.8;
+const TURN: f32 = 6.2831853;
+// Where the numbers of a copy begin again (`Copy::moved`).
+const WAY: f32 = 256.0;
+const SHOT_STAYS: f32 = 8.0;
+const SPIN: f32 = 60.0;
+
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<storage, read> points: array<vec4<u32>>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(101) var<storage, read> paint: array<u32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(101) var<storage, read> paint: array<Skin>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(102) var<storage, read> copies: array<Copy>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(103) var<storage, read> batches: array<Batch>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(104) var color_picture: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(105) var surface_picture: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(106) var picture_sampler: sampler;
 
 struct Point {
     position: vec3<f32>,
@@ -57,9 +89,83 @@ fn point(at: u32) -> Point {
     return Point(bitcast<vec3<f32>>(p.xyz), unpack4x8snorm(p.w).xyz);
 }
 
+struct Shown {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @if(PREPASS_PIPELINE && UNCLIPPED_DEPTH_ORTHO_EMULATION)
+    @location(1) unclipped_depth: f32,
+    @if(!PREPASS_PIPELINE)
+    @location(1) world_position: vec4<f32>,
+    @if(!PREPASS_PIPELINE)
+    @location(2) world_normal: vec3<f32>,
+    // Colour and glow.
+    @if(!PREPASS_PIPELINE)
+    @location(3) color: vec4<f32>,
+    // Colour of the owner as a square root, for where the picture says so.
+    @if(!PREPASS_PIPELINE)
+    @location(4) @interpolate(flat) owner: vec3<f32>,
+    @if(!PREPASS_PIPELINE)
+    @location(5) surface: vec3<f32>,
+    @if(!PREPASS_PIPELINE)
+    @location(6) @interpolate(flat) kind: u32,
+    @if(!PREPASS_PIPELINE)
+    @location(7) @interpolate(flat) instance_index: u32,
+}
+
+fn turned(v: vec2<f32>, turns: f32) -> vec2<f32> {
+    let angle = fract(turns) * TURN;
+    let s = sin(angle);
+    let c = cos(angle);
+    return vec2(v.x * c - v.y * s, v.x * s + v.y * c);
+}
+
+// Moves a vertex to where its part is now, and its place in the picture if it belongs to a track.
+fn moved(p: Point, skin: Skin, copy: Copy, shift: ptr<function, vec2<f32>>) -> Point {
+    var out = p;
+    let part = skin.surface >> 24u;
+    if part == 0u {
+        return out;
+    }
+    let way = f32(copy.frames & 0xffffu) / 65535.0 * WAY;
+    let shot = f32(copy.frames >> 16u) / 65535.0 * SHOT_STAYS;
+    let spin = f32(copy.mix_and_size & 0xffffu) / 65535.0 * SPIN;
+    let burnt = (copy.tint >> 24u) == 255u;
+    let time = select(bitcast<f32>(veil[4]), 0.0, burnt);
+    let pivot = skin.pivot;
+    if part == 1u {
+        // A wheel, as large as its pace, rolls towards +x.
+        let turns = -way / (max(skin.pace, 0.05) * TURN);
+        out.position = vec3(pivot + turned(p.position.xy - pivot, turns), p.position.z);
+        out.normal = vec3(turned(p.normal.xy, turns), p.normal.z);
+    } else if part == 2u {
+        *shift = fract(pivot * way);
+    } else if part == 3u {
+        // A barrel is thrown back in 40 ms and runs out again within half a second.
+        out.position.x -= skin.pace * saturate(shot * 25.0) * exp(-7.0 * max(shot - 0.04, 0.0));
+    } else if part == 4u {
+        // Radars and fans.
+        let around = turned(p.position.xz - pivot, time * skin.pace);
+        out.position = vec3(pivot.x + around.x, p.position.y, pivot.y + around.y);
+        let normal = turned(p.normal.xz, time * skin.pace);
+        out.normal = vec3(normal.x, p.normal.y, normal.y);
+    } else if part == 7u {
+        // Flags and antennas sway more the farther they are from where they are fixed.
+        let reach = length(p.position.xy - pivot);
+        let phase = copy.position.x * 0.41 + copy.position.z * 0.23;
+        out.position.z += skin.pace * (1.0 - exp(-0.8 * reach))
+            * (0.7 * sin(time * 6.9 - reach * 1.7 + phase) + 0.3 * sin(time * 16.3 - reach * 3.1 + phase * 1.7));
+    } else {
+        // Propellers run with the clock of all, barrels of rotary guns as long as they fire.
+        let turns = select(spin, time * min(spin, 1.0), part == 5u) * skin.pace;
+        out.position = vec3(p.position.x, pivot + turned(p.position.yz - pivot, turns));
+        out.normal = vec3(p.normal.x, turned(p.normal.yz, turns));
+    }
+    return out;
+}
+
 @vertex
-fn vertex(vertex_in: Vertex) -> VertexOutput {
-    var out: VertexOutput;
+fn vertex(vertex_in: Vertex) -> Shown {
+    var out: Shown;
     let instance = vertex_in.instance_index;
     let v = decompress_vertex(vertex_in, instance);
     let batch = batches[mesh_functions::get_tag(instance)];
@@ -69,22 +175,34 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     var position = vec3(0.0);
     var normal = vec3(0.0, 1.0, 0.0);
     var color = vec4(0.0);
+    var owner = vec3(0.0);
+    var surface = vec3(0.0);
     if number < batch.count {
         let copy = copies[batch.first + number];
-        let a = point(batch.points + (copy.frames & 0xffffu) * batch.vertices + corner);
-        var local = a.position;
-        var local_normal = a.normal;
-        let share = f32(copy.mix_and_size & 0xffffu) / 65535.0;
-        if share > 0.0 {
-            let b = point(batch.points + (copy.frames >> 16u) * batch.vertices + corner);
-            local = mix(local, b.position, share);
-            local_normal = mix(local_normal, b.normal, share);
+        let skin = paint[batch.paint + corner];
+        out.uv = skin.uv;
+        let animated = (batch.kind & ANIMATED) != 0u;
+        let frame = select(0u, copy.frames & 0xffffu, animated);
+        var own = point(batch.points + frame * batch.vertices + corner);
+        if animated {
+            let share = f32(copy.mix_and_size & 0xffffu) / 65535.0;
+            if share > 0.0 {
+                let b = point(batch.points + (copy.frames >> 16u) * batch.vertices + corner);
+                own.position = mix(own.position, b.position, share);
+                own.normal = mix(own.normal, b.normal, share);
+            }
+        } else if (batch.kind & PARTS) != 0u {
+            var shift = vec2(0.0);
+            own = moved(own, skin, copy, &shift);
+            out.uv += shift;
         }
+        var local = own.position;
+        var local_normal = own.normal;
         let size = f32(copy.mix_and_size >> 16u) / 256.0;
         let ahead = vec3(cos(copy.yaw), 0.0, sin(copy.yaw));
         var x_axis = ahead;
         var y_axis = vec3(0.0, 1.0, 0.0);
-        if batch.kind == 1u {
+        if (batch.kind & STREAK) != 0u {
             // From `position` along `ahead`, `up.x` holds the length and `up.y` the rise.
             let stretch = unpack2x16float(copy.up);
             x_axis = normalize(vec3(ahead.x, stretch.y, ahead.z));
@@ -94,18 +212,33 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
             let lean = unpack2x16snorm(copy.up);
             y_axis = vec3(lean.x, sqrt(max(1.0 - dot(lean, lean), 0.0)), lean.y);
             x_axis = normalize(ahead - y_axis * dot(ahead, y_axis));
-            local *= size;
+            if (batch.kind & STRETCHED) != 0u {
+                let wide = unpack2x16float(copy.frames);
+                let sizes = vec3(wide.x, size, wide.y);
+                local *= sizes;
+                local_normal /= sizes;
+            } else {
+                local *= size;
+            }
         }
         let z_axis = cross(x_axis, y_axis);
         position = copy.position + x_axis * local.x + y_axis * local.y + z_axis * local.z;
+        if (batch.kind & CUTOUT) != 0u {
+            // Trees sway, their tops most of all.
+            let time = bitcast<f32>(veil[4]);
+            let much = local.y * local.y * 0.0009;
+            let phase = dot(copy.position.xz, vec2(0.071, 0.053));
+            position += vec3(0.94, 0.0, 0.34) * much * (sin(time * 1.7 + phase) + 0.35 * sin(time * 3.9 + phase * 1.3));
+        }
         normal = normalize(x_axis * local_normal.x + y_axis * local_normal.y + z_axis * local_normal.z);
-        let own = unpack4x8unorm(paint[batch.paint + corner]);
         let tint = unpack4x8unorm(copy.tint);
         // Colours are stored as square roots.
-        color = vec4(own.rgb * own.rgb * mix(vec3(1.0), tint.rgb * tint.rgb, own.a), tint.a);
+        let look = unpack4x8unorm(skin.color);
+        color = vec4(look.rgb * look.rgb * mix(vec3(1.0), tint.rgb * tint.rgb, look.a), tint.a);
+        owner = tint.rgb;
+        surface = unpack4x8unorm(skin.surface).xyz;
     }
 
-    out.world_position = vec4(position, 1.0);
     out.position = position_world_to_clip(position);
     if number >= batch.count {
         out.position = vec4(2.0, 2.0, 2.0, 1.0);
@@ -114,32 +247,122 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
         out.unclipped_depth = out.position.z;
         out.position.z = min(out.position.z, 1.0);
     }
-    @if(!PREPASS_PIPELINE)
-    out.world_normal = normal;
-    @if(PREPASS_PIPELINE && NORMAL_PREPASS_OR_DEFERRED_PREPASS)
-    out.world_normal = normal;
-    @if(PREPASS_PIPELINE && MOTION_VECTOR_PREPASS)
-    out.previous_world_position = out.world_position;
-    @if(VERTEX_COLORS)
-    out.color = color;
-    @if(VERTEX_OUTPUT_INSTANCE_INDEX)
-    out.instance_index = instance;
+    @if(!PREPASS_PIPELINE) {
+        out.world_position = vec4(position, 1.0);
+        out.world_normal = normal;
+        out.color = color;
+        out.owner = owner;
+        out.surface = surface;
+        out.kind = batch.kind;
+        out.instance_index = instance;
+    }
     return out;
+}
+
+// Only what has holes needs this, for its shadow.
+@if(PREPASS_PIPELINE && PREPASS_FRAGMENT && UNCLIPPED_DEPTH_ORTHO_EMULATION)
+@fragment
+fn fragment(in: Shown) -> @builtin(frag_depth) f32 {
+    @if(MAY_DISCARD)
+    if textureSample(color_picture, picture_sampler, in.uv).a < 0.5 {
+        discard;
+    }
+    return in.unclipped_depth;
+}
+@if(PREPASS_PIPELINE && !(PREPASS_FRAGMENT && UNCLIPPED_DEPTH_ORTHO_EMULATION))
+@fragment
+fn fragment(in: Shown) {
+    @if(MAY_DISCARD)
+    if textureSample(color_picture, picture_sampler, in.uv).a < 0.5 {
+        discard;
+    }
+}
+
+// The slope in the picture as a direction in the world. The models carry no tangents: how the place in the world
+// and in the picture change from pixel to pixel says the same.
+@if(!PREPASS_PIPELINE)
+fn sloped(normal: vec3<f32>, position: vec3<f32>, uv: vec2<f32>, slope: vec2<f32>) -> vec3<f32> {
+    let across = dpdx(position);
+    let down = dpdy(position);
+    let uv_across = dpdx(uv);
+    let uv_down = dpdy(uv);
+    let a = cross(down, normal);
+    let b = cross(normal, across);
+    let tangent = a * uv_across.x + b * uv_down.x;
+    let other = -(a * uv_across.y + b * uv_down.y);
+    let sign = select(1.0, -1.0, dot(across, a) < 0.0);
+    let scale = sign * inverseSqrt(max(max(dot(tangent, tangent), dot(other, other)), 1e-20));
+    let up = sqrt(saturate(1.0 - dot(slope, slope)));
+    return normalize(tangent * (slope.x * scale) + other * (slope.y * scale) + normal * up);
 }
 
 @if(!PREPASS_PIPELINE)
 @fragment
-fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
-    var pbr_input = pbr_input_from_standard_material(in, is_front);
-    pbr_input.material.base_color = vec4(weathered(in.color.rgb, pbr_input.N.y, 0.5), 1.0);
+fn fragment(in: Shown, @builtin(front_facing) is_front: bool) -> FragmentOutput {
+    var plain: VertexOutput;
+    plain.position = in.position;
+    plain.world_position = in.world_position;
+    plain.world_normal = in.world_normal;
+    @if(VERTEX_OUTPUT_INSTANCE_INDEX)
+    plain.instance_index = in.instance_index;
+    var pbr_input = pbr_input_from_standard_material(plain, is_front);
+
+    // Without pictures these are white, and nothing is made of them.
+    let picture = textureSample(color_picture, picture_sampler, in.uv);
+    let map = textureSample(surface_picture, picture_sampler, in.uv);
+    let bent = sloped(pbr_input.N, in.world_position.xyz, in.uv, map.ag * 2.0 - 1.0);
+
+    var color = in.color.rgb;
+    var rough = in.surface.x;
+    var metal = in.surface.y;
+    let open = in.surface.z;
+    if (in.kind & TEXTURED) != 0u {
+        color *= picture.rgb;
+        rough = map.r;
+        metal = map.b;
+        pbr_input.N = bent;
+        if (in.kind & CUTOUT) != 0u {
+            color *= in.owner * in.owner;
+            @if(MAY_DISCARD)
+            if picture.a < 0.5 {
+                discard;
+            }
+        } else {
+            // The owner's colour keeps the light and dark of the picture.
+            let light = dot(sqrt(picture.rgb), vec3(0.2126, 0.7152, 0.0722));
+            let owner = in.owner * min(0.55 + light, 1.3);
+            color = mix(color, owner * owner, picture.a) * PAINTED;
+        }
+    }
+    let veiled = (in.kind & VEILED) != 0u;
+    let burnt = in.color.a > 0.998;
+    if burnt {
+        color *= 0.16;
+        rough = 0.9;
+        metal = 0.0;
+    }
+    color = weathered(color, pbr_input.world_normal.y, select(0.5, 0.9, veiled));
+    pbr_input.material.base_color = vec4(color, 1.0);
+    pbr_input.material.perceptual_roughness = clamp(mix(rough, rough * 0.5, air(WET)), 0.09, 1.0);
+    pbr_input.material.metallic = metal;
+    pbr_input.diffuse_occlusion = vec3(open);
+    pbr_input.specular_occlusion = open;
+
     var out: FragmentOutput;
-    if in.color.a > 0.0 {
+    let glows = in.color.a > 0.0 && !burnt;
+    if glows {
         out.color = vec4(in.color.rgb * in.color.a * 12.0, 1.0);
     } else {
         out.color = apply_pbr_lighting(pbr_input);
-        out.color = vec4(out.color.rgb * cloud_light(in.world_position.xz), 1.0);
+        if !veiled {
+            out.color = vec4(out.color.rgb * cloud_light(in.world_position.xz), 1.0);
+        }
     }
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
-    out.color = vec4(hazy(out.color.rgb, in.world_position.xyz), 1.0);
+    if veiled {
+        out.color = vec4(seen(out.color.rgb, in.world_position.xyz), 1.0);
+    } else {
+        out.color = vec4(hazy(out.color.rgb, in.world_position.xyz), 1.0);
+    }
     return out;
 }

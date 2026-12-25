@@ -28,9 +28,13 @@ Z patrols, M is the market, N research, U the other players, K the satellites, C
 
 ### Models and textures
 
-They come from the C# version; `tools/import_assets.sh` copies them again. The nine jets (`Air_*.glb`) are made from the
-"Low Poly Jets" pack, which is somebody else's work: its own licence applies to them. The ground textures are from Poly
-Haven (CC0).
+They come from the C# version; `tools/import_assets.sh` copies them again, with two coarser levels of each model
+(`_lod1`, `_lod2`) and the textures the models name (`assets/textures/models`, 205 MB). What a model file contains is
+written in the C# version's `projects/blender/ASSET_CONTRACT.md`; `src/render/models.rs` reads it and
+`assets/shaders/mass.wesl` draws it.
+
+The nine jets (`Air_*.glb`) are made from the "Low Poly Jets" pack, which is somebody else's work: its own licence
+applies to them. Many other models and textures are made from purchased packs. The ground textures are from Poly Haven (CC0).
 
 ## What is in it
 

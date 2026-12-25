@@ -1,16 +1,17 @@
-// Things of Bevy's own material under the veil: water and buildings.
+// Things of Bevy's own material under the veil: water, roads and trees.
 
 import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
     pbr_fragment::pbr_input_from_standard_material,
-    pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
+    pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing},
 };
 import super::air::{seen, weathered};
 
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     var pbr_input = pbr_input_from_standard_material(in, is_front);
-    let color = pbr_input.material.base_color;
+    let color = alpha_discard(
+        pbr_input.material.flags, pbr_input.material.alpha_cutoff, pbr_input.material.base_color);
     pbr_input.material.base_color = vec4(weathered(color.rgb, pbr_input.N.y, 0.9), color.a);
     var out: FragmentOutput;
     out.color = apply_pbr_lighting(pbr_input);

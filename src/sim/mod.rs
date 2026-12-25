@@ -399,6 +399,7 @@ pub struct Shot {
     /// The unit it comes from, if not from a building, and which of its weapons.
     pub kind: Option<UnitKind>,
     pub slot: u8,
+    pub by: Option<Entity>,
     pub owner: u8,
 }
 

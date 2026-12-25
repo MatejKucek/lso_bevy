@@ -1,8 +1,10 @@
 //! Trees (`TerrainPropField.cs`). They are only there to look at: nothing in the simulation knows of them. Each piece of
-//! 256 m is one shape with all its trees, made when the camera comes near; from far away the ground itself is painted like
-//! a wood.
+//! 256 m is made when the camera comes near: right in front of it out of whole models, farther away as one shape in which
+//! two or three pictures stand for a tree. From very far the ground itself is painted like a wood.
 
 use super::land::spread;
+use super::mass::{Copy, Tint};
+use super::things::{Catalog, FIRS, Group, LEAFY, Place, Placed, Scenery};
 use super::veil::{Veil, VeilExtension, VeiledMaterial};
 use crate::game::{Battle, camera::Rig};
 use crate::sim::frame::Frame;
@@ -18,7 +20,8 @@ use bevy::prelude::*;
 
 /// Side of a piece in metres.
 const SIDE: f32 = (TILE * STEP) as f32;
-/// Up to here every tree is there, and up to there fewer but wider ones.
+/// Up to here trees are models, up to the next every tree is there, and up to the last fewer but wider ones.
+const MODELS: f32 = 230.0;
 const NEAR: f32 = 900.0;
 const FAR: f32 = 3600.0;
 /// Trees on a cell of `COVER` metres in the thickest wood.
@@ -28,9 +31,16 @@ const MOST: usize = 24;
 /// Free ground around houses and roads.
 const EDGE: f32 = 7.0;
 
+#[derive(Clone, Copy, PartialEq)]
+enum Detail {
+    Models,
+    Fine,
+    Coarse,
+}
+
 struct Wood {
     entity: Option<Entity>,
-    fine: bool,
+    detail: Detail,
     /// What stood here when it was made; if it is something else now, trees have to go.
     built: u32,
 }
@@ -64,6 +74,8 @@ pub fn grow(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<VeiledMaterial>>,
     veil: Res<Veil>,
+    catalog: Res<Catalog>,
+    mut scenery: ResMut<Scenery>,
     camera: Single<&Transform, With<Rig>>,
 ) {
     let terrain = &*battle.terrain;
@@ -83,6 +95,10 @@ pub fn grow(
     if forest.material == Handle::default() {
         forest.material = materials.add(VeiledMaterial {
             base: StandardMaterial {
+                base_color_texture: Some(catalog.foliage.clone()),
+                alpha_mode: AlphaMode::Mask(0.5),
+                double_sided: true,
+                cull_mode: None,
                 perceptual_roughness: 0.95,
                 reflectance: 0.15,
                 ..default()
@@ -101,8 +117,11 @@ pub fn grow(
     };
     forest.woods.retain(|at, wood| {
         let stays = away(*at) < FAR * 1.1;
-        if let (false, Some(entity)) = (stays, wood.entity) {
-            commands.entity(entity).despawn();
+        if !stays {
+            scenery.0.remove(&Place::Tree(*at));
+            if let Some(entity) = wood.entity {
+                commands.entity(entity).despawn();
+            }
         }
         stays
     });
@@ -114,7 +133,7 @@ pub fn grow(
         .floor()
         .as_ivec2()
         .min(IVec2::splat(across - 1));
-    let mut list: Vec<(f32, IVec2, bool, u32)> = Vec::new();
+    let mut list: Vec<(f32, IVec2, Detail, u32)> = Vec::new();
     for y in lo.y..=hi.y {
         for x in lo.x..=hi.x {
             let at = ivec2(x, y);
@@ -124,32 +143,56 @@ pub fn grow(
             }
             let old = forest.woods.get(&at);
             // Neither state is left the moment it is reached, or a piece would change for ever.
-            let fine = far < NEAR || old.is_some_and(|w| w.fine && far < NEAR * 1.2);
+            let within = |reach: f32, detail: Detail| {
+                far < reach || far < reach * 1.2 && old.is_some_and(|w| w.detail == detail)
+            };
+            let detail = if within(MODELS, Detail::Models) {
+                Detail::Models
+            } else if within(NEAR, Detail::Fine) {
+                Detail::Fine
+            } else {
+                Detail::Coarse
+            };
             let built = built(state, terrain, at);
-            if old.is_none_or(|w| w.fine != fine || w.built != built) {
-                list.push((far, at, fine, built));
+            if old.is_none_or(|w| w.detail != detail || w.built != built) {
+                list.push((far, at, detail, built));
             }
         }
     }
     list.sort_by(|a, b| a.0.total_cmp(&b.0));
     forest.busy = list.len() > MOST;
     list.truncate(MOST);
-    let made = spread(list.len(), |i| wood(state, terrain, list[i].1, list[i].2));
-    for ((_, at, fine, built), mesh) in list.into_iter().zip(made) {
+    let catalog = &*catalog;
+    let made = spread(list.len(), |i| {
+        let (_, at, detail, _) = list[i];
+        let trees = wood(state, terrain, at, detail == Detail::Coarse);
+        if trees.is_empty() {
+            (None, None)
+        } else if detail == Detail::Models {
+            (Some(models(&trees, at, catalog)), None)
+        } else {
+            (None, Some(cards(&trees, catalog)))
+        }
+    });
+    for ((_, at, detail, built), (group, mesh)) in list.into_iter().zip(made) {
+        match group {
+            Some(group) => scenery.0.insert(Place::Tree(at), group),
+            None => scenery.0.remove(&Place::Tree(at)),
+        };
         let entity = mesh.map(|mesh| {
             let mut wood = commands.spawn((
                 Mesh3d(meshes.add(mesh)),
                 MeshMaterial3d(forest.material.clone()),
                 Transform::from_translation((at.as_vec2() * SIDE).extend(0.0).xzy()),
             ));
-            if !fine {
+            if detail == Detail::Coarse {
                 wood.insert(NotShadowCaster);
             }
             wood.id()
         });
         let wood = Wood {
             entity,
-            fine,
+            detail,
             built,
         };
         if let Some(Wood {
@@ -189,8 +232,8 @@ fn built(state: &Snapshot, terrain: &Terrain, at: IVec2) -> u32 {
     sum.wrapping_mul(97).wrapping_add(dug.count() as u32)
 }
 
-/// All trees of a piece as one shape, or nothing if there are none.
-fn wood(state: &Snapshot, terrain: &Terrain, at: IVec2, fine: bool) -> Option<Mesh> {
+/// All trees of a piece, or fewer but wider ones.
+fn wood(state: &Snapshot, terrain: &Terrain, at: IVec2, few: bool) -> Vec<Tree> {
     let cover = &terrain.cover;
     let corner = at.as_vec2() * SIDE;
     let cells = (SIDE / COVER) as i32;
@@ -202,7 +245,7 @@ fn wood(state: &Snapshot, terrain: &Terrain, at: IVec2, fine: bool) -> Option<Me
         .iter()
         .filter(|r| r.distance(corner + SIDE * 0.5) < SIDE)
         .collect();
-    let mut shape = Shape::default();
+    let mut trees = Vec::new();
     for i in 0..cells * cells {
         let c = first + ivec2(i % cells, i / cells);
         if c.max_element() >= cover.across {
@@ -214,7 +257,7 @@ fn wood(state: &Snapshot, terrain: &Terrain, at: IVec2, fine: bool) -> Option<Me
         }
         let mut dice = Dice((c.y as u64) << 32 | c.x as u64 ^ 0x5DEE_CE66);
         dice.roll();
-        let (share, wide) = if fine { (1.0, 1.0) } else { (0.4, 1.55) };
+        let (share, wide) = if few { (0.4, 1.55) } else { (1.0, 1.0) };
         let count = (dense * THICK * share + dice.roll()) as i32;
         for _ in 0..count {
             let p = (c.as_vec2() + vec2(dice.roll(), dice.roll())) * COVER;
@@ -238,104 +281,81 @@ fn wood(state: &Snapshot, terrain: &Terrain, at: IVec2, fine: bool) -> Option<Me
             } else {
                 8.0 + 6.0 * size
             };
-            let tree = Tree {
+            let model = if fir { 0 } else { FIRS.len() } + (size * 977.0) as usize % 4;
+            trees.push(Tree {
                 at: place,
                 tall: tall * (0.5 + 0.5 * wide),
-                wide: tall * wide * if fir { 0.24 } else { 0.40 },
+                wide,
                 turn: turn * std::f32::consts::TAU,
-                fir,
-                shade: 0.7 + 0.6 * shade,
-            };
-            shape.add(&tree, fine);
+                model,
+                shade: 0.6 + 0.4 * shade,
+            });
         }
     }
-    (!shape.indices.is_empty()).then(|| shape.mesh())
+    trees
 }
 
 struct Tree {
+    /// From the corner of its piece.
     at: Vec3,
     tall: f32,
+    /// How many times wider than its model.
     wide: f32,
     turn: f32,
-    fir: bool,
+    /// Place among the firs and the other trees after them.
+    model: usize,
     shade: f32,
 }
 
-/// Corners with their colours, and what they are joined to.
-#[derive(Default)]
-pub struct Shape {
-    pub positions: Vec<Vec3>,
-    pub normals: Vec<Vec3>,
-    pub colors: Vec<[f32; 4]>,
-    pub indices: Vec<u32>,
+/// Trees right in front of the camera.
+fn models(trees: &[Tree], at: IVec2, catalog: &Catalog) -> Group {
+    let corner = (at.as_vec2() * SIDE).extend(0.0).xzy();
+    let numbers: Vec<usize> = FIRS
+        .iter()
+        .chain(&LEAFY)
+        .map(|n| catalog.number(n))
+        .collect();
+    let list = trees.iter().map(|tree| {
+        let model = numbers[tree.model];
+        let size = tree.tall / catalog.shapes[model].hi.y;
+        let at = corner + tree.at;
+        let tint = Tint::new(Vec3::splat(tree.shade), 0.0);
+        Placed {
+            model,
+            copy: Copy::new(at, tree.turn, size, tint),
+            middle: at + Vec3::Y * tree.tall * 0.5,
+            radius: tree.tall * 0.6,
+        }
+    });
+    Group::new(list.collect())
 }
 
-impl Shape {
-    /// Rings from the bottom to the top: height and radius as shares of the tree.
-    fn add(&mut self, tree: &Tree, fine: bool) {
-        const FIR: [(f32, f32); 4] = [(0.14, 1.0), (0.45, 0.45), (0.45, 0.72), (1.0, 0.0)];
-        const LEAVES: [(f32, f32); 4] = [(0.22, 0.45), (0.45, 1.0), (0.75, 0.85), (1.0, 0.0)];
-        const FEW: [(f32, f32); 2] = [(0.1, 1.0), (1.0, 0.0)];
-        const DOME: [(f32, f32); 3] = [(0.2, 0.9), (0.65, 0.9), (1.0, 0.0)];
-        let (rings, corners): (&[_], usize) = match (fine, tree.fir) {
-            (true, true) => (&FIR, 6),
-            (true, false) => (&LEAVES, 6),
-            (false, true) => (&FEW, 4),
-            (false, false) => (&DOME, 4),
-        };
-        let green = if tree.fir {
-            vec3(0.022, 0.048, 0.024)
-        } else {
-            vec3(0.050, 0.082, 0.022)
-        } * tree.shade;
-        if fine {
-            let trunk = [(0.0, 0.10), (0.3, 0.07)];
-            self.body(tree, &trunk, 3, vec3(0.07, 0.05, 0.035));
+/// Trees farther away: the coarsest level of their models, all in one shape.
+fn cards(trees: &[Tree], catalog: &Catalog) -> Mesh {
+    let (mut positions, mut normals) = (Vec::new(), Vec::new());
+    let (mut uvs, mut colors, mut indices) = (Vec::new(), Vec::new(), Vec::new());
+    for tree in trees {
+        let card = &catalog.cards[tree.model];
+        let size = tree.tall / card.extent().1.y * 0.5;
+        // As in `mass.wesl` a turn leads from +x to +z.
+        let turn = Quat::from_rotation_y(-tree.turn);
+        let first = positions.len() as u32;
+        for ((p, n), paint) in card.frames[0].iter().zip(&card.paint) {
+            let p = *p * vec3(tree.wide, 1.0, tree.wide) * size;
+            positions.push(tree.at + turn * p);
+            normals.push(turn * *n);
+            uvs.push(paint.uv);
+            colors.push(Vec3::splat(tree.shade).extend(1.0));
         }
-        self.body(tree, rings, corners, green);
+        indices.extend(card.indices.iter().map(|i| first + i));
     }
-
-    fn body(&mut self, tree: &Tree, rings: &[(f32, f32)], corners: usize, color: Vec3) {
-        let first = self.positions.len() as u32;
-        for (k, (up, out)) in rings.iter().enumerate() {
-            for i in 0..corners {
-                // Every other ring is turned a little, so that it does not look like a tower.
-                let turn = tree.turn
-                    + (i as f32 + 0.5 * (k % 2) as f32) * std::f32::consts::TAU / corners as f32;
-                let way = vec3(turn.cos(), 0.0, turn.sin());
-                self.positions
-                    .push(tree.at + way * out * tree.wide + Vec3::Y * up * tree.tall);
-                self.normals
-                    .push((way * 0.8 + Vec3::Y * (0.25 + up * 0.7)).normalize());
-                // It is darker inside and below.
-                let light = 0.55 + 0.6 * up;
-                self.colors.push((color * light).extend(1.0).to_array());
-            }
-        }
-        let corners = corners as u32;
-        for k in 0..rings.len() as u32 - 1 {
-            for i in 0..corners {
-                let (a, b) = (
-                    first + k * corners + i,
-                    first + k * corners + (i + 1) % corners,
-                );
-                let (c, d) = (a + corners, b + corners);
-                self.indices.extend([a, c, b]);
-                if rings[k as usize + 1].1 > 0.0 {
-                    self.indices.extend([b, c, d]);
-                }
-            }
-        }
-    }
-
-    pub fn mesh(self) -> Mesh {
-        Mesh::new(
-            PrimitiveTopology::TriangleList,
-            RenderAssetUsages::default(),
-        )
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, self.colors)
-        .with_inserted_indices(Indices::U32(self.indices))
-    }
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+    .with_inserted_indices(Indices::U32(indices))
 }

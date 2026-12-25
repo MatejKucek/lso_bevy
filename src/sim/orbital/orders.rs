@@ -182,6 +182,7 @@ impl Orbit {
             weapon: Weapon::SpaceRocket,
             kind: None,
             slot: 0,
+            by: None,
             owner,
         });
         // Only those who can follow it learn of it.

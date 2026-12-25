@@ -139,7 +139,7 @@ const DEFS: [BuildingDef; BuildingKind::COUNT] = [
     ),
     def("Runway", (90.0, 16.0), 600, cost(0, 0, NOTHING), NOTHING, 0.0),
     def("Aircraft parking", (8.0, 8.0), 600, cost(0, 0, NOTHING), NOTHING, 0.0),
-    def("Hangar", (10.0, 10.0), 800, cost(30, 3, [10, 3, 3]), NOTHING, 5.5),
+    def("Hangar", (10.0, 10.0), 800, cost(30, 3, [10, 3, 3]), NOTHING, 9.0),
     armed(Weapon::AntiAir, def("Anti-air turret", (2.0, 2.0), 1000, cost(40, 2, [3, 1, 3]), NOTHING, 4.0)),
     armed(Weapon::MachineGun, def("Sentry gun", (2.0, 2.0), 800, cost(20, 1, [3, 1, 2]), NOTHING, 3.0)),
     BuildingDef {
