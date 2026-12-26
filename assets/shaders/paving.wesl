@@ -156,10 +156,15 @@ fn paving(s: Spot, deck: f32) -> Paving {
     var out: Paving;
     out.rough = 0.95;
     let q = (s.p - vec2(bitcast<f32>(cells[3]), bitcast<f32>(cells[4]))) / bitcast<f32>(cells[2]);
-    if any(q < vec2(0.0)) || any(q >= vec2(f32(cells[0]), f32(cells[1]))) {
+    if any(q < vec2(0.0)) || any(q >= vec2(f32(cells[0]), f32(cells[1])) * 16.0) {
         return out;
     }
-    let list = cells[8u + u32(q.y) * cells[0] + u32(q.x)];
+    let c = vec2<u32>(q);
+    let block = cells[8u + c.y / 16u * cells[0] + c.x / 16u];
+    if block == 0u {
+        return out;
+    }
+    let list = cells[block + c.y % 16u * 16u + c.x % 16u];
     let count = list & 0xffu;
     if count == 0u {
         return out;

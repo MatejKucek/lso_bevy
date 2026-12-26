@@ -26,6 +26,7 @@ use lso_bevy::sim::designs::{self, Design, Module};
 use lso_bevy::sim::maps;
 use lso_bevy::sim::nation::{Job, advance, perks::Perk, relations::Pact};
 use lso_bevy::sim::outcome::{Level, Seat, Setup};
+use lso_bevy::sim::places;
 use lso_bevy::sim::runner::{self, Runner};
 use lso_bevy::sim::scenario::{BASES, SHORES};
 use lso_bevy::sim::units::{Category, Chassis, TICKS, UnitKind};
@@ -41,7 +42,8 @@ const USAGE: &str = "lso_bevy                                        play a matc
 lso_bevy strait                                 play a match with the sea between the bases
 lso_bevy map <name> [km] [number] [players]     play on another land
     names: plains, random, quad, strait, islands, highland, valley, metropolis, \"red canyon\",
-    \"frozen crown\", \"emerald fjords\", \"crater lake\", \"fire isles\", world; km: 2, 4, 8, 16, 32
+    \"frozen crown\", \"emerald fjords\", \"crater lake\", \"fire isles\", \"supreme isthmus\", world; km: 2, 4, 8, 16, 32, 64, 128;
+    players: up to 64
 lso_bevy clash [units]                          watch two armies
 lso_bevy air [aircraft]                         two airfields fight each other
 lso_bevy arms                                   a small battle with all special weapons
@@ -50,6 +52,7 @@ lso_bevy bench match [minutes] [maps:plains,quad] [seeds:1,2] [a:General] [b:Old
     machines against each other, several matches at the same time, and a table of how they ended
 lso_bevy bench duel [money]                     every kind of land unit against every other
 lso_bevy bench map <name> [km] [units]          armies that cross a map, and how much memory it takes
+lso_bevy bench crowd <name> [km] [players] [teams] [minutes]   one match of many machines, and what goes wrong
 lso_bevy controls [sea]                         tries keys and mouse, without a window
 lso_bevy shot <view> <file.png> [seconds] [units] [minutes before]
     views: base, pit, build, units, army, front, clash, map, works, gate, bridge, borders, sheets,
@@ -58,7 +61,7 @@ lso_bevy shot <view> <file.png> [seconds] [units] [minutes before]
     pad, laser, space
     with +overcast, +rain, +snow or +fog behind it for other weather
 lso_bevy shot <far|near|low>:<name>[:km[:number]] <file.png> [seconds] [units]   a map from above
-lso_bevy shot menu:<map|players>:<name>[:km[:number[:players]]] <file.png>       a page of the first screen";
+lso_bevy shot menu:<map|slots|players>:<name>[:km[:number[:players]]] <file.png>       a page of the first screen";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -94,6 +97,19 @@ fn named(name: &str, rest: &[&str]) -> Option<Setup> {
     setup.map = maps::Choice::named(name, number(0).map(|s| s as i32))?;
     setup.seed = number(1).unwrap_or(setup.map.map().seed);
     let players = number(2).unwrap_or(2) as usize;
+    let slots = places::enough(players);
+    if number(0).is_none() {
+        // As large as it has to be for them.
+        setup.map = setup.map.with_slots(slots);
+    }
+    setup.map.slots = slots as u8;
+    let room = setup.map.most_players();
+    if players > room {
+        println!(
+            "only {room} of {players} find room on {} km",
+            setup.map.size
+        );
+    }
     setup.seats[2..]
         .iter_mut()
         .take(players.saturating_sub(2))
@@ -208,7 +224,7 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
             _ => Page::Map,
         };
         let setup = named(parts.get(1)?, &parts[2..])?;
-        Some((setup, page))
+        Some((setup, page, parts[0] == "slots"))
     });
     let view = if plan.is_some() { "menu" } else { view };
     let middle = (BASES[0] + BASES[1]) * 0.5;
@@ -415,9 +431,12 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
     app.add_plugins((GamePlugin, PicturePlugin))
         .add_systems(Last, quit);
     app.world_mut().resource_mut::<Options>().weather = weather.unwrap_or_default();
-    if let Some((setup, page)) = plan {
-        app.insert_resource(Plan(setup))
-            .insert_resource(Shown { page, moves: None });
+    if let Some((setup, page, slots)) = plan {
+        app.insert_resource(Plan(setup)).insert_resource(Shown {
+            page,
+            slots,
+            ..default()
+        });
     }
     if view != "menu" {
         let known: &[Perk] = match view {

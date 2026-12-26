@@ -40,6 +40,8 @@ pub struct Rules {
     pub pace: f32,
     /// Where new factories send what they make, if not in front of their door.
     pub rally: [Option<Vec2>; OWNERS],
+    /// Where somebody may begin on this map, if there are more places than can be guessed.
+    pub seats: Vec<Vec2>,
 }
 
 impl Default for Rules {
@@ -53,6 +55,7 @@ impl Default for Rules {
             wave_least: 40,
             pace: 1.0,
             rally: [None; OWNERS],
+            seats: Vec::new(),
         }
     }
 }

@@ -480,9 +480,52 @@ fn only_allies_get_gifts() {
 }
 
 #[test]
+fn sixty_four_players_in_eight_teams() {
+    let mut setup = Setup::default();
+    setup.map = setup.map.with_slots(OWNERS);
+    setup.seats[1..].fill(Seat::Machine(Level::Easy));
+    setup.teams = std::array::from_fn(|o| 1 + o as u8 / 8);
+    setup.fit();
+    assert_eq!(
+        setup.owners().count(),
+        OWNERS,
+        "the map has grown until it has room"
+    );
+    let settings = Settings {
+        threads: 4,
+        nav_threads: 2,
+        repeatable: true,
+        ..default()
+    };
+    let mut sim = Scenario::Match(setup).start(settings);
+    run(&mut sim, 1.0);
+    let mut all = sim.world.query::<&Building>();
+    let homes: Vec<Vec2> = all
+        .iter(&sim.world)
+        .filter(|b| b.kind == BuildingKind::Headquarters)
+        .map(|b| b.at)
+        .collect();
+    assert_eq!(homes.len(), OWNERS);
+    for (i, a) in homes.iter().enumerate() {
+        assert!(homes[i + 1..].iter().all(|b| a.distance(*b) > 400.0));
+    }
+    assert_eq!(sim.world.resource::<Outcome>().played, Owners::MAX);
+    for owner in 0..OWNERS as u8 {
+        let relations = sim.world.resource::<Relations>();
+        let own = 0xff << (owner / 8 * 8);
+        assert_eq!(relations.friends[owner as usize], own, "{owner}");
+        assert_eq!(relations.enemies(owner), !own, "{owner}");
+    }
+    // Everybody but the last team gives up.
+    (0..56).for_each(|owner| sim.send(Command::Surrender { owner }));
+    run(&mut sim, 2.0);
+    assert_eq!(sim.world.resource::<Outcome>().winners, 0xff << 56);
+}
+
+#[test]
 fn eight_players_in_teams() {
     let mut setup = Setup::default();
-    setup.seats[1..].fill(Seat::Machine(Level::Easy));
+    setup.seats[1..8].fill(Seat::Machine(Level::Easy));
     // Four pairs.
     setup.teams = std::array::from_fn(|o| 1 + o as u8 / 2);
     let settings = Settings {
@@ -499,14 +542,17 @@ fn eight_players_in_teams() {
         .filter(|b| b.kind == BuildingKind::Headquarters)
         .map(|b| (b.owner, b.at))
         .collect();
-    assert_eq!(homes.len(), OWNERS);
+    assert_eq!(homes.len(), 8);
     for (i, a) in homes.iter().enumerate() {
         assert_eq!(homes.iter().filter(|b| b.0 == a.0).count(), 1);
         assert!(homes[i + 1..].iter().all(|b| a.1.distance(b.1) > 500.0));
     }
-    for owner in 0..OWNERS as u8 {
+    for owner in 0..8 {
         let relations = sim.world.resource::<Relations>();
-        assert_eq!(relations.enemies(owner), !(0b11 << (owner / 2 * 2)));
+        assert_eq!(
+            relations.enemies(owner) & 0xff,
+            0xff & !(0b11 << (owner / 2 * 2))
+        );
         assert_eq!(stance(&sim, owner, owner ^ 1), Stance::Allied);
     }
     assert_eq!(sim.world.resource::<Outcome>().played, 0xff);

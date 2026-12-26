@@ -14,11 +14,14 @@ begin there; whoever was there gets his. A left click goes on, a right click bac
     lso_bevy map <name> [km] [number] [players]
     lso_bevy bench map <name> [km] [units]
     lso_bevy shot far|near|low:<name>[:km[:number]] <file.png> [seconds] [units]
-    lso_bevy shot menu:map|players:<name>[:km[:number[:players]]] <file.png>
+    lso_bevy shot menu:map|slots|players:<name>[:km[:number[:players]]] <file.png>
 
 Names: plains, random, quad, strait, islands, highland, valley, metropolis, "red canyon", "frozen crown",
-"emerald fjords", "crater lake", "fire isles", world. Sizes: 2, 4, 8, 16 and 32 km; the wild ones from 4 km, and world
-16 or 32 km wide and half as high.
+"emerald fjords", "crater lake", "fire isles", "supreme isthmus", world. Sizes: 2, 4, 8, 16, 32, 64 and 128 km; the wild
+ones from 4 km, "supreme isthmus" 32 or 64 km, and world from 16 km on and half as high as it is wide.
+
+"Player slots", on both pages, is how many can play: 2, 4, 8, 16, 32, 48 or 64. A map that is too small for them grows to
+the least size that has room, and one that is made smaller again keeps only as many players as fit.
 
 ## What works
 
@@ -26,14 +29,19 @@ Names: plains, random, quad, strait, islands, highland, valley, metropolis, "red
   of before.
 - Large forms, rain that cuts valleys, stones that slide, rivers and lakes, level ground for every base. The easiest
   way from the first base to each other one is made passable, with fords through water. A test walks through all maps.
-- Eight places on every map, four on those of 2 km. On strait and islands everybody has a harbour and ships.
+- Up to 64 places on every map (`sim/places.rs`). The first eight are where they were; for more all are spread anew, at
+  least 490 m apart. How many a small one holds depends on its form: most 2 km maps four. Teams that are dealt out by the
+  buttons begin beside each other. On strait and islands everybody has a harbour and ships.
+- "supreme isthmus" is made after the famous map of *Supreme Commander*: two large lands, one in the south-west and one in
+  the north-east, two seas with small islands, and one bridge of land in the middle. Both halves are the same, turned
+  around, so nobody has the better one.
 - "world" is the Earth: outlines, ranges, plateaus, deserts, 22 rivers with fords, straits that stay open for ships,
-  narrow land that stays dry, passes through the mountains, and the cities that find room. Its eight places have names.
+  narrow land that stays dry, passes through the mountains, and the cities that find room. Its 64 places have names.
   One can walk between those on the same continent; whoever has the ocean within 2.2 km begins with a harbour.
 - Four climates, temperate, desert, northern and volcanic, change the ground, the height of the snow, the forests and
   the dunes. They can be chosen on every map but the Earth, which has its own from place to place.
 - Who swaps places with whom does not change the land.
-- Heights are kept in tiles of 256 m that copies share: digging copies only the tiles it touches. Roofs and the
+- Heights are kept in pieces of 128 m that copies share: digging copies only the tiles it touches. Roofs and the
   labels of the ways take memory only where there is something. After a change only the openings beside it are looked
   for again.
 - The land is drawn in pieces that get coarser with the distance. Where a fine one meets a coarse one both have the
@@ -47,8 +55,9 @@ Names: plains, random, quad, strait, islands, highland, valley, metropolis, "red
 - The kinds of random map are maps of their own here. "Inland", "central sea" and "peninsulas" are missing, and only
   "random" has wishes for water and mountains.
 - The choice of the last match is not kept after the game is closed.
-- Nothing is kept on the disk: the land is made again for every match.
-- The map of Europe. The Earth is a quarter as wide as the 128 km of the original, so its mountains are lower and
-  fewer of its cities find room.
+- Nothing is kept on the disk: the land is made again for every match. That takes 10 s for the Earth of 128 km and 32 s for
+  a square map of 128 km, which needs about 8 GB of memory with 64 players.
+- The map of Europe. The Earth of the original is always 128 km wide; on smaller ones here the mountains are lower and fewer
+  cities find room.
 - Houses do not show on the small map.
 - The quarters of "quad" have the same forms; the small roughness of the ground differs.

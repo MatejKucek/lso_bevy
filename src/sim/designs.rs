@@ -1,7 +1,6 @@
 //! Units that players put together themselves: a chassis with weapons and equipment of their choice
 //! (`UnitDesign.cs`, `UnitDesignOps.cs`). What it costs, weighs and can do follows from its parts.
 
-use super::OWNERS;
 use super::units::{Category, Chassis, Class, Domain, Goods, UnitKind};
 use super::weapons::{SLOTS, Weapon};
 use bevy::prelude::*;
@@ -279,9 +278,9 @@ pub enum Job {
 /// What each side has put together, oldest first.
 #[derive(Resource, Default, Clone)]
 pub struct Designs {
-    pub own: [Vec<UnitKind>; OWNERS],
+    pub own: super::Each<Vec<UnitKind>>,
     /// What the side calls them, in the same order.
-    names: [Vec<String>; OWNERS],
+    names: super::Each<Vec<String>>,
 }
 
 /// Designs a side can have.

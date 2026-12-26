@@ -40,7 +40,8 @@ order is one `nation::Job`, sent as `Command::Nation(job)`; the machine sends th
   nearest one of the ally, a trade depot first. It turns round if the alliance ends or the store falls.
 - **Victory**: a match ends when all that are left are allies. Peace alone is not a victory; a machine that has only
   such neighbours left declares war on the strongest.
-- Eight players: all bits of owners fit into a `u8`; there are eight colours and start places (tested in pairs).
+- 64 players: all bits of owners fit into a `u64` (`Owners`); there are 64 colours and start places (tested with eight
+  players in pairs and 64 in eight teams).
 
 - Nobody has researched: `bench clash 100000 repeatable` counts exactly as `main` does with four empty resources
   added. Without those it differs a little, because Bevy keeps resources as entities, so new ones shift the ids of

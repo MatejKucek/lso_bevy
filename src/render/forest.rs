@@ -11,6 +11,7 @@ use crate::sim::frame::Frame;
 use crate::sim::runner::Snapshot;
 use crate::sim::scenario::Dice;
 use crate::sim::terrain::{COVER, STEP, TILE, Terrain};
+use crate::sim::works::roads::Road;
 use bevy::asset::RenderAssetUsages;
 use bevy::light::NotShadowCaster;
 use bevy::math::{Vec3Swizzles, ivec2, vec2, vec3};
@@ -131,6 +132,7 @@ pub fn grow(
         .max(IVec2::ZERO);
     let hi = ((eye.xz() + FAR) / SIDE).floor().as_ivec2().min(across - 1);
     let mut list: Vec<(f32, IVec2, Detail, u32)> = Vec::new();
+    let near = Works::new(state, lo.as_vec2() * SIDE, (hi + 1).as_vec2() * SIDE);
     for y in lo.y..=hi.y {
         for x in lo.x..=hi.x {
             let at = ivec2(x, y);
@@ -150,7 +152,7 @@ pub fn grow(
             } else {
                 Detail::Coarse
             };
-            let built = built(state, terrain, at);
+            let built = built(&near, terrain, at);
             if old.is_none_or(|w| w.detail != detail || w.built != built) {
                 list.push((far, at, detail, built));
             }
@@ -162,7 +164,7 @@ pub fn grow(
     let catalog = &*catalog;
     let made = spread(list.len(), |i| {
         let (_, at, detail, _) = list[i];
-        let trees = wood(state, terrain, at, detail == Detail::Coarse);
+        let trees = wood(&near, terrain, at, detail == Detail::Coarse);
         if trees.is_empty() {
             (None, None)
         } else if detail == Detail::Models {
@@ -201,43 +203,58 @@ pub fn grow(
     }
 }
 
-/// Houses that touch a piece.
-fn houses(state: &Snapshot, at: IVec2) -> impl Iterator<Item = Frame> {
-    let lo = at.as_vec2() * SIDE - EDGE;
-    let hi = lo + SIDE + 2.0 * EDGE;
-    state
-        .buildings
-        .iter()
-        .map(|b| b.1.frame())
-        .filter(move |f| {
-            let (min, max) = f.bounds();
-            min.cmplt(hi).all() && max.cmpgt(lo).all()
-        })
+/// What has been built around the camera, which is little of what stands on a large map.
+struct Works {
+    houses: Vec<Frame>,
+    roads: Vec<Road>,
+}
+
+fn touches((min, max): (Vec2, Vec2), lo: Vec2, hi: Vec2) -> bool {
+    min.cmplt(hi).all() && max.cmpgt(lo).all()
+}
+
+impl Works {
+    fn new(state: &Snapshot, lo: Vec2, hi: Vec2) -> Self {
+        let (lo, hi) = (lo - SIDE, hi + SIDE);
+        let houses = state.buildings.iter().map(|b| b.1.frame());
+        let roads = state.works.roads.iter().copied();
+        Self {
+            houses: houses.filter(|f| touches(f.bounds(), lo, hi)).collect(),
+            roads: roads.filter(|r| touches(r.bounds(), lo, hi)).collect(),
+        }
+    }
+
+    /// Houses that touch a piece.
+    fn houses(&self, at: IVec2) -> impl Iterator<Item = Frame> {
+        let lo = at.as_vec2() * SIDE - EDGE;
+        let hi = lo + SIDE + 2.0 * EDGE;
+        let all = self.houses.iter().copied();
+        all.filter(move |f| touches(f.bounds(), lo, hi))
+    }
 }
 
 /// A number that changes with what stands or has been dug on a piece.
-fn built(state: &Snapshot, terrain: &Terrain, at: IVec2) -> u32 {
+fn built(near: &Works, terrain: &Terrain, at: IVec2) -> u32 {
     let middle = (at.as_vec2() + 0.5) * SIDE;
-    let near = |r: &&crate::sim::works::roads::Road| r.distance(middle) < SIDE;
-    let mut sum = houses(state, at).fold(0u32, |sum, f| {
+    let close = |r: &&Road| r.distance(middle) < SIDE;
+    let mut sum = near.houses(at).fold(0u32, |sum, f| {
         sum.wrapping_mul(31)
             .wrapping_add(f.at.x.to_bits() ^ f.at.y.to_bits().rotate_left(9))
     });
-    sum = sum.wrapping_mul(31) + state.works.roads.iter().filter(near).count() as u32;
+    sum = sum.wrapping_mul(31) + near.roads.iter().filter(close).count() as u32;
     let lo = at * TILE;
     let dug = (0..64).filter(|i| terrain.dug(lo.x + i % 8 * 8 + 4, lo.y + i / 8 * 8 + 4) > 0.3);
     sum.wrapping_mul(97).wrapping_add(dug.count() as u32)
 }
 
 /// All trees of a piece, or fewer but wider ones.
-fn wood(state: &Snapshot, terrain: &Terrain, at: IVec2, few: bool) -> Vec<Tree> {
+fn wood(near: &Works, terrain: &Terrain, at: IVec2, few: bool) -> Vec<Tree> {
     let cover = &terrain.cover;
     let corner = at.as_vec2() * SIDE;
     let cells = (SIDE / COVER) as i32;
     let first = at * cells;
-    let houses: Vec<Frame> = houses(state, at).collect();
-    let roads: Vec<_> = state
-        .works
+    let houses: Vec<Frame> = near.houses(at).collect();
+    let roads: Vec<_> = near
         .roads
         .iter()
         .filter(|r| r.distance(corner + SIDE * 0.5) < SIDE)

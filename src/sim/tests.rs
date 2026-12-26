@@ -177,6 +177,29 @@ fn nobody_walks_through_a_building_that_appears() {
 }
 
 #[test]
+fn who_has_settled_leaves_ground_that_closes() {
+    let mut sim = flat(Vec::new());
+    block(&mut sim, UnitKind::RIFLEMAN, 0, 64, vec2(245.0, 245.0), 1.5);
+    run(&mut sim, 1.0);
+    for mut route in sim.world.query::<&mut Route>().iter_mut(&mut sim.world) {
+        route.settled = true;
+    }
+    let at = vec2(250.0, 250.0);
+    let shape = Frame::between(at - vec2(8.0, 0.0), at + vec2(8.0, 0.0), 6.0).shape();
+    let (min, max) = shape.bounds();
+    sim.world.resource_scope(|world, mut land: Mut<Land>| {
+        land.fixed.push(shape);
+        land.changed(&mut world.resource_mut::<Nav>(), min, max);
+    });
+    run(&mut sim, 20.0);
+    let map = sim.world.resource::<Nav>().map.clone();
+    assert!(map.blocked(at));
+    for (_, p, _) in places(&mut sim) {
+        assert!(!map.blocked(p), "{p} is still inside");
+    }
+}
+
+#[test]
 fn a_building_on_top_of_units_lets_them_out() {
     let mut sim = flat(Vec::new());
     block(&mut sim, UnitKind::RIFLEMAN, 0, 64, vec2(245.0, 245.0), 1.5);

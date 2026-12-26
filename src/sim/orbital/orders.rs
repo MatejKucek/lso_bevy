@@ -1,5 +1,6 @@
 //! What the players order. Whatever cannot be done is refused with a reason, and nothing is changed then.
 
+use super::super::Owners;
 use super::super::economy::Economy;
 use super::super::nation::{Nations, powers::Powers};
 use super::super::rounds::Rounds;
@@ -39,7 +40,7 @@ impl Job {
 }
 
 /// Whether this rocket can be sent to that satellite.
-pub fn suits(payload: Payload, target: &Sat, owner: u8, enemies: u8) -> bool {
+pub fn suits(payload: Payload, target: &Sat, owner: u8, enemies: Owners) -> bool {
     match payload {
         Payload::Sat(_) => false,
         Payload::Ammo(kind) => target.owner == owner && target.kind == kind && target.is_up(),

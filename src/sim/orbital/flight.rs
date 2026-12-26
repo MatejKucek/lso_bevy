@@ -1,5 +1,6 @@
 //! What happens in orbit in each tick: rockets arrive, satellites come and go, burn, drop and hunt.
 
+use super::super::Owners;
 use super::super::ammo::Ammo;
 use super::super::economy::Economy;
 use super::super::nation::{Nations, perks::Stat, powers::Powers};
@@ -95,7 +96,7 @@ impl Orbit {
                 self.tell(owner, News::Uplink(now), None);
             }
         }
-        self.link = link;
+        self.link.0 = link;
     }
 
     fn place(&self, id: u32) -> Option<usize> {
@@ -197,7 +198,7 @@ impl Orbit {
     }
 
     /// The most dangerous enemy satellite nobody has been sent for yet.
-    fn prey(&self, owner: u8, enemies: u8) -> Option<u32> {
+    fn prey(&self, owner: u8, enemies: Owners) -> Option<u32> {
         let hunted = |id: u32| {
             let after = |s: &Sat| {
                 matches!(s.task, Some(Task::Attack { target, .. }) if target == id)

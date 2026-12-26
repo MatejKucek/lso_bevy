@@ -46,7 +46,8 @@ pub struct Planner {
 fn water_near(sea: &NavMap, p: Vec2, region: Option<u32>, reach: f32) -> Option<Vec2> {
     const STEP: f32 = 16.0;
     let rings = (reach / STEP) as i32;
-    (0..=rings).find_map(|ring| {
+    let first = sea.gap(p, region, reach as i32 + 1)? / STEP as i32;
+    (first..=rings).find_map(|ring| {
         let count = (ring * 6).max(1);
         (0..count)
             .map(|i| i as f32 / count as f32 * std::f32::consts::TAU)
@@ -198,7 +199,9 @@ impl Mind {
                 .map(|m| m.id)
                 .collect();
             let all = landing.units.len();
-            let late = tick - landing.since > PATIENCE;
+            // A cargo ship needs its time for a wide sea.
+            let sail = port.distance(landing.at) / 16.0 * TICKS * 3.0;
+            let late = tick - landing.since > PATIENCE + sail as u32;
             if ashore.len() * 5 >= all * 3 || late {
                 if !ashore.is_empty() {
                     let goal = self.senses.nearest_mark(landing.at).map(|m| m.at);

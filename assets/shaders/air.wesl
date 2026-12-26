@@ -75,8 +75,10 @@ fn haze_at(position: vec3<f32>) -> f32 {
     let eye = view.world_position;
     let high = air(HAZE + 1u);
     let rise = (position.y - eye.y) / high;
-    let at_eye = exp(-max(eye.y, 0.0) / high);
-    let mean = select(at_eye * (1.0 - exp(-rise)) / rise, at_eye, abs(rise) < 0.001);
+    // Reckoned from the lower end up. From the upper one down it would be nothing times infinity on large maps, where
+    // the eye is a hundred times as high as the haze.
+    let lowest = exp(-select(position.y, max(eye.y, 0.0), rise > 0.0) / high);
+    let mean = select(lowest * (1.0 - exp(-abs(rise))) / abs(rise), lowest, abs(rise) < 0.001);
     let depth = air(HAZE) * mean * distance(position, eye);
     return 1.0 - exp(-pow(depth, air(HAZE + 2u)));
 }

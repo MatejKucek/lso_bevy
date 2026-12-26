@@ -28,9 +28,9 @@ const YELLOW: f32 = 1.0;
 
 /// So far around a paved shape the shader has to know it: for dust, and for the round corners between two.
 const AROUND: f32 = 10.0;
-/// Least side of a cell of the grid, and most cells along a side.
+/// Side of a cell of the grid, and cells along each side of a block. Only blocks with something in them have cells.
 const CELL: f32 = 16.0;
-const MOST: f32 = 1024.0;
+const BLOCK: i32 = 16;
 /// Words in front of the cells.
 const HEAD: usize = 8;
 /// Places on roads closer than this are the same crossing.
@@ -72,7 +72,7 @@ pub fn pave(
         all.filter(move |b| b.kind == kind && b.done && b.noticed & friends != 0)
             .map(|b| b.frame())
     };
-    let ways = || state.ways.iter().filter(|f| state.known_to(friends, f.at));
+    let ways = || state.ways.iter().filter(|f| state.fog.knows(f.at));
     let middles = || {
         let buildings = built(BuildingKind::Runway).chain(built(BuildingKind::Parking));
         buildings.map(|f| f.at).chain(ways().map(|f| f.at))
@@ -292,16 +292,21 @@ impl Shapes {
         }
     }
 
-    /// The shapes, and the grid: how many cells, how large, where they begin, for each one where its list begins and
-    /// how long it is, and the lists.
+    /// The shapes, and the grid: how many blocks of cells, how large a cell, where they begin, for each block where its
+    /// cells are or 0, for each cell where its list begins and how long it is, and the lists.
     fn buffers(self) -> [ShaderBuffer; 2] {
         let bounds = self.reach.iter().map(Frame::bounds);
         let (lo, hi) = bounds
             .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
             .unwrap_or_default();
-        let cell = CELL.max((hi - lo).max_element() / MOST);
-        let size = ((hi - lo) / cell).ceil().as_ivec2().max(IVec2::ONE);
-        let mut near: Vec<Vec<u32>> = vec![Vec::new(); (size.x * size.y) as usize];
+        let cell = CELL;
+        let blocks = ((hi - lo) / (cell * BLOCK as f32)).ceil().as_ivec2();
+        let blocks = blocks.max(IVec2::ONE);
+        let size = blocks * BLOCK;
+        const PER_BLOCK: usize = (BLOCK * BLOCK) as usize;
+        let top = HEAD + blocks.element_product() as usize;
+        let mut tops = vec![0u32; blocks.element_product() as usize];
+        let mut near: Vec<Vec<u32>> = Vec::new();
         for (i, reach) in self.reach.iter().enumerate() {
             let (min, max) = reach.bounds();
             let first = ((min - lo) / cell).floor().as_ivec2().max(IVec2::ZERO);
@@ -314,12 +319,18 @@ impl Shapes {
                         angle: 0.0,
                     };
                     if square.overlaps(reach) {
-                        near[(y * size.x + x) as usize].push(i as u32);
+                        let block = &mut tops[(y / BLOCK * blocks.x + x / BLOCK) as usize];
+                        if *block == 0 {
+                            *block = (top + near.len()) as u32;
+                            near.resize(near.len() + PER_BLOCK, Vec::new());
+                        }
+                        let cell = (y % BLOCK * BLOCK + x % BLOCK) as usize;
+                        near[*block as usize - top + cell].push(i as u32);
                     }
                 }
             }
         }
-        let UVec2 { x, y } = size.as_uvec2();
+        let UVec2 { x, y } = blocks.as_uvec2();
         let mut words = vec![
             x,
             y,
@@ -330,7 +341,8 @@ impl Shapes {
             0,
             0,
         ];
-        let mut start = (HEAD + near.len()) as u32;
+        words.extend(tops);
+        let mut start = (top + near.len()) as u32;
         for list in &near {
             let count = list.len().min(255) as u32;
             words.push(if count == 0 { 0 } else { start << 8 | count });

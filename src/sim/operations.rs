@@ -152,6 +152,7 @@ pub fn lead(
     (nav, sea): (Res<Nav>, Res<Sea>),
     skills: Skills,
     mut units: Query<Ordered>,
+    mut kept: Local<Scratch>,
 ) {
     let Operations { all, jobs } = &mut *operations;
     if all.is_empty() && jobs.is_empty() {
@@ -213,7 +214,6 @@ pub fn lead(
                 if matches!(plan.phase, Phase::Going | Phase::Holding) {
                     continue;
                 }
-                let mut scratch = Scratch::default();
                 let mut times = Vec::new();
                 for arrow in &plan.arrows {
                     let Some(group) = groups.find(owner, arrow.group) else {
@@ -229,7 +229,7 @@ pub fn lead(
                     let way: Vec<Vec2> = way.collect();
                     let map = map(group, &units);
                     let legs = way.windows(2);
-                    let metres: f32 = legs.map(|l| length(map, l[0], l[1], &mut scratch)).sum();
+                    let metres: f32 = legs.map(|l| length(map, l[0], l[1], &mut kept)).sum();
                     times.push(ticks(metres, pace(group, &units, &skills)));
                 }
                 let longest = times.iter().copied().max().unwrap_or(0);

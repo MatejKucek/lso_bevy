@@ -11,7 +11,7 @@ use super::travel::{Mode, Order, Route};
 use super::units::{Chassis, UnitKind};
 use super::vision::Vision;
 use super::{
-    Land, OWNERS, Sea, Settings, Sim, airfield, city, course, earth, orders, terrain::Terrain,
+    Land, Sea, Settings, Sim, airfield, city, course, earth, orders, places, terrain::Terrain,
     transport,
 };
 use crate::nav::{CHUNK, Nav, NavMap};
@@ -214,7 +214,7 @@ pub fn skirmish(settings: Settings) -> Sim {
 }
 
 /// Where the bases lie, in the order in which seats are taken.
-pub const SEATS: [Vec2; OWNERS] = [
+pub const SEATS: [Vec2; 8] = [
     BASES[0],
     BASES[1],
     vec2(720.0, 720.0),
@@ -243,7 +243,13 @@ fn match_of(setup: Setup, settings: Settings) -> Sim {
     sim.install(|world| {
         world.insert_resource(setup.relations());
         world.resource_mut::<Outcome>().counts = true;
+        let seats = setup.map.seats(setup.seed);
+        if seats.len() > 8 {
+            world.resource_mut::<Rules>().seats = seats;
+        }
         let middle = chunks.as_vec2() * CHUNK as f32 * 0.5;
+        // Where there is hardly any room between them, all bases lie the same way round.
+        let tight = places::closest(&bases) < places::TIGHT;
         for owner in owners {
             let home = setup.home(owner);
             let front = match setup.map.map().style {
@@ -259,7 +265,12 @@ fn match_of(setup: Setup, settings: Settings) -> Sim {
                 rules.level[owner] = level;
                 rules.character[owner] = setup.characters[owner];
             }
-            settle(world, owner as u8, home, front.dot(vec2(1.0, -1.0)) < 0.0);
+            settle(
+                world,
+                owner as u8,
+                home,
+                !tight && front.dot(vec2(1.0, -1.0)) < 0.0,
+            );
             world.resource_mut::<Economy>().side[owner].money = f64::from(setup.money);
             army(world, owner as u8, home + front * 230.0, front, 80, None);
             if setup.map.map().by_sea {

@@ -157,7 +157,8 @@ impl Mind {
         });
     }
 
-    /// Where an enemy may have his base: opposite the own one, beside it, and between those.
+    /// Where an enemy may have his base: opposite the own one, beside it, and between those. With many players all
+    /// places are known from the map, and the nearest ones come first.
     fn guess(&self, view: &View) -> Vec<Guess> {
         let size = view.nav.map.size();
         let middle = size * 0.5;
@@ -178,6 +179,16 @@ impl Mind {
             let on_map = p.min(size - *p).min_element() > 150.0;
             on_map && p.distance(self.home) > 700.0
         });
+        if !view.rules.seats.is_empty() {
+            // Friends see their own places.
+            let friends = view.relations.friends[self.owner as usize];
+            let seats = view.rules.seats.iter().copied();
+            all = seats
+                .filter(|p| view.vision.at(*p) & friends == 0)
+                .collect();
+            let far = |p: &Vec2| p.distance_squared(self.home);
+            all.sort_by(|a, b| far(a).total_cmp(&far(b)));
+        }
         let new = |at| Guess {
             at,
             looks: 0,

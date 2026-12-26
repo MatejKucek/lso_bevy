@@ -1,8 +1,8 @@
 //! The maps one can play on: what they are called, how large they can be, where the bases lie, and who makes the
 //! land.
 
-use super::OWNERS;
 use super::earth;
+use super::places;
 use super::relief::{self, RING};
 use super::terrain::Terrain;
 use crate::nav::CHUNK;
@@ -31,6 +31,8 @@ pub enum Style {
     Fjords,
     /// A lake in an old volcano.
     Caldera,
+    /// Two lands in opposite corners with the sea in the other two, and one way across between them.
+    Isthmus,
     /// The Earth.
     World,
 }
@@ -124,7 +126,7 @@ const fn ready(
     }
 }
 
-pub const LIST: [Map; 14] = [
+pub const LIST: [Map; 15] = [
     map(
         "plains",
         Style::Plains,
@@ -200,6 +202,13 @@ pub const LIST: [Map; 14] = [
         5,
         "Black islands around a volcano. Only ships and aircraft get across.",
     ),
+    ready(
+        "supreme isthmus",
+        Style::Isthmus,
+        Clime::Temperate,
+        7,
+        "Two large lands, two seas, and one bridge of land between them that everybody wants to hold. Best in two teams.",
+    ),
     map(
         "world",
         Style::World,
@@ -208,7 +217,7 @@ pub const LIST: [Map; 14] = [
 ];
 
 /// Lengths of a side one can choose, in kilometres of 1024 m.
-pub const SIZES: [i32; 5] = [2, 4, 8, 16, 32];
+pub const SIZES: [i32; 7] = [2, 4, 8, 16, 32, 64, 128];
 
 /// A map as it is to be made.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -223,6 +232,8 @@ pub struct Choice {
     pub forest: u8,
     /// Does not count on the map of the Earth, which has its own.
     pub clime: Clime,
+    /// Places where one can begin, one of `places::COUNTS`. The map may have room for fewer.
+    pub slots: u8,
 }
 
 impl Default for Choice {
@@ -234,6 +245,7 @@ impl Default for Choice {
             mountains: 2,
             forest: 2,
             clime: Clime::Temperate,
+            slots: 8,
         }
     }
 }
@@ -278,6 +290,7 @@ impl Choice {
         match self.map().style {
             // Smaller ones have no room between Europe and Russia.
             Style::World => &SIZES[3..],
+            Style::Isthmus => &SIZES[4..6],
             Style::Canyons | Style::Alpine | Style::Fjords | Style::Caldera => &SIZES[1..],
             _ => &SIZES,
         }
@@ -305,13 +318,63 @@ impl Choice {
         (self.size * 1024) as f32
     }
 
-    /// Players that find room.
+    /// Players that would find room on it.
+    pub fn room(&self) -> usize {
+        let side = self.side();
+        let room = match self.map().style {
+            Style::Strait => places::strait_room(side),
+            Style::World => earth::room(self.extent()),
+            Style::Isthmus => 64,
+            Style::Fjords | Style::Caldera => places::sector_room(side),
+            Style::Valley => places::valley_room(side),
+            // Every island has its own water around it.
+            Style::Islands => places::field_room(side, relief::ISLE),
+            _ => places::field_room(side, places::APART),
+        };
+        room.max(if self.size < 4 { 4 } else { 8 })
+    }
+
+    /// Players that can take part: as many as there are to be places, if they find room.
     pub fn most_players(&self) -> usize {
-        if self.size < 4 { 4 } else { OWNERS }
+        usize::from(self.slots).min(self.room())
+    }
+
+    /// The same map with so many places, larger if it has to be.
+    pub fn with_slots(mut self, slots: usize) -> Self {
+        self.slots = slots as u8;
+        for size in self.sizes() {
+            if *size > self.size && self.room() < slots {
+                self.size = *size;
+            }
+        }
+        self
     }
 
     /// Where the bases lie, in the order in which seats are taken: the first two are far from each other.
-    pub fn seats(&self, seed: u32) -> [Vec2; OWNERS] {
+    pub fn seats(&self, seed: u32) -> Vec<Vec2> {
+        let (side, count) = (self.side(), self.most_players());
+        let style = self.map().style;
+        if style == Style::World {
+            return earth::seats(self.extent(), count);
+        }
+        if style == Style::Isthmus {
+            return places::isthmus(side, count);
+        }
+        if count > 8 {
+            return match style {
+                Style::Strait => places::strait(side, count),
+                Style::Fjords | Style::Caldera => places::sectors(side, count),
+                Style::Valley => places::valley(side, seed, count),
+                _ => places::field(side, count),
+            };
+        }
+        let mut seats = self.eight(seed).to_vec();
+        seats.truncate(count);
+        seats
+    }
+
+    /// The places of up to eight players.
+    fn eight(&self, seed: u32) -> [Vec2; 8] {
         let side = self.side();
         match self.map().style {
             Style::Plains if self.size == 4 => super::scenario::SEATS,
@@ -326,7 +389,6 @@ impl Choice {
                 let x = if west { shore - 480.0 } else { shore + 480.0 };
                 vec2(x.clamp(330.0, side - 330.0), y)
             }),
-            Style::World => earth::seats(self.extent()),
             Style::Islands | Style::Canyons | Style::Alpine | Style::Fjords | Style::Caldera => {
                 std::array::from_fn(|i| {
                     // Opposite each other, then those between.
@@ -364,13 +426,19 @@ impl Choice {
     /// Makes the land for the bases at these places.
     pub fn terrain(&self, seed: u32, bases: &[Vec2]) -> Terrain {
         // The same land for everybody means the same place for everybody, whoever plays.
-        let seats = self.seats(seed);
+        let seats = match self.most_players() {
+            ..=8 => self.eight(seed).to_vec(),
+            _ => self.seats(seed),
+        };
         let bases = match self.map().style {
-            Style::Quad if bases.iter().any(|b| seats[4..].contains(b)) => &seats[..],
+            Style::Quad if seats.len() > 8 || bases.iter().any(|b| seats[4..].contains(b)) => {
+                &seats[..]
+            }
             Style::Quad => &seats[..4],
             _ => bases,
         };
-        if self.map().style == Style::Plains {
+        // On the largest maps it is made like all others, on a grid, or it would take minutes.
+        if self.map().style == Style::Plains && self.size <= 32 {
             let land = Terrain::generate(self.chunks(), bases, 0.0, seed);
             return relief::with_forest(land, self, seed, bases);
         }
@@ -396,6 +464,72 @@ mod tests {
         }
     }
 
+    /// Every map has as many places as are asked for, on the map and apart from each other, whatever its size.
+    #[test]
+    fn every_number_of_places_has_room() {
+        for (map, about) in LIST.iter().enumerate() {
+            let first = Choice::default().of(map);
+            for size in first.sizes().iter().copied() {
+                let room = Choice { size, ..first }.room();
+                for slots in places::COUNTS.into_iter().filter(|c| *c <= room) {
+                    let slots = slots as u8;
+                    let choice = Choice {
+                        size,
+                        slots,
+                        ..first
+                    };
+                    let place = format!("{slots} on {} of {size} km", about.name);
+                    let (seats, edge) = (choice.seats(5), choice.chunks() * crate::nav::CHUNK);
+                    assert!(seats.len() >= slots as usize, "{place}: {}", seats.len());
+                    assert_eq!(choice.most_players(), slots as usize, "{place}");
+                    let seats = &seats[..slots as usize];
+                    let near = 250.0;
+                    let inside = |p: &Vec2| {
+                        p.min_element() > near && (edge.as_vec2() - *p).min_element() > near
+                    };
+                    assert!(seats.iter().all(inside), "off the map: {place}");
+                    let least = places::closest(seats);
+                    assert!(least >= places::APART - 1.0, "{place}: {least} m apart");
+                }
+            }
+            let most = first.with_slots(64);
+            assert_eq!(most.most_players(), 64, "{}", about.name);
+        }
+    }
+
+    /// The same as below with 64 players, whose bases lie where nobody has looked.
+    #[test]
+    fn bases_of_many_can_be_reached() {
+        use rayon::prelude::*;
+        (0..LIST.len()).into_par_iter().for_each(|map| {
+            let about = &LIST[map];
+            let choice = Choice::default().of(map).with_slots(64);
+            let bases = choice.seats(3);
+            let land = Land::new(Arc::new(choice.terrain(3, &bases)), Vec::new());
+            let (nav, sea) = (land.map(choice.chunks()), land.sea_map(choice.chunks()));
+            let place = format!("{} of {} km", about.name, choice.size);
+            for (seat, base) in bases.iter().enumerate() {
+                // On the Earth everybody reaches those of the same land.
+                let first = match about.style {
+                    Style::World => {
+                        let lands = earth::starts(bases.len());
+                        lands.iter().position(|s| s.3 == lands[seat].3).unwrap()
+                    }
+                    _ => 0,
+                };
+                let kind = BuildingKind::Headquarters;
+                assert!(
+                    base::fits(&nav, &sea, &[], kind, *base),
+                    "no room at {base} on {place}"
+                );
+                let there = nav.region(*base);
+                assert!(there.is_some(), "{base} is blocked on {place}");
+                let same = there == nav.region(bases[first]);
+                assert!(same || about.by_sea, "no way to {base} on {place}");
+            }
+        });
+    }
+
     /// Everybody can walk to everybody, or go there by ship, on every map and with every number.
     #[test]
     fn all_bases_can_be_reached() {
@@ -413,13 +547,17 @@ mod tests {
                     mountains: 3,
                     ..Choice::default()
                 };
-                let bases = &choice.seats(seed)[..choice.most_players()];
+                let bases = &choice.seats(seed);
                 let land = Land::new(Arc::new(choice.terrain(seed, bases)), Vec::new());
                 let nav = land.map(choice.chunks());
                 let place = format!("{} of {size} km, number {seed}", about.name);
                 for (seat, base) in bases.iter().enumerate() {
                     let first = match about.style {
-                        Style::World => bases[earth::continent(seat)[0]],
+                        Style::World => {
+                            let lands: Vec<u8> =
+                                earth::starts(bases.len()).iter().map(|s| s.3).collect();
+                            bases[lands.iter().position(|l| *l == lands[seat]).unwrap()]
+                        }
                         _ => bases[0],
                     };
                     assert!(

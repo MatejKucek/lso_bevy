@@ -7,7 +7,7 @@ use crate::game::camera::ON_LAND;
 use crate::game::overlays::{Layer, Layers};
 use crate::game::select::Selection;
 use crate::game::{Battle, PLAYER};
-use crate::sim::runner::{Snapshot, UnitView};
+use crate::sim::runner::{SEEN, Snapshot, UnitView};
 use crate::sim::terrain::Terrain;
 use crate::sim::units::AWACS_RADAR;
 use crate::sim::weapons::{Weapon, layer};
@@ -155,7 +155,7 @@ pub fn survey(
                 }
                 outline(radar, terrain, RADAR, lines);
                 outline(sonar, terrain, SONAR, lines);
-                seen_edge(state, terrain, friends, lines);
+                seen_edge(state, terrain, lines);
             }
             Layer::Danger => {
                 let enemies = state.relations.enemies(PLAYER);
@@ -229,23 +229,28 @@ fn ranges(battle: &Battle, selection: &Selection, lines: &mut Vec<(Vec3, Vec3, C
     outline(sight, terrain, SIGHT, lines);
 }
 
+/// By how much the cells of a grid have to grow until there are no more of them than on a map of 32 km.
+fn coarser(size: IVec2) -> i32 {
+    const MOST: i32 = 1024 * 1024;
+    let mut coarse = 1;
+    while (size / coarse).element_product() > MOST {
+        coarse *= 2;
+    }
+    coarse
+}
+
 /// The edge of what the own side sees now.
-fn seen_edge(
-    state: &Snapshot,
-    terrain: &Terrain,
-    friends: u8,
-    lines: &mut Vec<(Vec3, Vec3, Color)>,
-) {
-    let size = state.cells;
-    let count = (size.x * size.y) as usize;
-    if count == 0 || state.visible.len() < count {
+fn seen_edge(state: &Snapshot, terrain: &Terrain, lines: &mut Vec<(Vec3, Vec3, Color)>) {
+    if state.fog.size == IVec2::ZERO {
         return;
     }
+    let coarse = coarser(state.fog.size);
+    let size = state.fog.size / coarse;
+    let mut cells = Vec::new();
+    state.fog.merged(coarse, &mut cells);
     let sees = |x: i32, y: i32| {
         let c = ivec2(x, y).clamp(IVec2::ZERO, size - 1);
-        f32::from(u8::from(
-            state.visible[(c.y * size.x + c.x) as usize] & friends != 0,
-        ))
+        f32::from(cells[(c.y * size.x + c.x) as usize] & SEEN)
     };
     // The mean of the four cells around a corner makes the line go through the middle of steps.
     let corners = size + 1;
@@ -255,7 +260,7 @@ fn seen_edge(
     });
     let field = Field::new(
         Vec2::ZERO,
-        crate::sim::vision::CELL,
+        crate::sim::vision::CELL * coarse as f32,
         corners,
         values.collect(),
     );
@@ -270,7 +275,8 @@ const DEEP: f32 = 1300.0;
 fn front(state: &Snapshot, terrain: &Terrain, lines: &mut Vec<(Vec3, Vec3, Color)>) {
     let friends = state.relations.friends[PLAYER as usize];
     let enemies = state.relations.enemies(PLAYER);
-    let size = (terrain.size() / CELL).ceil().as_ivec2();
+    let side = CELL * coarser((terrain.size() / CELL).as_ivec2()) as f32;
+    let size = (terrain.size() / side).ceil().as_ivec2();
     let mut near = vec![[f32::MAX; 2]; (size.x * size.y) as usize];
     let mut stands = |c: IVec2, owner: u8| {
         let c = c.clamp(IVec2::ZERO, size - 1);
@@ -284,21 +290,24 @@ fn front(state: &Snapshot, terrain: &Terrain, lines: &mut Vec<(Vec3, Vec3, Color
     let works = &state.works;
     for (i, owner) in works.claims.iter().enumerate() {
         let c = ivec2(i as i32 % works.claimed.x, i as i32 / works.claimed.x);
-        let known = || state.known_to(friends, (c.as_vec2() + 0.5) * CELL);
-        if *owner != NOBODY && (friends >> owner & 1 != 0 || known()) {
-            stands(c, *owner);
+        if *owner == NOBODY {
+            continue;
+        }
+        let at = (c.as_vec2() + 0.5) * CELL;
+        if friends >> owner & 1 != 0 || state.fog.knows(at) {
+            stands((at / side).as_ivec2(), *owner);
         }
     }
     for unit in state.units.iter().filter(|u| u.unit.kind.fights()) {
         if (unit.seen.eyes | unit.seen.found) & friends != 0 {
-            stands((unit.at / CELL).as_ivec2(), unit.unit.owner);
+            stands((unit.at / side).as_ivec2(), unit.unit.owner);
         }
     }
-    spread(&mut near, size);
+    spread(&mut near, size, side);
     let values = near.iter().map(|n| (n[1] - n[0]).clamp(-1e4, 1e4));
-    let field = Field::new(Vec2::splat(CELL * 0.5), CELL, size, values.collect());
+    let field = Field::new(Vec2::splat(side * 0.5), side, size, values.collect());
     field.trace(|a, b| {
-        let c = ((a + b) * 0.5 / CELL).as_ivec2().min(size - 1);
+        let c = ((a + b) * 0.5 / side).as_ivec2().min(size - 1);
         if near[(c.y * size.x + c.x) as usize][0] < DEEP {
             lines.push((lifted(terrain, a), lifted(terrain, b), FRONT));
         }
@@ -306,7 +315,7 @@ fn front(state: &Snapshot, terrain: &Terrain, lines: &mut Vec<(Vec3, Vec3, Color
 }
 
 /// From cells with 0 the distance in metres to all others, going over neighbours.
-fn spread(near: &mut [[f32; 2]], size: IVec2) {
+fn spread(near: &mut [[f32; 2]], size: IVec2, side: f32) {
     let at = |x: i32, y: i32| (y * size.x + x) as usize;
     let pass = |near: &mut [[f32; 2]], x: i32, y: i32, from: [IVec2; 4]| {
         for d in from {
@@ -314,7 +323,7 @@ fn spread(near: &mut [[f32; 2]], size: IVec2) {
             if u < 0 || v < 0 || u >= size.x || v >= size.y {
                 continue;
             }
-            let step = d.as_vec2().length() * CELL;
+            let step = d.as_vec2().length() * side;
             let other = near[at(u, v)];
             let own = &mut near[at(x, y)];
             *own = [0, 1].map(|i| own[i].min(other[i] + step));
@@ -422,7 +431,7 @@ mod tests {
         let mut near = vec![[f32::MAX; 2]; 63];
         near[0][0] = 0.0;
         near[62][1] = 0.0;
-        spread(&mut near, size);
+        spread(&mut near, size, CELL);
         assert_eq!(near[8][0], 8.0 * CELL);
         assert_eq!(near[54][1], 8.0 * CELL);
         // The middle is as far from the one corner as from the other.

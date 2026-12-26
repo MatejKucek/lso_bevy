@@ -37,7 +37,7 @@ Code: `src/sim/works/` (rules), `src/game/works.rs` (mouse, market sheet, buildi
   strongest claim wins, a new one has to be 1.3 times as strong, and land without a building is lost after a while.
   Nobody builds on the land of an enemy.
 - **Market**: prices for steel, oil, chips and people rise by 1 for every 8 bought, fall for what is sold, and
-  come back to the usual ones; a fee of 10 % (5 % at a trade depot). A truck comes from the nearest edge of the map, unloads or loads 20 at the store and
+  come back to the usual ones; a fee of 10 % (5 % at a trade depot). A truck comes from the nearest edge of the map (from 3 km away, if that is farther), unloads or loads 20 at the store and
   leaves again; who shoots it has the damage done. Stores can buy up to one level and sell above another by
   themselves.
 - **Side by side**: buildings with less than 22 m between them hand goods to each other without workers.

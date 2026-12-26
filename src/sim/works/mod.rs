@@ -409,7 +409,7 @@ pub fn carry_out(
             } => {
                 let side = &mut economy.side[owner as usize];
                 market.order(
-                    &nav.map,
+                    &nav,
                     &mut commands,
                     &mut buildings,
                     side,

@@ -144,7 +144,7 @@ fn an_edit_gives_the_same_map_as_a_new_build() {
     }
     // Whoever still holds the old map sees no change.
     assert!(old.blocked(vec2(200.0, 120.0)));
-    assert_eq!(edited.portals.len(), new.portals.len());
+    assert_eq!(edited.portal_count(), new.portal_count());
 }
 
 #[test]
@@ -226,6 +226,19 @@ fn a_changed_map_is_linked_like_a_new_one() {
         shape(380.0, 200.0, 3.0, 90.0),
         shape(20.0, 20.0, 9.0, 9.0),
     ];
+    // All at once, too, with two places in the same chunk.
+    let places = [0, 1, 2, 3, 3].map(|i: usize| steps[i].bounds());
+    let open = map(&[]);
+    let at_once = open.edited_at(&places, |at, _| ground(at, &steps));
+    let at_once = at_once.expect("a change");
+    let fresh = map(&steps);
+    assert_eq!(at_once.portal_count(), fresh.portal_count());
+    for y in (0..384).step_by(3) {
+        for x in (0..384).step_by(3) {
+            let p = vec2(x as f32 + 0.5, y as f32 + 0.5);
+            assert_eq!(at_once.region(p), fresh.region(p), "at {p}");
+        }
+    }
     let mut shapes: Vec<Shape> = Vec::new();
     let mut map = map(&shapes);
     for step in steps {
@@ -235,7 +248,8 @@ fn a_changed_map_is_linked_like_a_new_one() {
             .edited(min, max, |at| ground(at, &shapes))
             .expect("a change");
         let fresh = NavMap::build(IVec2::splat(3), |at| ground(at, &shapes));
-        assert_eq!(format!("{:?}", map.portals), format!("{:?}", fresh.portals));
+        let list = |map: &NavMap| format!("{:?}", map.portals().collect::<Vec<_>>());
+        assert_eq!(list(&map), list(&fresh));
         for y in (0..384).step_by(3) {
             for x in (0..384).step_by(3) {
                 let p = vec2(x as f32 + 0.5, y as f32 + 0.5);

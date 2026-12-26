@@ -16,6 +16,7 @@ use super::veil::Veil;
 use crate::game::camera::Rig;
 use crate::game::select::Selection;
 use crate::game::{Battle, PLAYER};
+use crate::sim::OWNERS;
 use crate::sim::rounds::RoundView;
 use crate::sim::runner::{ORE, Runner, UnitView};
 use crate::sim::units::{DT, Domain, UnitKind};
@@ -28,8 +29,8 @@ use bevy::tasks::ComputeTaskPool;
 use std::f32::consts::{PI, TAU};
 use std::time::Instant;
 
-/// Colours of the owners.
-pub const COLORS: [Vec3; 8] = [
+/// Colours of the owners. Those after the eighth are as far as possible from each other and from all before them.
+pub const COLORS: [Vec3; OWNERS] = [
     Vec3::new(0.05, 0.22, 0.85),
     Vec3::new(0.78, 0.05, 0.03),
     Vec3::new(0.05, 0.55, 0.12),
@@ -38,6 +39,62 @@ pub const COLORS: [Vec3; 8] = [
     Vec3::new(0.02, 0.55, 0.60),
     Vec3::new(0.75, 0.75, 0.75),
     Vec3::new(0.75, 0.12, 0.40),
+    Vec3::new(0.06, 0.13, 0.06),
+    Vec3::new(0.02, 0.01, 1.00),
+    Vec3::new(0.40, 1.00, 0.01),
+    Vec3::new(0.40, 0.25, 0.18),
+    Vec3::new(0.25, 0.06, 0.13),
+    Vec3::new(0.50, 0.40, 1.00),
+    Vec3::new(1.00, 0.01, 1.00),
+    Vec3::new(0.13, 1.00, 0.60),
+    Vec3::new(1.00, 0.32, 0.32),
+    Vec3::new(0.13, 0.03, 0.60),
+    Vec3::new(0.01, 0.25, 0.01),
+    Vec3::new(0.01, 0.13, 0.32),
+    Vec3::new(1.00, 0.25, 1.00),
+    Vec3::new(0.32, 0.32, 0.01),
+    Vec3::new(0.32, 0.09, 0.01),
+    Vec3::new(0.25, 0.18, 0.40),
+    Vec3::new(0.50, 0.01, 0.25),
+    Vec3::new(0.40, 0.60, 0.32),
+    Vec3::new(1.00, 0.25, 0.01),
+    Vec3::new(0.01, 0.32, 0.25),
+    Vec3::new(0.85, 0.85, 0.32),
+    Vec3::new(0.40, 0.01, 0.02),
+    Vec3::new(0.32, 0.01, 1.00),
+    Vec3::new(1.00, 0.50, 0.85),
+    Vec3::new(1.00, 0.01, 0.18),
+    Vec3::new(0.13, 0.40, 0.85),
+    Vec3::new(0.25, 0.02, 0.32),
+    Vec3::new(0.25, 0.72, 1.00),
+    Vec3::new(0.40, 0.60, 0.01),
+    Vec3::new(1.00, 0.01, 0.50),
+    Vec3::new(0.50, 0.40, 0.50),
+    Vec3::new(0.01, 0.85, 0.13),
+    Vec3::new(0.25, 0.13, 1.00),
+    Vec3::new(0.02, 0.09, 0.60),
+    Vec3::new(0.13, 0.09, 0.40),
+    Vec3::new(0.50, 0.13, 0.18),
+    Vec3::new(0.18, 0.18, 0.01),
+    Vec3::new(0.85, 0.85, 0.01),
+    Vec3::new(0.60, 0.01, 1.00),
+    Vec3::new(0.13, 0.13, 0.18),
+    Vec3::new(0.18, 0.32, 0.40),
+    Vec3::new(0.72, 0.40, 0.18),
+    Vec3::new(0.60, 0.18, 1.00),
+    Vec3::new(0.50, 0.18, 0.01),
+    Vec3::new(1.00, 0.13, 0.18),
+    Vec3::new(0.60, 0.25, 0.60),
+    Vec3::new(0.01, 0.25, 0.50),
+    Vec3::new(0.18, 0.40, 0.18),
+    Vec3::new(0.40, 0.85, 0.25),
+    Vec3::new(0.40, 0.09, 0.32),
+    Vec3::new(0.01, 0.72, 0.40),
+    Vec3::new(1.00, 0.60, 0.32),
+    Vec3::new(0.25, 0.25, 0.85),
+    Vec3::new(0.09, 0.09, 1.00),
+    Vec3::new(0.60, 0.03, 0.13),
+    Vec3::new(0.60, 0.60, 1.00),
 ];
 
 /// The last level is a box, without a turret of its own and without animation.
@@ -713,7 +770,7 @@ pub fn draw(
         };
         things::show(thing, &place, catalog, &eye, &mut extra);
     }
-    let seen = |p: Vec2| battle.snapshot.visible_to(friends, p);
+    let seen = |p: Vec2| battle.snapshot.fog.sees(p);
     let rounds = battle.snapshot.rounds.iter();
     // An ICBM is seen by everybody.
     let shown =
@@ -836,7 +893,7 @@ fn remember(battle: &mut Battle, traces: &mut Traces, shapes: &Shapes, eye: &Eye
             let now = traces.motion.clock;
             traces.motion.of(id).shots[usize::from(shot.slot) % 4] = now;
         }
-        let visible = |p: Vec3| battle.snapshot.visible_to(friends, p.xz());
+        let visible = |p: Vec3| battle.snapshot.fog.sees(p.xz());
         if traces.shots.len() >= MOST_TRACES
             || !(friends >> shot.owner & 1 != 0 || visible(shot.from) || visible(shot.to))
         {
@@ -872,7 +929,7 @@ fn remember(battle: &mut Battle, traces: &mut Traces, shapes: &Shapes, eye: &Eye
     let overflow = (traces.wrecks.len() + battle.happened.deaths.len()).saturating_sub(MOST_WRECKS);
     traces.wrecks.drain(..overflow.min(traces.wrecks.len()));
     for death in battle.happened.deaths.drain(..) {
-        if !battle.snapshot.visible_to(friends, death.at) {
+        if !battle.snapshot.fog.sees(death.at) {
             continue;
         }
         let afloat = death.kind.sails();

@@ -34,7 +34,7 @@ use bevy::prelude::*;
 use std::sync::Arc;
 
 /// Owner the player commands.
-pub const PLAYER: u8 = 0;
+pub use crate::sim::runner::PLAYER;
 
 /// Newest state of the simulation.
 #[derive(Resource)]

@@ -235,6 +235,7 @@ pub(super) fn steer(
         let region = map.region(goal);
         return (
             map.nearest_free(at, region, 40)
+                .or_else(|| map.nearest_free(at, None, 40))
                 .map_or(Vec2::ZERO, straight),
             None,
         );
@@ -382,8 +383,16 @@ pub fn advance(
                     } else {
                         route.stalled = route.stalled.saturating_sub(2);
                     }
-                } else if route.arrived && !route.settled {
-                    let left = order.goal - at.0;
+                } else if route.arrived && (!route.settled || map.blocked(at.0)) {
+                    // Something has gone up where it rests, or the ground there has become too steep. If others stand
+                    // in its way out, it tries farther and farther off.
+                    let out = map.blocked(at.0) && map.blocked(order.goal);
+                    let out = out.then(|| {
+                        let tries = f32::from(route.stalled);
+                        let from = at.0 + Vec2::from_angle(tries) * tries / 16.0;
+                        map.nearest_free(from, None, 40)
+                    });
+                    let left = out.flatten().unwrap_or(order.goal) - at.0;
                     if left.length_squared() > DEAD_ZONE * DEAD_ZONE {
                         let pace = if unit.kind.is_person() { 0.6 } else { 1.0 };
                         let way = (left * EASE).clamp_length_max(def.speed * DT * pace);
@@ -394,7 +403,7 @@ pub fn advance(
                         }
                         if contact.0 != 0 {
                             route.stalled = route.stalled.saturating_add(1);
-                            route.settled = route.stalled > 30 && !map.blocked(at.0);
+                            route.settled |= route.stalled > 30 && !map.blocked(at.0);
                         }
                     }
                 }

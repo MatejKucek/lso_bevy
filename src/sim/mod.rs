@@ -32,6 +32,7 @@ pub mod orders;
 pub mod outcome;
 pub mod para;
 pub mod pit;
+pub mod places;
 pub mod plans;
 pub mod push;
 pub mod range;
@@ -69,10 +70,11 @@ mod plan_tests;
 #[cfg(test)]
 mod tests;
 
-use crate::nav::{Nav, NavMap, Shape};
+use crate::nav::{CHUNK, Nav, NavMap, Shape};
 use bevy::ecs::entity::Entities;
 use bevy::ecs::schedule::{Schedule, SingleThreadedExecutor};
 use bevy::math::{IVec2, Vec2, Vec3, Vec3Swizzles, ivec2};
+use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use buildings::BuildingKind;
 use frame::Frame;
@@ -86,7 +88,42 @@ pub use orders::Command;
 pub use scenario::Scenario;
 
 /// Sides a match can have; an owner is a number below it.
-pub const OWNERS: usize = 8;
+pub const OWNERS: usize = 64;
+/// One bit for each owner.
+pub type Owners = u64;
+
+/// Something for each owner. Like the array in it, which has no default because it is so long.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Each<T>(pub [T; OWNERS]);
+
+impl<T: Default> Default for Each<T> {
+    fn default() -> Self {
+        Self(std::array::from_fn(|_| T::default()))
+    }
+}
+
+impl<T> std::ops::Deref for Each<T> {
+    type Target = [T; OWNERS];
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<T> std::ops::DerefMut for Each<T> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl<'a, T> IntoIterator for &'a mut Each<T> {
+    type Item = &'a mut T;
+    type IntoIter = std::slice::IterMut<'a, T>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter_mut()
+    }
+}
 
 #[derive(Component, Clone, Copy)]
 pub struct Unit {
@@ -117,11 +154,11 @@ pub struct Height {
 /// Bits of the owners who see the unit with their eyes, and with radar or sonar.
 #[derive(Component, Clone, Copy, Default)]
 pub struct Seen {
-    pub eyes: u8,
-    pub found: u8,
+    pub eyes: Owners,
+    pub found: Owners,
     /// It lies in ambush, and only these find it.
     pub hidden: bool,
-    pub finders: u8,
+    pub finders: Owners,
 }
 
 /// Velocity the unit wants, without the pushing of others.
@@ -176,7 +213,7 @@ pub struct Building {
     pub dearest: Goods,
     pub only: Option<UnitKind>,
     /// Owners who have seen it.
-    pub noticed: u8,
+    pub noticed: Owners,
     pub care: works::Care,
     /// Its roof is in the way of views and shots.
     roofed: bool,
@@ -211,9 +248,9 @@ impl Building {
 #[derive(Resource, Clone, Copy)]
 pub struct Relations {
     /// Itself and its allies: they share what they see.
-    pub friends: [u8; OWNERS],
+    pub friends: [Owners; OWNERS],
     /// Those it leaves alone.
-    pub peace: [u8; OWNERS],
+    pub peace: [Owners; OWNERS],
 }
 
 impl Default for Relations {
@@ -226,7 +263,7 @@ impl Default for Relations {
 }
 
 impl Relations {
-    pub fn enemies(&self, owner: u8) -> u8 {
+    pub fn enemies(&self, owner: u8) -> Owners {
         !(self.friends[owner as usize] | self.peace[owner as usize])
     }
 }
@@ -342,47 +379,99 @@ impl Land {
         true
     }
 
-    fn shapes(&self) -> Vec<Shape> {
-        self.fixed
-            .iter()
-            .chain(self.built.iter().map(|b| &b.1))
-            .cloned()
-            .collect()
+    fn shapes(&self) -> impl Iterator<Item = &Shape> {
+        self.fixed.iter().chain(self.built.iter().map(|b| &b.1))
+    }
+
+    /// What stands in each chunk.
+    fn shapes_by_chunk(&self) -> HashMap<IVec2, Vec<Shape>> {
+        let mut near: HashMap<IVec2, Vec<Shape>> = HashMap::default();
+        for shape in self.shapes() {
+            let (min, max) = shape.bounds();
+            let side = CHUNK as f32;
+            let (lo, hi) = (min / side, max / side);
+            let (lo, hi) = (lo.floor().as_ivec2(), hi.floor().as_ivec2());
+            for y in lo.y..=hi.y {
+                for x in lo.x..=hi.x {
+                    near.entry(ivec2(x, y)).or_default().push(shape.clone());
+                }
+            }
+        }
+        near
+    }
+
+    /// What stands in the chunks between these two places.
+    fn shapes_between(&self, min: Vec2, max: Vec2) -> Vec<Shape> {
+        let side = CHUNK as f32;
+        // Beyond the edge nothing is changed but the chunks at the edge.
+        let last = self.terrain.size() - 1.0;
+        let (min, max) = (min.clamp(Vec2::ZERO, last), max.clamp(Vec2::ZERO, last));
+        let (lo, hi) = (
+            (min / side).floor() * side,
+            (max / side).floor() * side + side,
+        );
+        let near = |s: &&Shape| {
+            let (min, max) = s.bounds();
+            min.cmple(hi).all() && max.cmpge(lo).all()
+        };
+        self.shapes().filter(near).cloned().collect()
     }
 
     pub fn map(&self, chunks: IVec2) -> NavMap {
-        let shapes = self.shapes();
-        NavMap::build(chunks, |at| self.cells(at, &shapes))
+        let shapes = self.shapes_by_chunk();
+        let near = |at: IVec2| shapes.get(&at).map_or(&[][..], Vec::as_slice);
+        NavMap::build(chunks, |at| self.cells(at, near(at)))
     }
 
     /// The water as ships use it; closed on a map without any.
     pub fn sea_map(&self, chunks: IVec2) -> NavMap {
-        let shapes = self.shapes();
-        NavMap::build(chunks, |at| self.terrain.sea(at, &shapes))
+        let shapes = self.shapes_by_chunk();
+        let near = |at: IVec2| shapes.get(&at).map_or(&[][..], Vec::as_slice);
+        NavMap::build(chunks, |at| self.terrain.sea(at, near(at)))
     }
 
     /// Updates the sea map after something has been built in the water or fallen into it.
     pub fn sea_changed(&self, sea: &mut Sea, min: Vec2, max: Vec2) {
-        if sea.0.map.is_closed() {
+        self.sea_changed_at(sea, &[(min, max)]);
+    }
+
+    /// The same for several places at once.
+    pub fn sea_changed_at(&self, sea: &mut Sea, places: &[(Vec2, Vec2)]) {
+        if sea.0.map.is_closed() || places.is_empty() {
             return;
         }
-        let shapes = self.shapes();
+        let shapes = self.shapes_at(places);
+        let sea = &mut sea.0;
         let map = sea
-            .0
             .map
-            .edited(min, max, |at| self.terrain.sea(at, &shapes));
+            .edited_at(places, |at, i| self.terrain.sea(at, &shapes[i]));
         if let Some(map) = map {
-            sea.0.replace_map(map, min, max);
+            sea.replace_map(map, places);
         }
     }
 
     /// Updates navigation where the ground between `min` and `max` has changed.
     pub fn changed(&self, nav: &mut Nav, min: Vec2, max: Vec2) {
-        let shapes = self.shapes();
-        let map = nav.map.edited(min, max, |at| self.cells(at, &shapes));
-        if let Some(map) = map {
-            nav.replace_map(map, min, max);
+        self.changed_at(nav, &[(min, max)]);
+    }
+
+    /// The same for several places at once. On a large map each new map takes milliseconds, however little is new.
+    pub fn changed_at(&self, nav: &mut Nav, places: &[(Vec2, Vec2)]) {
+        if places.is_empty() {
+            return;
         }
+        let shapes = self.shapes_at(places);
+        let map = nav
+            .map
+            .edited_at(places, |at, i| self.cells(at, &shapes[i]));
+        if let Some(map) = map {
+            nav.replace_map(map, places);
+        }
+    }
+
+    fn shapes_at(&self, places: &[(Vec2, Vec2)]) -> Vec<Vec<Shape>> {
+        let shapes = |(min, max): &(Vec2, Vec2)| self.shapes_between(*min, *max);
+        places.iter().map(shapes).collect()
     }
 }
 
@@ -437,8 +526,8 @@ pub struct Events {
 
 #[derive(Resource, Default, Clone)]
 pub struct Stats {
-    pub units: [u32; OWNERS],
-    pub lost: [u32; OWNERS],
+    pub units: Each<u32>,
+    pub lost: Each<u32>,
     pub moving: u32,
     pub awake: u32,
 }

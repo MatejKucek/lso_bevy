@@ -81,7 +81,7 @@ impl Side {
 
 #[derive(Resource, Clone, Default)]
 pub struct Economy {
-    pub side: [Side; OWNERS],
+    pub side: super::Each<Side>,
 }
 
 /// Something that happens every so many ticks is due, or more often by a factor.

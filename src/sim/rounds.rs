@@ -2,6 +2,7 @@
 //! bombs, torpedoes and depth charges. Ports `ProjectileStore`, `MissileOps` and `ProjectileSystem`.
 //! They are records of a list, not entities.
 
+use super::Owners;
 use super::ammo::Ammo;
 use super::arms::{STEADIER, seconds_left};
 use super::defence::Threats;
@@ -672,7 +673,7 @@ fn blow_up(
     sight: &Sight,
     round: &Round,
     radius: f32,
-    enemies: u8,
+    enemies: Owners,
     spared: Option<Target>,
     seen: &Seen,
 ) {

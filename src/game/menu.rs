@@ -15,6 +15,7 @@ use crate::sim::earth;
 use crate::sim::maps;
 use crate::sim::orders::Command;
 use crate::sim::outcome::{Character, Level, Seat, Setup};
+use crate::sim::places;
 use crate::sim::relief;
 use crate::sim::runner::{self, Runner};
 use crate::sim::scenario::Dice;
@@ -46,6 +47,11 @@ pub enum Choice {
     Page(Page),
     Map(usize),
     Size,
+    /// Opens and closes the list of how many places there can be, and one of it.
+    Slots,
+    Slot(usize),
+    /// Which players are listed.
+    Part(usize),
     Clime,
     Land,
     AnyLand,
@@ -173,6 +179,7 @@ fn next<T: PartialEq + Copy>(list: &[T], now: T, back: bool) -> T {
 }
 
 const MONEY: [f32; 5] = [300.0, 1000.0, 3000.0, 10_000.0, 50_000.0];
+const TEAMS: [u8; 9] = [0, 1, 2, 3, 4, 5, 6, 7, 8];
 const PACES: [f32; 5] = [1.0, 2.0, 4.0, 8.0, 16.0];
 const SCALES: [f32; 5] = [0.8, 1.0, 1.2, 1.4, 1.7];
 
@@ -190,7 +197,14 @@ pub struct Shown {
     pub page: Page,
     /// The player who is to begin somewhere else.
     pub moves: Option<usize>,
+    /// The list of how many places there can be is open.
+    pub slots: bool,
+    /// Which players are listed, `LINES` of them at a time.
+    pub part: usize,
 }
+
+/// Players that are listed at a time.
+const LINES: usize = 8;
 
 /// Ways to put everybody on a side at once.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -198,14 +212,27 @@ pub enum Sides {
     Alone,
     Two,
     Four,
+    Eight,
     Against,
 }
 
 impl Sides {
-    const ALL: [Self; 4] = [Self::Alone, Self::Two, Self::Four, Self::Against];
+    const ALL: [Self; 5] = [
+        Self::Alone,
+        Self::Two,
+        Self::Four,
+        Self::Eight,
+        Self::Against,
+    ];
 
     fn name(self) -> &'static str {
-        ["All alone", "2 teams", "4 teams", "You against all"][self as usize]
+        [
+            "All alone",
+            "2 teams",
+            "4 teams",
+            "8 teams",
+            "You against all",
+        ][self as usize]
     }
 
     /// The team of each owner. Whoever begins beside another is on his side.
@@ -217,6 +244,7 @@ impl Sides {
                 Self::Alone => 0,
                 Self::Two => (i % 2) as u8 + 1,
                 Self::Four => (i % 4) as u8 + 1,
+                Self::Eight => (i % 8) as u8 + 1,
                 Self::Against => u8::from(*owner != PLAYER_SEAT) + 1,
             };
         }
@@ -260,6 +288,83 @@ fn row() -> Node {
         align_items: AlignItems::Center,
         ..default()
     }
+}
+
+/// How many places there are, and below it, while it is open, the list to choose from.
+fn slots(list: &mut ChildSpawnerCommands, map: &maps::Choice, shown: &Shown, wide: f32) {
+    const HIGH: f32 = 30.0;
+    list.spawn(Node::default()).with_children(|field| {
+        let press = Press::Menu(Choice::Slots);
+        let node = Node {
+            justify_content: JustifyContent::SpaceBetween,
+            ..wide_card(wide)
+        };
+        let mut head = field.spawn((button(press), node));
+        head.insert(Button {
+            press,
+            on: shown.slots,
+            off: false,
+        });
+        head.with_children(|line| {
+            line.spawn(text(
+                format!("Player slots: {}", map.most_players()),
+                15.0,
+                TEXT,
+            ));
+            // An arrow that points down.
+            let arrow = Node {
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::Center,
+                margin: UiRect::horizontal(px(4)),
+                ..default()
+            };
+            line.spawn(arrow).with_children(|arrow| {
+                for step in (1..=5).rev() {
+                    let node = Node {
+                        width: px(step * 2),
+                        height: px(1),
+                        ..default()
+                    };
+                    arrow.spawn((node, BackgroundColor(TEXT)));
+                }
+            });
+        });
+        if !shown.slots {
+            return;
+        }
+        let node = Node {
+            position_type: PositionType::Absolute,
+            top: px(HIGH + 2.0),
+            left: px(0),
+            flex_direction: FlexDirection::Column,
+            padding: UiRect::all(px(6)),
+            ..default()
+        };
+        let plate = ui::plate_of(ui::Metal::Olive, node);
+        field
+            .spawn((plate, GlobalZIndex(60)))
+            .with_children(|list| {
+                for count in places::COUNTS {
+                    let larger = map.with_slots(count);
+                    let can = larger.most_players() == count;
+                    let words = if !can {
+                        format!("{count}   no room")
+                    } else if larger.size != map.size {
+                        format!("{count}   on {}", extent(&larger))
+                    } else {
+                        count.to_string()
+                    };
+                    let press = Press::Menu(Choice::Slot(count));
+                    let mut line = list.spawn((button(press), wide_card(wide - 12.0)));
+                    line.insert(Button {
+                        press,
+                        on: count == map.most_players(),
+                        off: !can,
+                    });
+                    line.with_child(text(words, 15.0, if can { TEXT } else { FAINT }));
+                }
+            });
+    });
 }
 
 /// How large a map is, as one says it.
@@ -398,6 +503,7 @@ fn map_page(line: &mut ChildSpawnerCommands, setup: &Setup, shown: &Shown, pictu
         heading(sheet, "Land");
         let size = format!("Size: {}", extent(map));
         small(sheet, Choice::Size, size, false, W);
+        slots(sheet, map, shown, W);
         if map.map().style != maps::Style::World {
             let clime = format!("Climate: {}", map.clime.name());
             small(sheet, Choice::Clime, clime, false, W);
@@ -417,7 +523,7 @@ fn map_page(line: &mut ChildSpawnerCommands, setup: &Setup, shown: &Shown, pictu
             small(line, Choice::FirstLand, "As it was", false, 104.0);
         });
         heading(sheet, "Facts");
-        let most = format!("up to {} players", map.most_players());
+        let most = format!("room for {} players", map.room());
         let sea = match map.map().style {
             maps::Style::World => "by land on each continent, else by sea",
             _ if map.map().by_sea => "harbours for everybody",
@@ -445,7 +551,20 @@ fn players_page(
 ) {
     line.spawn(ui::sheet()).with_children(|sheet| {
         heading(sheet, "Players");
-        for (i, color) in COLORS.iter().enumerate().take(setup.map.most_players()) {
+        slots(sheet, &setup.map, shown, 230.0);
+        let most = setup.map.most_players();
+        let part = shown.part.min((most - 1) / LINES);
+        if most > LINES {
+            sheet.spawn(row()).with_children(|line| {
+                for i in 0..most.div_ceil(LINES) {
+                    let words = format!("{}-{}", i * LINES + 1, most.min((i + 1) * LINES));
+                    small(line, Choice::Part(i), words, i == part, 0.0);
+                }
+            });
+        }
+        let starts = earth::starts(most);
+        let listed = COLORS.iter().enumerate().take(most);
+        for (i, color) in listed.skip(part * LINES).take(LINES) {
             sheet.spawn(row()).with_children(|line| {
                 let color = Color::linear_rgb(color.x, color.y, color.z);
                 line.spawn((card(20.0, 30.0), BackgroundColor(color)));
@@ -462,7 +581,7 @@ fn players_page(
                 small(line, Choice::Team(i), team, false, 84.0);
                 let place = usize::from(setup.places[i]);
                 let place = match setup.map.map().style {
-                    maps::Style::World => earth::STARTS[place].0.into(),
+                    maps::Style::World => starts[place].0.into(),
                     _ => format!("place {}", place + 1),
                 };
                 small(line, Choice::Move(i), place, shown.moves == Some(i), 164.0);
@@ -535,9 +654,11 @@ fn land(sheet: &mut ChildSpawnerCommands, setup: &Setup, shown: &Shown, picture:
         .spawn((ImageNode::new(picture), node))
         .with_children(|image| {
             let seats = setup.map.seats(setup.seed);
+            // Many of them lie close together.
+            let most = if seats.len() > 16 { 9.0 } else { 12.0 };
             for (place, at) in seats.iter().enumerate().take(setup.map.most_players()) {
                 let owner = setup.owner_at(place);
-                let half = if owner.is_some() { 12.0 } else { 7.0 };
+                let half = if owner.is_some() { most } else { most * 0.6 };
                 let at = fit.pixel(*at) - half;
                 let color = match owner {
                     Some(o) => Color::linear_rgb(COLORS[o].x, COLORS[o].y, COLORS[o].z),
@@ -557,7 +678,7 @@ fn land(sheet: &mut ChildSpawnerCommands, setup: &Setup, shown: &Shown, picture:
                     ..default()
                 };
                 let tip = match setup.map.map().style {
-                    maps::Style::World => earth::STARTS[place].0.into(),
+                    maps::Style::World => earth::starts(seats.len())[place].0.into(),
                     _ => format!("Place {}", place + 1),
                 };
                 let mut mark = image.spawn((
@@ -570,7 +691,7 @@ fn land(sheet: &mut ChildSpawnerCommands, setup: &Setup, shown: &Shown, picture:
                     Tip(tip.into()),
                 ));
                 if let Some(owner) = owner {
-                    mark.with_child(text(format!("{}", owner + 1), 13.0, TEXT));
+                    mark.with_child(text(format!("{}", owner + 1), most + 1.0, TEXT));
                 }
             }
         });
@@ -639,10 +760,18 @@ pub fn set_up(
             continue;
         };
         let back = tap.right;
+        // Whatever else is pressed, the list goes.
+        let listed = std::mem::take(&mut shown.slots);
         match press {
+            Choice::Slots => shown.slots = !listed,
+            Choice::Slot(count) => {
+                plan.0.map = plan.0.map.with_slots(count);
+                plan.0.fit();
+            }
+            Choice::Part(part) => shown.part = part,
             Choice::Seat(PLAYER_SEAT) => {}
             Choice::Seat(i) => plan.0.seats[i] = next(&kinds, plan.0.seats[i], back),
-            Choice::Team(i) => plan.0.teams[i] = next(&[0, 1, 2, 3, 4], plan.0.teams[i], back),
+            Choice::Team(i) => plan.0.teams[i] = next(&TEAMS, plan.0.teams[i], back),
             Choice::Character(i) => {
                 plan.0.characters[i] = next(&Character::ALL, plan.0.characters[i], back);
             }
@@ -660,7 +789,10 @@ pub fn set_up(
             }
             Choice::FirstLand => plan.0.seed = plan.0.map.map().seed,
             Choice::Map(i) => {
-                plan.0.map = plan.0.map.of(i);
+                // It may have to be larger for as many players as there could be.
+                let old = plan.0.map;
+                plan.0.map = old.of(i).with_slots(old.most_players());
+                plan.0.map.slots = old.slots;
                 plan.0.seed = maps::LIST[i].seed;
                 plan.0.fit();
             }
@@ -682,7 +814,7 @@ pub fn set_up(
                     Some(i)
                 };
             }
-            Choice::Place(place) => match shown.moves.take() {
+            Choice::Place(place) => match shown.moves.take().filter(|o| plan.0.plays(*o)) {
                 Some(owner) => plan.0.take(owner, place),
                 None => shown.moves = plan.0.owner_at(place),
             },
@@ -1090,12 +1222,38 @@ mod tests {
         ]);
         assert_eq!(setup.map.clime, maps::Clime::Desert);
         assert_eq!((setup.map.size, setup.seed), (4, 7));
-        assert_eq!(setup.teams, [1, 2, 1, 2, 1, 2, 1, 2]);
+        assert_eq!(setup.teams[..8], [1, 2, 1, 2, 1, 2, 1, 2]);
         assert!(
-            setup.seats[1..]
+            setup.seats[1..8]
                 .iter()
                 .all(|s| *s == Seat::Machine(Level::Hard))
         );
         assert!(setup.can_start());
+    }
+
+    #[test]
+    fn more_places_need_a_larger_map() {
+        let (setup, _) = pressed(&[
+            (Choice::Slots, false),
+            (Choice::Slot(64), false),
+            (Choice::Everybody, false),
+            (Choice::Sides(Sides::Eight), false),
+        ]);
+        assert_eq!(setup.map.most_players(), 64);
+        assert_eq!(setup.owners().count(), 64);
+        let team = |t: u8| setup.teams.iter().filter(|o| **o == t).count();
+        assert!((1..=8).all(|t| team(t) == 8));
+        // Smaller again, and who has no place any more is gone.
+        let (setup, _) = pressed(&[
+            (Choice::Slot(64), false),
+            (Choice::Everybody, false),
+            (Choice::Slot(2), false),
+        ]);
+        assert_eq!(setup.owners().count(), 2);
+        assert!(setup.can_start());
+        // Where there is no room for so many, the map grows.
+        let isles = maps::find("fire isles").unwrap();
+        let (setup, _) = pressed(&[(Choice::Map(isles), false), (Choice::Slot(64), false)]);
+        assert!(setup.map.size > 4 && setup.map.room() == 64);
     }
 }

@@ -1,6 +1,7 @@
 //! Trenches (`Trenches.cs`): people dig a line, and whoever is in a finished one takes half the damage. They are
 //! no obstacle, and the land around them stays as it is.
 
+use super::super::Owners;
 use super::super::orders::Ordered;
 use super::super::sight::Sight;
 use super::super::travel::{Mode, Order, Route};
@@ -174,7 +175,7 @@ pub fn dig(
         let along = (line.b - line.a) / length;
         let done = line.is_done();
         let friends = relations.friends[line.owner as usize];
-        let owners = if done { u8::MAX } else { friends };
+        let owners = if done { Owners::MAX } else { friends };
         let mut diggers = 0;
         let pieces = (length / PIECE).ceil().max(1.0) as i32;
         let size = length / pieces as f32;

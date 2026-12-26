@@ -87,6 +87,8 @@ struct Node {
 }
 
 const START: u32 = u32::MAX;
+/// The goal's own area, which has no portal.
+const GOAL: u32 = u32::MAX - 1;
 /// Width of a road in cells.
 const ROAD: f32 = 20.0;
 
@@ -120,10 +122,10 @@ pub fn find(map: &NavMap, start: Vec2, goal: Vec2, scratch: &mut Scratch) -> Opt
     }
 
     let Scratch { nodes, open, round } = scratch;
-    if nodes.len() != map.portals.len() * 2 {
-        nodes.clear();
-        nodes.resize(map.portals.len() * 2, Node::default());
-        *round = 0;
+    // What an earlier search has left there is of an earlier round, on whatever map that was.
+    let most = map.portal_count() as usize * 2;
+    if nodes.len() < most {
+        nodes.resize(most, Node::default());
     }
     *round += 1;
     let round = *round;
@@ -136,8 +138,7 @@ pub fn find(map: &NavMap, start: Vec2, goal: Vec2, scratch: &mut Scratch) -> Opt
     let goal_road = map.on_road(goal);
     let cost = |metres: f32, road: bool| if road { metres * 0.5 } else { metres };
 
-    // The search runs until the goal's own area is taken off the queue, under the number after all portals.
-    let goal_node = nodes.len() as u32;
+    // The search runs until the goal's own area is taken off the queue.
     let mut goal_best = (f32::MAX, START);
     let mut spread = |chunk: u32,
                       label: u16,
@@ -153,12 +154,11 @@ pub fn find(map: &NavMap, start: Vec2, goal: Vec2, scratch: &mut Scratch) -> Opt
                 goal_best = (total, parent);
                 open.push(Open {
                     guess: total,
-                    node: goal_node,
+                    node: GOAL,
                 });
             }
         }
-        for &id in map.portals_of(chunk) {
-            let portal = &map.portals[id as usize];
+        for (id, portal) in map.portals_of(chunk) {
             let forward = portal.a == chunk;
             let own = if forward {
                 portal.label_a
@@ -207,7 +207,7 @@ pub fn find(map: &NavMap, start: Vec2, goal: Vec2, scratch: &mut Scratch) -> Opt
     spread(from, from_label, START, start, on_road, 0.0, nodes, open);
     loop {
         let Open { node, .. } = open.pop()?;
-        if node == goal_node {
+        if node == GOAL {
             break;
         }
         let entry = &mut nodes[node as usize];
@@ -216,7 +216,7 @@ pub fn find(map: &NavMap, start: Vec2, goal: Vec2, scratch: &mut Scratch) -> Opt
         }
         entry.done = true;
         let (at, way) = (entry.at, entry.way);
-        let portal = &map.portals[node as usize / 2];
+        let portal = map.portal(node / 2);
         let (chunk, label) = if node % 2 == 0 {
             (portal.b, portal.label_b)
         } else {
@@ -228,7 +228,7 @@ pub fn find(map: &NavMap, start: Vec2, goal: Vec2, scratch: &mut Scratch) -> Opt
     let mut steps = vec![last];
     let mut node = goal_best.1;
     while node != START {
-        let portal = &map.portals[node as usize / 2];
+        let portal = map.portal(node / 2);
         let forward = node.is_multiple_of(2);
         let side = match (portal.crossed_in_x, forward) {
             (true, true) => Side::Right,

@@ -285,8 +285,6 @@ fn draw_land(battle: &Battle, map: &mut Minimap) {
     let state = &battle.snapshot;
     let friends = state.relations.friends[PLAYER as usize];
     let fit = Fit::new(battle.terrain.size(), SIDE);
-    let share = state.cells.as_vec2() / battle.terrain.size();
-    let wide = state.cells.x as usize;
     for (y, row) in map.paper.chunks_exact_mut(SIDE).enumerate() {
         let land = &map.land[y * SIDE..(y + 1) * SIDE];
         for (x, texel) in row.iter_mut().enumerate() {
@@ -294,12 +292,9 @@ fn draw_land(battle: &Battle, map: &mut Minimap) {
                 *texel = BESIDE;
                 continue;
             };
-            let cell = (p * share).as_uvec2();
-            let cell = cell.y as usize * wide + cell.x as usize;
-            let light = match (state.visible.get(cell), state.known.get(cell)) {
-                (Some(v), _) if v & friends != 0 => 256,
-                (_, Some(k)) if k & friends != 0 => 140,
-                (None, _) => 256,
+            let light = match (state.fog.sees(p), state.fog.knows(p)) {
+                (true, _) => 256,
+                (_, true) => 140,
                 _ => 72,
             };
             let c = land[x].map(|v| ((u32::from(v) * light) >> 8) as u8);

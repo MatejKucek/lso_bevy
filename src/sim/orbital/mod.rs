@@ -452,7 +452,7 @@ pub struct Orbit {
     /// Orders since the last tick.
     pub jobs: Vec<Job>,
     /// The pad through which each owner talks to his satellites.
-    link: [Option<Entity>; OWNERS],
+    link: super::Each<Option<Entity>>,
     /// There was something to do in the last tick, so `link` is that of then.
     awake: bool,
     told: u32,

@@ -18,7 +18,7 @@ use super::economy::Economy;
 use super::outcome::Outcome;
 use super::units::{Chassis, Good, UnitKind};
 use super::works::mend::Standing;
-use super::{OWNERS, Relations, Sim};
+use super::{Relations, Sim};
 use crate::nav::Nav;
 use bevy::ecs::schedule::ScheduleConfigs;
 use bevy::ecs::system::ScheduleSystem;
@@ -142,7 +142,7 @@ const PAPERS: usize = 32;
 
 #[derive(Resource, Clone, Default)]
 pub struct Nations {
-    pub side: [Nation; OWNERS],
+    pub side: super::Each<Nation>,
     /// Offers without an answer.
     pub offers: Vec<Offer>,
     /// The latest news with their numbers, and for whom they are.

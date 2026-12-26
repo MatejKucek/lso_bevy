@@ -21,6 +21,8 @@ pub const MOST: usize = 8;
 const HANDLE: u16 = 30;
 const PATIENCE: u32 = 12_000;
 const TRIES: u8 = 5;
+/// Ticks more for each metre.
+const SLOWLY: f32 = 5.0;
 
 pub struct Convoy {
     owner: u8,
@@ -109,7 +111,8 @@ impl Convoys {
             back: false,
             goal,
             wait: HANDLE,
-            left: PATIENCE,
+            // There and back, and no way is straight.
+            left: PATIENCE + (start.distance(goal) * 2.0 * SLOWLY) as u32,
             tries: 0,
         });
         true

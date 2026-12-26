@@ -4,7 +4,7 @@
 //! The map is twice as wide as high (a Miller projection) and is cut in the Bering Strait, so that no continent is
 //! split. Antarctica is left out.
 
-use super::OWNERS;
+use super::places;
 use super::terrain::{layers, ridges, smooth};
 use bevy::math::{Vec2, Vec3, vec2, vec3};
 use std::f32::consts::{PI, TAU};
@@ -40,18 +40,31 @@ fn on_map(line: Line, size: Vec2) -> Vec<Vec2> {
     line.iter().map(|p| project(*p, size)).collect()
 }
 
-/// The bases on a map of this size.
-pub fn seats(size: Vec2) -> [Vec2; OWNERS] {
-    STARTS.map(|(_, lon, lat)| project((lon, lat), size))
+/// Name, longitude and latitude of a place where one can begin, and the land it lies on.
+pub type Start = (&'static str, f32, f32, u8);
+
+/// Where so many players begin, in the order of the seats.
+pub fn starts(count: usize) -> Vec<Start> {
+    let mut list = STARTS[..count.min(STARTS.len())].to_vec();
+    if count > 8 {
+        // From the west to the east, so that a team has a part of the world.
+        list.sort_by(|a, b| a.1.total_cmp(&b.1));
+        list = places::dealt(&list);
+    }
+    list
 }
 
-/// The seats on the same continent as this one.
-pub fn continent(seat: usize) -> &'static [usize] {
-    match seat {
-        0 | 1 => &[0, 1],
-        7 => &[7],
-        _ => &[2, 3, 4, 5, 6],
-    }
+/// The bases on a map of this size.
+pub fn seats(size: Vec2, count: usize) -> Vec<Vec2> {
+    let starts = starts(count).into_iter();
+    starts.map(|s| project((s.1, s.2), size)).collect()
+}
+
+/// Players that find room on a map of this size.
+pub fn room(size: Vec2) -> usize {
+    let fits = |count: usize| count <= 8 || places::closest(&seats(size, count)) >= places::APART;
+    let mut counts = places::COUNTS.into_iter().rev();
+    counts.find(|c| fits(*c)).unwrap_or(8)
 }
 
 /// Somewhere in the Pacific, which is one with all other seas.
@@ -60,8 +73,8 @@ pub fn ocean(size: Vec2) -> Vec2 {
 }
 
 /// Middle and radius of the cities that find room between the bases and each other.
-pub fn cities(size: Vec2) -> Vec<(Vec2, f32)> {
-    let homes = seats(size);
+pub fn cities(size: Vec2, players: usize) -> Vec<(Vec2, f32)> {
+    let homes = seats(size, players.max(8));
     let mut towns: Vec<(Vec2, f32)> = Vec::new();
     for (lon, lat, large) in CITIES {
         let at = project((*lon, *lat), size);
@@ -266,7 +279,7 @@ pub struct Earth {
 }
 
 impl Earth {
-    pub fn new(size: Vec2, seed: u32) -> Self {
+    pub fn new(size: Vec2, seed: u32, players: usize) -> Self {
         let degree = size.x / SPAN;
         let passages = |list: &[(f32, Line)], least: f32| {
             let line = |(half, line): &(f32, Line)| {
@@ -290,7 +303,7 @@ impl Earth {
             bridges: passages(BRIDGES, 80.0),
             passes: PASSES.iter().map(|line| on_map(line, size)).collect(),
             rivers: RIVERS.iter().map(river).collect(),
-            towns: cities(size),
+            towns: cities(size, players),
         }
     }
 
@@ -477,7 +490,7 @@ const SOUTH_AMERICA: Line = &[
 ];
 
 #[rustfmt::skip]
-const AUSTRALIA: Line = &[
+const AUSTRALIA_LINE: Line = &[
     (113.8, -22.5), (117.5, -20.6), (122.2, -18.2), (125.0, -14.8), (129.5, -14.9), (131.0, -12.2), (135.8, -12.0),
     (135.9, -15.0), (139.3, -17.5), (141.5, -14.0), (142.5, -11.2), (145.3, -15.0), (146.5, -19.1), (150.5, -22.5),
     (153.3, -25.5), (153.4, -28.5), (151.3, -33.5), (149.9, -37.5), (146.4, -38.9), (143.5, -38.7), (140.0, -37.5),
@@ -488,7 +501,7 @@ const AUSTRALIA: Line = &[
 /// The outlines of all land.
 #[rustfmt::skip]
 const LANDS: &[Line] = &[
-    EURASIA, AFRICA, NORTH_AMERICA, SOUTH_AMERICA, AUSTRALIA,
+    EURASIA, AFRICA, NORTH_AMERICA, SOUTH_AMERICA, AUSTRALIA_LINE,
     &[
         (-44.0, 60.0), (-48.5, 61.0), (-52.0, 64.5), (-53.5, 68.0), (-51.0, 70.3), (-56.0, 73.5), (-62.0, 76.0),
         (-70.5, 76.8), (-67.0, 78.2), (-55.0, 79.3), (-30.0, 79.3), (-19.0, 78.0), (-20.0, 75.5), (-22.0, 71.5),
@@ -924,16 +937,79 @@ const RIVERS: &[Line] = &[
     ],
 ];
 
-/// Where the bases lie, in the order of the seats.
-pub const STARTS: [(&str, f32, f32); 8] = [
-    ("United States", -97.0, 39.5),
-    ("Brazil", -53.0, -12.0),
-    ("Western Europe", 9.5, 50.5),
-    ("Central Africa", 22.0, 7.5),
-    ("Russia", 38.0, 53.5),
-    ("China", 113.5, 33.2),
-    ("India", 78.5, 21.5),
-    ("Australia", 143.5, -29.0),
+/// Which land one can walk on from a place where people begin.
+pub const AMERICA: u8 = 0;
+pub const OLD_WORLD: u8 = 1;
+pub const AUSTRALIA: u8 = 2;
+
+/// Where one can begin: the first eight are the seats of up to eight players, in their order. The more play, the more
+/// of the list is used.
+#[rustfmt::skip]
+const STARTS: [Start; 64] = [
+    ("United States", -97.0, 39.5, AMERICA),
+    ("Brazil", -53.0, -12.0, AMERICA),
+    ("Western Europe", 9.5, 50.5, OLD_WORLD),
+    ("Central Africa", 22.0, 7.5, OLD_WORLD),
+    ("Russia", 38.0, 53.5, OLD_WORLD),
+    ("China", 113.5, 33.2, OLD_WORLD),
+    ("India", 78.5, 21.5, OLD_WORLD),
+    ("Australia", 143.5, -29.0, AUSTRALIA),
+    ("Argentina", -63.0, -33.0, AMERICA),
+    ("Egypt", 29.0, 27.0, OLD_WORLD),
+    ("Kazakhstan", 68.0, 48.0, OLD_WORLD),
+    ("Quebec", -72.0, 50.0, AMERICA),
+    ("South Africa", 25.0, -28.0, OLD_WORLD),
+    ("Iran", 55.0, 33.0, OLD_WORLD),
+    ("Central Siberia", 93.0, 58.0, OLD_WORLD),
+    ("Western Australia", 122.0, -26.0, AUSTRALIA),
+    ("California", -118.0, 37.0, AMERICA),
+    ("Peru", -75.0, -9.0, AMERICA),
+    ("Spain", -4.0, 40.0, OLD_WORLD),
+    ("Mali", -5.0, 17.0, OLD_WORLD),
+    ("Turkey", 34.0, 39.5, OLD_WORLD),
+    ("Manchuria", 125.0, 46.0, OLD_WORLD),
+    ("Indochina", 103.0, 16.0, OLD_WORLD),
+    ("British Columbia", -122.0, 54.0, AMERICA),
+    ("Mexico", -102.0, 22.0, AMERICA),
+    ("Ethiopia", 40.0, 8.0, OLD_WORLD),
+    ("Scandinavia", 15.0, 62.0, OLD_WORLD),
+    ("Angola", 17.0, -12.0, OLD_WORLD),
+    ("West Siberia", 73.0, 60.0, OLD_WORLD),
+    ("Mongolia", 103.0, 46.0, OLD_WORLD),
+    ("Arabia", 46.0, 23.0, OLD_WORLD),
+    ("New York", -77.0, 41.5, AMERICA),
+    ("Manitoba", -99.0, 54.0, AMERICA),
+    ("Colombia", -73.0, 5.0, AMERICA),
+    ("Algeria", 4.0, 30.0, OLD_WORLD),
+    ("Balkans", 21.0, 44.0, OLD_WORLD),
+    ("Urals", 57.0, 57.0, OLD_WORLD),
+    ("Yakutia", 125.0, 63.0, OLD_WORLD),
+    ("Pakistan", 67.0, 29.0, OLD_WORLD),
+    ("Texas", -100.0, 31.0, AMERICA),
+    ("Sao Paulo", -48.5, -20.0, AMERICA),
+    ("Bahia", -42.0, -9.0, AMERICA),
+    ("Sudan", 31.0, 15.0, OLD_WORLD),
+    ("Zambia", 29.0, -13.0, OLD_WORLD),
+    ("Sichuan", 104.0, 31.0, OLD_WORLD),
+    ("Sinkiang", 85.0, 41.0, OLD_WORLD),
+    ("Alaska", -152.0, 64.0, AMERICA),
+    ("Georgia", -85.0, 33.0, AMERICA),
+    ("Bolivia", -64.0, -17.0, AMERICA),
+    ("Guatemala", -90.4, 15.4, AMERICA),
+    ("Morocco", -6.0, 32.5, OLD_WORLD),
+    ("Nigeria", 7.0, 9.0, OLD_WORLD),
+    ("Ukraine", 31.0, 48.5, OLD_WORLD),
+    ("Baikal", 107.0, 53.0, OLD_WORLD),
+    ("Kenya", 37.0, -2.0, OLD_WORLD),
+    ("Ontario", -86.0, 50.5, AMERICA),
+    ("Northwest Territories", -118.0, 63.0, AMERICA),
+    ("Rocky Mountains", -108.0, 41.0, AMERICA),
+    ("Patagonia", -69.0, -43.0, AMERICA),
+    ("Paraguay", -57.0, -25.0, AMERICA),
+    ("Libya", 17.0, 28.0, OLD_WORLD),
+    ("Congo", 22.0, -3.0, OLD_WORLD),
+    ("Poland", 21.0, 52.0, OLD_WORLD),
+    ("Senegal", -13.0, 14.0, OLD_WORLD),
 ];
 
 /// Cities, the largest first.
