@@ -2,7 +2,7 @@
 //! nobody claims any more is lost slowly (`Territory.cs`, `TerritorySystem.cs`).
 
 use super::super::buildings::BuildingKind;
-use super::super::{Building, OWNERS, Relations};
+use super::super::{Building, Relations};
 use crate::nav::Nav;
 use bevy::math::{IVec2, Vec2, ivec2};
 use bevy::prelude::*;
@@ -28,7 +28,26 @@ pub struct Territory {
     strength: Vec<f32>,
     /// Grows whenever a cell changes hands.
     pub changes: u32,
-    fresh: Vec<[f32; OWNERS]>,
+    /// Tiles in which land belongs to somebody.
+    held: Vec<bool>,
+}
+
+/// Cells along the side of a tile. Those without a building nearby cost nothing.
+const TILE: i32 = 16;
+
+/// What a building claims.
+struct Claim {
+    at: Vec2,
+    radius: f32,
+    weight: f32,
+    owner: u8,
+}
+
+/// What a thread needs while it adds up the claims in a tile: the sums of each owner who has any.
+#[derive(Default)]
+struct Scratch {
+    owners: Vec<u8>,
+    sums: Vec<[f32; (TILE * TILE) as usize]>,
 }
 
 /// Radius and weight of the claim of a building.
@@ -77,7 +96,7 @@ impl Territory {
             owner: vec![NOBODY; count],
             strength: vec![0.0; count],
             changes: 0,
-            fresh: vec![[0.0; OWNERS]; count],
+            held: vec![false; ((size + TILE - 1) / TILE).element_product() as usize],
         }
     }
 
@@ -87,51 +106,130 @@ impl Territory {
 
     /// One pass over the whole map.
     pub fn update<'a>(&mut self, buildings: impl Iterator<Item = &'a Building>) {
-        let fresh = self.fresh.par_iter_mut().with_min_len(8192);
-        fresh.for_each(|f| *f = [0.0; OWNERS]);
+        let tiles = (self.size + TILE - 1) / TILE;
+        // The claims that reach into each tile.
+        let mut near: Vec<(u32, u32)> = Vec::new();
+        let mut claims = Vec::new();
         for b in buildings.filter(|b| b.done) {
             let (radius, weight) = claim(b.kind);
             if weight == 0.0 {
                 continue;
             }
-            let lo = ((b.at - radius) / CELL).floor().as_ivec2().max(IVec2::ZERO);
-            let hi = ((b.at + radius) / CELL).floor().as_ivec2();
-            let hi = hi.min(self.size - 1);
+            let side = CELL * TILE as f32;
+            let lo = ((b.at - radius) / side).floor().as_ivec2();
+            let hi = ((b.at + radius) / side).floor().as_ivec2();
+            let (lo, hi) = (lo.max(IVec2::ZERO), hi.min(tiles - 1));
+            for y in lo.y..=hi.y {
+                for x in lo.x..=hi.x {
+                    near.push(((y * tiles.x + x) as u32, claims.len() as u32));
+                }
+            }
+            claims.push(Claim {
+                at: b.at,
+                radius,
+                weight,
+                owner: b.owner,
+            });
+        }
+        near.par_sort_unstable();
+        let size = self.size;
+        let band = (size.x * TILE) as usize;
+        let bands = (
+            self.owner.par_chunks_mut(band),
+            self.strength.par_chunks_mut(band),
+            self.held.par_chunks_mut(tiles.x as usize),
+        );
+        let changes = bands.into_par_iter().enumerate().map_init(
+            Scratch::default,
+            |scratch, (ty, (owner, strength, held))| {
+                let mut changes = 0;
+                let first = ty as u32 * tiles.x as u32;
+                let mut near = &near[near.partition_point(|n| n.0 < first)..];
+                for (tx, held) in held.iter_mut().enumerate() {
+                    let count = near.partition_point(|n| n.0 == first + tx as u32);
+                    let (here, rest) = near.split_at(count);
+                    near = rest;
+                    if here.is_empty() && !*held {
+                        continue;
+                    }
+                    let corner = ivec2(tx as i32, ty as i32) * TILE;
+                    let here = here.iter().map(|n| &claims[n.1 as usize]);
+                    scratch.add_up(corner, size, here);
+                    *held = false;
+                    let end = (corner + TILE).min(size);
+                    for y in corner.y..end.y {
+                        for x in corner.x..end.x {
+                            let (best, most) = scratch.best(ivec2(x, y) - corner);
+                            let i = ((y - corner.y) * size.x + x) as usize;
+                            changes += take(&mut owner[i], &mut strength[i], best, most);
+                            *held |= owner[i] != NOBODY;
+                        }
+                    }
+                }
+                changes
+            },
+        );
+        self.changes += changes.sum::<u32>();
+    }
+}
+
+impl Scratch {
+    fn add_up<'a>(&mut self, corner: IVec2, size: IVec2, claims: impl Iterator<Item = &'a Claim>) {
+        self.owners.clear();
+        self.sums.clear();
+        for c in claims {
+            let own = self.owners.iter().position(|o| *o == c.owner);
+            let own = own.unwrap_or_else(|| {
+                self.owners.push(c.owner);
+                self.sums.push([0.0; _]);
+                self.owners.len() - 1
+            });
+            let end = (corner + TILE).min(size);
+            let lo = ((c.at - c.radius) / CELL).floor().as_ivec2().max(corner);
+            let hi = ((c.at + c.radius) / CELL).floor().as_ivec2().min(end - 1);
             for y in lo.y..=hi.y {
                 for x in lo.x..=hi.x {
                     let middle = (ivec2(x, y).as_vec2() + 0.5) * CELL;
-                    if middle.distance_squared(b.at) <= radius * radius {
-                        self.fresh[(y * self.size.x + x) as usize][b.owner as usize] += weight;
+                    if middle.distance_squared(c.at) <= c.radius * c.radius {
+                        let d = ivec2(x, y) - corner;
+                        self.sums[own][(d.y * TILE + d.x) as usize] += c.weight;
                     }
                 }
             }
         }
-        let cells = (&mut self.owner, &mut self.strength, &self.fresh);
-        let cells = cells.into_par_iter().with_min_len(8192);
-        let changes = cells.map(|(owner, strength, fresh)| {
-            let (mut best, mut most) = (NOBODY, 0.0);
-            for (o, sum) in fresh.iter().enumerate() {
-                if *sum > most {
-                    (best, most) = (o as u8, *sum);
-                }
-            }
-            let before = *owner;
-            let old = *strength * KEEPS;
-            if best == *owner {
-                *strength = old.max(most);
-            } else if best != NOBODY && most > old * FLIP {
-                (*owner, *strength) = (best, most);
-            } else {
-                *strength = old;
-            }
-            *strength = strength.min(MOST);
-            if *strength < LEAST {
-                (*owner, *strength) = (NOBODY, 0.0);
-            }
-            u32::from(*owner != before)
-        });
-        self.changes += changes.sum::<u32>();
     }
+
+    /// The strongest claim on a cell; of two that are the same, that of the lower number.
+    fn best(&self, at: IVec2) -> (u8, f32) {
+        let i = (at.y * TILE + at.x) as usize;
+        let all = self.owners.iter().zip(&self.sums);
+        all.fold((NOBODY, 0.0), |(best, most), (owner, sums)| {
+            let sum = sums[i];
+            if sum > most || sum == most && sum > 0.0 && *owner < best {
+                (*owner, sum)
+            } else {
+                (best, most)
+            }
+        })
+    }
+}
+
+/// Gives a cell to whoever has the strongest claim, if that is strong enough. 1 if it changes hands.
+fn take(owner: &mut u8, strength: &mut f32, best: u8, most: f32) -> u32 {
+    let before = *owner;
+    let old = *strength * KEEPS;
+    if best == *owner {
+        *strength = old.max(most);
+    } else if best != NOBODY && most > old * FLIP {
+        (*owner, *strength) = (best, most);
+    } else {
+        *strength = old;
+    }
+    *strength = strength.min(MOST);
+    if *strength < LEAST {
+        (*owner, *strength) = (NOBODY, 0.0);
+    }
+    u32::from(*owner != before)
 }
 
 pub fn spread(nav: Res<Nav>, mut territory: ResMut<Territory>, buildings: Query<&Building>) {

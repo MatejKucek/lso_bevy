@@ -22,7 +22,8 @@ pub struct Smoke {
 /// Radius and seconds of a smoke shell, and of the dischargers of a vehicle.
 pub const SHELL: (f32, f32) = (95.0, 20.0);
 pub const DISCHARGER: (f32, f32) = (70.0, 12.0);
-const MOST: usize = 32;
+/// Clouds on the whole map. Whoever aims asks for all of them.
+const MOST: usize = 128;
 
 impl Smoke {
     pub fn add(&mut self, at: Vec2, (radius, seconds): (f32, f32), tick: u32) {

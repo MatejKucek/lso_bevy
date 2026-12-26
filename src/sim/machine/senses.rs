@@ -10,8 +10,9 @@ use crate::sim::rounds::Target;
 use crate::sim::travel::Mode;
 use crate::sim::units::{Domain, TICKS, UnitKind};
 use crate::sim::work::Task;
-use crate::sim::{Building, HEALTH_UNIT, OWNERS, Unit};
-use bevy::math::Vec2;
+use crate::sim::{Building, HEALTH_UNIT, OWNERS, Owners, Unit};
+use bevy::math::{UVec2, Vec2};
+use bevy::platform::collections::HashMap;
 use bevy::prelude::Entity;
 
 /// Ticks for which it remembers a unit that it does not see any more.
@@ -96,9 +97,9 @@ pub struct Senses {
     /// Its base: the headquarters, or the middle of what is left.
     pub home: Vec2,
     /// The most it has seen of each side at once, in units and eights of buildings.
-    pub peak: [f32; OWNERS],
+    pub peak: crate::sim::Each<f32>,
     /// Enemies that still take part.
-    pub enemies: u8,
+    pub enemies: Owners,
     /// Enemies summed up by region, those on the ground and those in the air apart.
     clumps: Vec<Clump>,
 }
@@ -157,29 +158,25 @@ impl Senses {
         near.map(|c| c.money).sum()
     }
 
-    fn sum_up(&mut self, size: Vec2) {
+    fn sum_up(&mut self) {
         self.clumps.clear();
-        let across = (size.x / CELL).ceil() as usize + 1;
-        let down = (size.y / CELL).ceil() as usize + 1;
-        let mut place = vec![u16::MAX; across * down * 2];
+        // Enemies are in few of the squares of a large map.
+        let mut place: HashMap<(UVec2, bool), usize> = HashMap::default();
         for foe in &self.foes {
             let flies = foe.kind.flies();
             let cell = (foe.at / CELL).as_uvec2();
-            let i = (cell.y as usize * across + cell.x as usize) * 2 + usize::from(flies);
-            let Some(place) = place.get_mut(i) else {
-                continue;
-            };
-            if *place == u16::MAX {
-                *place = self.clumps.len() as u16;
-                self.clumps.push(Clump {
+            let clumps = &mut self.clumps;
+            let place = *place.entry((cell, flies)).or_insert_with(|| {
+                clumps.push(Clump {
                     at: Vec2::ZERO,
                     count: 0.0,
                     flies,
                     mix: Mix::default(),
                     money: 0.0,
                 });
-            }
-            let clump = &mut self.clumps[*place as usize];
+                clumps.len() - 1
+            });
+            let clump = &mut self.clumps[place];
             // Who has not been seen for a while may be somewhere else by now.
             let age = (self.tick - foe.tick) as f32 / REMEMBERS as f32;
             clump.mix.add(&Punch::of_unit(foe.kind), 1.0 - 0.6 * age);
@@ -337,6 +334,6 @@ impl Mind {
         senses.met = met;
         senses.foes.extend(now);
         senses.foes.sort_by_key(|f| f.id);
-        senses.sum_up(view.nav.map.size());
+        senses.sum_up();
     }
 }

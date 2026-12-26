@@ -29,8 +29,8 @@ use super::weapons::SLOTS;
 use super::work::{Task, Trip, Work, trips};
 use super::works;
 use super::{
-    Building, Burst, Command, Death, Events, Facing, Health, Height, Land, Pos, Prev, Relations,
-    Sea, Seen, Shot, Sim, Stats, Timing, Unit,
+    Building, Burst, Command, Death, Events, Facing, Health, Height, Land, Owners, Pos, Prev,
+    Relations, Sea, Seen, Shot, Sim, Stats, Timing, Unit,
 };
 use crate::nav::{Nav, NavMap};
 use bevy::math::{IVec2, Vec2, Vec3, Vec3Swizzles};
@@ -105,10 +105,8 @@ pub struct Snapshot {
     pub tick: u32,
     pub units: Vec<UnitView>,
     pub rounds: Vec<RoundView>,
-    /// Bits of the owners who see each cell of `vision::CELL` metres, and of those who ever have.
-    pub visible: Vec<u8>,
-    pub known: Vec<u8>,
-    pub cells: IVec2,
+    /// What the side of the player sees.
+    pub fog: Fog,
     pub relations: Relations,
     pub buildings: Vec<(Entity, Building, f32)>,
     pub stats: Stats,
@@ -151,21 +149,100 @@ impl Snapshot {
         let flat = self.buildings.iter().filter(|b| b.1.kind.is_flat());
         flat.map(|b| b.1.frame()).chain(self.ways.iter().copied())
     }
+}
 
-    /// Any of these owners has ever seen this place.
-    pub fn known_to(&self, owners: u8, p: Vec2) -> bool {
-        let c = (p / vision::CELL).floor().as_ivec2();
-        let c = c.clamp(IVec2::ZERO, self.cells - 1);
-        let i = (c.y * self.cells.x + c.x) as usize;
-        self.known.get(i).is_none_or(|k| k & owners != 0)
+/// The side whose view the picture shows.
+pub const PLAYER: u8 = 0;
+
+/// What the player and his allies see of the map. Copies of it are kept up to date, tile by tile, instead of being
+/// made anew every tick.
+#[derive(Default)]
+pub struct Fog {
+    /// Cells of `vision::CELL` metres along each side, and `SEEN` and `KNOWN` of each.
+    pub size: IVec2,
+    cells: Vec<u8>,
+    /// Cells that are known.
+    pub known: u32,
+    friends: Owners,
+    tick: u32,
+}
+
+pub const SEEN: u8 = 1;
+pub const KNOWN: u8 = 2;
+
+impl Fog {
+    fn follow(&mut self, vision: &Vision, friends: Owners, tick: u32) {
+        let count = vision.size.element_product() as usize;
+        let anew = self.friends != friends || self.cells.len() != count || tick < self.tick;
+        // A view may have changed in the tick of the last copy, too.
+        let since = if anew { 0 } else { self.tick };
+        self.cells.resize(count, 0);
+        (self.size, self.friends, self.tick) = (vision.size, friends, tick);
+        let width = self.size.x as usize;
+        let tile = vision::TILE as usize;
+        let bands = self.cells.par_chunks_mut(width * tile).enumerate();
+        let more = bands.map(|(ty, cells)| {
+            let mut more = 0;
+            let from = ty * vision.tiles.x as usize;
+            let changed = &vision.changed[from..from + vision.tiles.x as usize];
+            for (tx, _) in changed.iter().enumerate().filter(|c| *c.1 >= since) {
+                for (y, row) in cells.chunks_mut(width).enumerate() {
+                    let start = (ty * tile + y) * width;
+                    let end = (tx * tile + tile).min(width);
+                    for x in tx * tile..end {
+                        let sees = vision.visible[start + x] & friends != 0;
+                        let knows = vision.known[start + x] & friends != 0;
+                        let new = u8::from(sees) * SEEN | u8::from(knows) * KNOWN;
+                        more += i32::from(new & KNOWN) - i32::from(row[x] & KNOWN);
+                        row[x] = new;
+                    }
+                }
+            }
+            more / i32::from(KNOWN)
+        });
+        self.known = self.known.wrapping_add_signed(more.sum());
     }
 
-    /// Any of these owners sees this place.
-    pub fn visible_to(&self, owners: u8, p: Vec2) -> bool {
-        let c = (p / vision::CELL).floor().as_ivec2();
-        let c = c.clamp(IVec2::ZERO, self.cells - 1);
-        let i = (c.y * self.cells.x + c.x) as usize;
-        self.visible.get(i).is_none_or(|v| v & owners != 0)
+    /// Somebody of the side sees the cell. As long as there is no state yet, everything is seen.
+    pub fn sees_cell(&self, c: IVec2) -> bool {
+        self.has(c, SEEN)
+    }
+
+    /// Somebody of the side has ever seen it.
+    pub fn knows_cell(&self, c: IVec2) -> bool {
+        self.has(c, KNOWN)
+    }
+
+    /// The same for a place.
+    pub fn sees(&self, p: Vec2) -> bool {
+        self.has((p / vision::CELL).floor().as_ivec2(), SEEN)
+    }
+
+    pub fn knows(&self, p: Vec2) -> bool {
+        self.has((p / vision::CELL).floor().as_ivec2(), KNOWN)
+    }
+
+    /// The same for squares of `coarse` cells each way, row by row: one in which anything is seen is `SEEN`.
+    pub fn merged(&self, coarse: i32, list: &mut Vec<u8>) {
+        let size = self.size / coarse;
+        let (width, coarse) = (self.size.x as usize, coarse as usize);
+        list.clear();
+        list.resize(size.element_product() as usize, 0);
+        let rows = list.par_chunks_mut(size.x as usize).enumerate();
+        rows.for_each(|(ty, row)| {
+            for y in ty * coarse..(ty + 1) * coarse {
+                let cells = self.cells[y * width..][..width].chunks_exact(coarse);
+                for (all, cells) in row.iter_mut().zip(cells) {
+                    *all = cells.iter().fold(*all, |all, c| all | c);
+                }
+            }
+        });
+    }
+
+    fn has(&self, c: IVec2, bit: u8) -> bool {
+        let c = c.clamp(IVec2::ZERO, (self.size - 1).max(IVec2::ZERO));
+        let cell = self.cells.get((c.y * self.size.x + c.x) as usize);
+        cell.is_none_or(|c| c & bit != 0)
     }
 }
 
@@ -300,6 +377,12 @@ fn run(mut sim: Sim, shared: &Mutex<Shared>, inbox: &Receiver<Command>, pace: &P
     }
 }
 
+/// What a picture would get of the state now, for those who only measure how long that takes.
+pub fn look(sim: &mut Sim, next: &mut Snapshot) {
+    next.tick = sim.tick;
+    sim.install(|world| fill(next, world));
+}
+
 fn publish(sim: &mut Sim, shared: &Mutex<Shared>, supply: bool) {
     let mut next = shared.lock().unwrap().spare.pop().unwrap_or_default();
     next.tick = sim.tick;
@@ -394,10 +477,9 @@ fn fill(next: &mut Snapshot, world: &mut World) {
     let rounds = &world.resource::<Rounds>().all;
     next.rounds.extend(rounds.iter().map(RoundView::from));
     let vision = world.resource::<Vision>();
-    next.visible.clone_from(&vision.visible);
-    next.known.clone_from(&vision.known);
-    next.cells = vision.size;
     next.relations = *world.resource::<Relations>();
+    let friends = next.relations.friends[PLAYER as usize];
+    next.fog.follow(vision, friends, next.tick);
     let mut buildings = world.query::<(Entity, &Building, &Health)>();
     next.buildings.clear();
     let powers = world.resource::<Powers>();

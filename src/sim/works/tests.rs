@@ -798,7 +798,9 @@ fn a_road_costs_nothing_where_there_is_none() {
     run(&mut sim, 1.0);
     let map = &sim.world.resource::<Nav>().map;
     assert!(map.paved == 0 && !map.gated);
-    assert!((0..36).all(|c| map.chunk(c).road().is_none() && map.chunk(c).is_open()));
+    let places = (0..36).map(|i| vec2((i % 6) as f32 + 0.5, (i / 6) as f32 + 0.5) * 128.0);
+    let mut chunks = places.map(|p| map.chunk(map.locate(p).unwrap().0));
+    assert!(chunks.all(|c| c.road().is_none() && c.is_open()));
     assert_eq!(sim.world.resource::<Territory>().changes, 0);
 }
 

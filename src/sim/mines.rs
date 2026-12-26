@@ -1,6 +1,7 @@
 //! Mines: laying them in rows, stepping on them, finding and clearing them. Ports `Mines.cs` and
 //! `MineSystems.cs`. Mines are records of a list, not entities.
 
+use super::Owners;
 use super::ammo::Ammo;
 use super::arms::{Arms, Tasks};
 use super::nation::powers::Skills;
@@ -9,7 +10,7 @@ use super::sight::Sight;
 use super::travel::{Mode, Order, Route};
 use super::units::Domain;
 use super::weapons::{Flight, Warhead, Weapon, layer};
-use super::{Burst, Events, HEALTH_UNIT, Land, Pos, Prev, Relations, Unit};
+use super::{Burst, Events, HEALTH_UNIT, Land, OWNERS, Pos, Prev, Relations, Unit};
 use crate::nav::Nav;
 use bevy::math::{Vec2, Vec3Swizzles, vec3};
 use bevy::prelude::*;
@@ -20,8 +21,8 @@ pub struct Mine {
     pub at: Vec2,
     pub owner: u8,
     /// Bits of the owner and his allies, and of all who know that it is there.
-    friends: u8,
-    pub known: u8,
+    friends: Owners,
+    pub known: Owners,
     by: Entity,
     /// Factor for the damage, from how good its sapper was.
     power: f32,
@@ -32,7 +33,8 @@ pub struct Mines {
     pub all: Vec<Mine>,
 }
 
-const MOST: usize = 4000;
+/// Mines one side can have on the map.
+const MOST: u32 = 1000;
 /// Metres between two mines of a row, and ticks it takes to lay one.
 pub const SPACING: f32 = 30.0;
 const LAYING: u16 = 40;
@@ -54,7 +56,7 @@ const FIELD: f32 = 120.0;
 
 impl Mines {
     /// Lays one at once. `friends` are the bits of the owner and his allies.
-    pub fn lay(&mut self, at: Vec2, owner: u8, friends: u8) {
+    pub fn lay(&mut self, at: Vec2, owner: u8, friends: Owners) {
         self.all.push(Mine {
             at,
             owner,
@@ -145,6 +147,11 @@ pub fn work(
     tasks.sappers.sort_unstable();
     tasks.sappers.dedup();
     let map = &nav.map;
+    let mut laid_by = [0; OWNERS];
+    mines
+        .all
+        .iter()
+        .for_each(|m| laid_by[m.owner as usize] += 1);
     tasks.sappers.retain(|id| {
         let Ok((at, unit, mut arms, mut order, mut route)) = units.get_mut(*id) else {
             return false;
@@ -170,11 +177,13 @@ pub fn work(
                 busy,
             }) => {
                 let place = map.nearest_free(*next, map.region(at), 6);
-                let done = if let Some(place) = place.filter(|_| mines.all.len() < MOST) {
+                let count = &mut laid_by[unit.owner as usize];
+                let done = if let Some(place) = place.filter(|_| *count < MOST) {
                     if at.distance(place) < 2.0 {
                         *busy += 1;
                         let laid = *busy >= LAYING;
                         if laid {
+                            *count += 1;
                             let friends = relations.friends[unit.owner as usize];
                             mines.all.push(Mine {
                                 at: place,

@@ -45,15 +45,18 @@ On the first screen every computer player has a level and a character (the last 
 - Units: a table of how much each kind hurts each armour, and what it withstands (`power.rs`, fitted to `bench duel`), against
   all it has met. Every 75 s it draws a design of its own that is better than the catalog.
 - It attacks the weakest place it knows when it is stronger by its nerve squared, goes back at odds below 0.45, and sends the
-  next ones after the first. As long as it has seen no building, it goes and looks where a base may be.
+  next ones after the first. As long as it has seen no building, it goes and looks where a base may be:
+  opposite its own one, or with more than eight places at the nearest of them.
 - Where one cannot walk to the enemy, warships shell what they reach, and an army goes over with cargo ships to the shore
   that is guarded least.
 - A rocket goes where the most stands together, never where it would hit itself.
 
 ## Measuring
 
-`lso_bevy bench match [minutes] [maps:..] [seeds:..] [a:General] [b:Old] [la:Medium] [lb:Hard] [both] [players:2] [log]` plays
+`lso_bevy bench match [minutes] [maps:..] [seeds:..] [a:General] [b:Old] [la:Medium] [lb:Hard] [both] [players:2] [teams:2] [log]` plays
 several matches at the same time, each on one thread, and prints a table; `log` tells every two minutes how each side gets on.
+`lso_bevy bench crowd <map> [km] [players] [teams] [minutes]` plays one match of up to 64 machines, tells for each minute how
+long the ticks took and which part of them the longest, and looks for what must never be, such as units in walls.
 `lso_bevy bench duel [money]` lets every kind of land unit fight every other for the same money.
 
 Medium against the old opponent, 24 December 2026, seed 11, each map also with the places swapped. The new one won all ten:

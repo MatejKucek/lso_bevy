@@ -1,16 +1,17 @@
 //! Defence against missiles: which of them can be shot down, and flares, smoke and active protection of whoever
 //! they are after. Ports `MissileDefenseSystem` and `FlareSystem`.
 
+use super::Owners;
 use super::arms::Arms;
 use super::fight::half_height;
-use super::rounds::{Rounds, Target, roll};
+use super::rounds::{Round, Rounds, Target, roll};
 use super::sight::Sight;
 use super::smoke::{self, Smoke};
 use super::units::{Chassis, DT, Domain, UnitDef};
 use super::weapons::{Flight, Seeker, Weapon, WeaponDef};
 use super::{Events, Facing, Height, Land, Pos, Relations, Unit, row_of};
 use crate::nav::Nav;
-use bevy::ecs::entity::Entities;
+use bevy::ecs::entity::{Entities, EntityHashMap};
 use bevy::math::{IVec2, Vec2, Vec3, Vec3Swizzles, vec3};
 use bevy::prelude::*;
 
@@ -37,7 +38,7 @@ pub struct Threats {
     cells: Vec<(u32, u32)>,
     lo: Vec2,
     hi: Vec2,
-    owners: u8,
+    owners: Owners,
 }
 
 const CELL: f32 = 256.0;
@@ -54,7 +55,13 @@ impl Threats {
 
     /// The missile of `enemies` that is most dangerous for `owner`: one that is after him before others, then the
     /// nearest.
-    pub fn worst(&self, from: Vec3, reach: f32, enemies: u8, friends: u8) -> Option<&Threat> {
+    pub fn worst(
+        &self,
+        from: Vec3,
+        reach: f32,
+        enemies: Owners,
+        friends: Owners,
+    ) -> Option<&Threat> {
         let p = from.xz();
         if self.owners & enemies == 0
             || p.cmplt(self.lo - reach).any()
@@ -102,10 +109,16 @@ pub fn watch(
     threats.owners = 0;
     let (ids, kinds) = units.contiguous_iter().unwrap().next().unwrap_or_default();
     (threats.lo, threats.hi) = (Vec2::MAX, Vec2::MIN);
+    // There can be thousands of buildings and hundreds of missiles.
+    let at_buildings = |r: &Round| r.is_threat() && matches!(r.target, Some(Target::Building(_)));
+    let owners: EntityHashMap<u8> = match rounds.all.iter().any(at_buildings) {
+        true => sight.standing.iter().map(|b| (b.id, b.owner)).collect(),
+        false => EntityHashMap::default(),
+    };
     for r in rounds.all.iter().filter(|r| r.is_threat()) {
         let after = r.target.and_then(|t| match t {
             Target::Unit(id) => Some(kinds[row_of(entities, ids, id)?].owner),
-            Target::Building(id) => Some(sight.standing.iter().find(|b| b.id == id)?.owner),
+            Target::Building(id) => owners.get(&id).copied(),
         });
         let p = r.at.xz();
         let c = cell(p);

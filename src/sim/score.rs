@@ -45,7 +45,7 @@ pub struct Total {
 pub struct Score {
     /// Shared with the picture, which only reads it.
     pub notes: Arc<Vec<[Note; OWNERS]>>,
-    pub total: [Total; OWNERS],
+    pub total: super::Each<Total>,
     ticks: u32,
     /// All that has been brought forth, at each note of the last minute.
     output: Vec<[f64; OWNERS]>,
@@ -73,7 +73,7 @@ pub fn keep(
         total.collapsed += 1;
         total.lost += worth(&fallen.kind.def().cost);
     }
-    for (total, side) in score.total.iter_mut().zip(&economy.side) {
+    for (total, side) in score.total.iter_mut().zip(economy.side.iter()) {
         total.earned += side.income[0] * f64::from(DT);
     }
     score.ticks += 1;

@@ -3,7 +3,6 @@
 
 use super::puffs::Puff;
 use super::units::Eye;
-use crate::game::PLAYER;
 use crate::sim::Burst;
 use crate::sim::runner::{Happened, Snapshot};
 use crate::sim::terrain::Terrain;
@@ -368,10 +367,9 @@ impl Effects {
         terrain: &Terrain,
         eye: &Eye,
     ) {
-        let friends = state.relations.friends[PLAYER as usize];
         for burst in happened.bursts.drain(..) {
             let high = matches!(burst.weapon, Weapon::Icbm) || burst.at.y > 5000.0;
-            if high || state.visible_to(friends, burst.at.xz()) {
+            if high || state.fog.sees(burst.at.xz()) {
                 self.burst(&burst, terrain, eye);
             }
         }
@@ -393,7 +391,7 @@ impl Effects {
             }
         }
         for b in happened.collapses.drain(..) {
-            if !state.visible_to(friends, b.at) {
+            if !state.fog.sees(b.at) {
                 continue;
             }
             let half = b.kind.def().half;

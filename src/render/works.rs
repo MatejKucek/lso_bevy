@@ -7,13 +7,12 @@ use super::units::COLORS;
 use super::veil::{Veil, VeilExtension, VeiledMaterial};
 use crate::game::camera::ON_LAND;
 use crate::game::{Battle, PLAYER};
-use crate::sim::Building;
 use crate::sim::buildings::BuildingKind;
 use crate::sim::terrain::Terrain;
-use crate::sim::vision;
 use crate::sim::works::roads::{DECK, HALF, Road};
 use crate::sim::works::territory::{CELL, NOBODY};
 use crate::sim::works::trench::Trench;
+use crate::sim::{Building, Each};
 use bevy::asset::RenderAssetUsages;
 use bevy::gizmos::GizmoAsset;
 use bevy::gizmos::config::GizmoLineConfig;
@@ -178,7 +177,7 @@ pub struct Shown {
     /// Arms and leaves of each gate.
     gates: HashMap<Entity, Vec<Entity>>,
     borders: Option<(Entity, Handle<GizmoAsset>)>,
-    drawn: (u32, usize),
+    drawn: (u32, u32),
     since: f32,
 }
 
@@ -339,29 +338,37 @@ pub fn gates(
     }
 }
 
-/// Closed lines around the land of each owner, on the corners of the cells, with the land on the left.
-fn outlines(size: IVec2, owners: &[u8], owner: u8) -> Vec<Vec<IVec2>> {
-    let own = |x: i32, y: i32| {
-        ivec2(x, y).cmpge(IVec2::ZERO).all()
-            && ivec2(x, y).cmplt(size).all()
-            && owners[(y * size.x + x) as usize] == owner
-    };
-    // Where each edge that begins at a corner leads; there can be two of them.
-    let mut next: Vec<(IVec2, IVec2)> = Vec::new();
+/// Sides of cells around the land of each owner, from corner to corner. All owners at once, since the grid of a large
+/// map has millions of cells.
+fn edges(size: IVec2, owners: &[u8]) -> Each<Vec<(IVec2, IVec2)>> {
+    let mut all: Each<Vec<(IVec2, IVec2)>> = Each::default();
     for y in 0..size.y {
-        for x in 0..size.x {
-            if !own(x, y) {
+        let row = (y * size.x) as usize;
+        for (x, owner) in owners[row..row + size.x as usize].iter().enumerate() {
+            if *owner == NOBODY {
                 continue;
             }
+            let own = |x: i32, y: i32| {
+                ivec2(x, y).cmpge(IVec2::ZERO).all()
+                    && ivec2(x, y).cmplt(size).all()
+                    && owners[(y * size.x + x) as usize] == *owner
+            };
+            let x = x as i32;
             let sides = [
                 (own(x, y - 1), ivec2(x, y), ivec2(x + 1, y)),
                 (own(x + 1, y), ivec2(x + 1, y), ivec2(x + 1, y + 1)),
                 (own(x, y + 1), ivec2(x + 1, y + 1), ivec2(x, y + 1)),
                 (own(x - 1, y), ivec2(x, y + 1), ivec2(x, y)),
             ];
-            next.extend(sides.iter().filter(|s| !s.0).map(|s| (s.1, s.2)));
+            all[*owner as usize].extend(sides.iter().filter(|s| !s.0).map(|s| (s.1, s.2)));
         }
     }
+    all
+}
+
+/// Closed lines of these edges, with the land on the left.
+fn outlines(next: Vec<(IVec2, IVec2)>) -> Vec<Vec<IVec2>> {
+    // Where each edge that begins at a corner leads; there can be two of them.
     let mut from: HashMap<IVec2, Vec<IVec2>> = HashMap::default();
     for (a, b) in &next {
         from.entry(*a).or_default().push(*b);
@@ -429,28 +436,21 @@ pub fn borders(
     }
     shown.since = 0.0;
     let friends = state.relations.friends[PLAYER as usize];
-    let known = state.known.iter().filter(|k| **k & friends != 0).count();
+    let known = state.fog.known;
     if shown.drawn == (works.changes, known) {
         return;
     }
     shown.drawn = (works.changes, known);
-    let is_known = |p: Vec2| {
-        let c = (p / vision::CELL).floor().as_ivec2();
-        let c = c.clamp(IVec2::ZERO, state.cells - 1);
-        let i = (c.y * state.cells.x + c.x) as usize;
-        state.known.get(i).is_none_or(|k| k & friends != 0)
-    };
+    let is_known = |p: Vec2| state.fog.knows(p);
     let mut lines = GizmoAsset::default();
     let size = battle.terrain.size() - 2.0;
-    let mut owners: Vec<u8> = works.claims.clone();
-    owners.sort_unstable();
-    owners.dedup();
-    for owner in owners.into_iter().filter(|o| *o != NOBODY) {
+    let mut edges = edges(works.claimed, &works.claims);
+    for (owner, edges) in edges.iter_mut().enumerate() {
         // Everybody knows how far the land of his own side goes.
         let own = friends >> owner & 1 != 0;
-        let color = COLORS[owner as usize] * 2.6 + 0.12;
+        let color = COLORS[owner] * 2.6 + 0.12;
         let color = Color::linear_rgb(color.x, color.y, color.z);
-        for line in outlines(works.claimed, &works.claims, owner) {
+        for line in outlines(std::mem::take(edges)) {
             let mut line = smooth(&line);
             line.push(line[0]);
             for p in &mut line {
@@ -500,7 +500,7 @@ mod tests {
             1, 1, 1, 9,
             9, 9, 9, 1,
         ];
-        let lines = outlines(ivec2(4, 4), &owners, 1);
+        let lines = outlines(edges(ivec2(4, 4), &owners)[1].clone());
         let mut lengths: Vec<usize> = lines.iter().map(Vec::len).collect();
         lengths.sort_unstable();
         assert_eq!(lengths, [4, 4, 12]);

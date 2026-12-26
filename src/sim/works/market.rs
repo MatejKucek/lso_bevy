@@ -1,6 +1,6 @@
 //! The market (`Market.cs`, `SupplyRuns.cs`, `AutoTrade.cs`). Whoever buys or sells a good gets a truck that comes
-//! in at the edge of the map, drives to the store and back again. Whoever shoots it has shot the goods. People are
-//! traded at once.
+//! in at the edge of the map, or a few kilometres away on a large one, drives to the store and back again. Whoever
+//! shoots it has shot the goods. People are traded at once.
 
 use super::super::base::{self, NewUnit};
 use super::super::buildings::BuildingKind;
@@ -9,7 +9,7 @@ use super::super::nation::powers::Powers;
 use super::super::travel::{Mode, Order, Route};
 use super::super::units::{Good, UnitKind};
 use super::super::work::{Work, at_door, door, go};
-use super::super::{Building, Pos, Unit};
+use super::super::{Building, OWNERS, Pos, Unit};
 use super::mend::Standing;
 use crate::nav::{Nav, NavMap};
 use bevy::math::Vec2;
@@ -30,11 +30,17 @@ const MOST_PEOPLE: i32 = 500;
 const HANDLE: u16 = 30;
 const PATIENCE: u32 = 12_000;
 const TRIES: u8 = 5;
+/// Ticks more for each metre there and back, less than twice what a truck needs, since no way is straight.
+const SLOWLY: f32 = 5.0;
+/// Trucks come from no farther away. On a large map the edge can be hours away.
+const FARTHEST: f32 = 3000.0;
+/// Ticks until a store that no truck got to is tried again: somebody may have built a road or a bridge.
+const LOOK_AGAIN: u32 = 600;
 /// This close to the edge of the map it is gone.
 const GONE: f32 = 24.0;
-/// Ticks between two looks at what stores want by themselves, and trucks that can start each time.
+/// Ticks between two looks at what stores want by themselves, and trucks of one side that can start each time.
 const EVERY: u32 = 20;
-const AT_ONCE: usize = 8;
+const AT_ONCE: u8 = 8;
 
 /// A truck on its way.
 #[derive(Clone, Copy)]
@@ -62,6 +68,8 @@ pub struct Market {
     /// How much more has been bought than sold since the last change.
     volume: [i32; 4],
     pub runs: Vec<Run>,
+    /// Stores no truck gets to, and the tick from which on it is worth another look.
+    shut: Vec<(Entity, u32)>,
 }
 
 impl Default for Market {
@@ -70,6 +78,7 @@ impl Default for Market {
             price: USUAL,
             volume: [0; 4],
             runs: Vec::new(),
+            shut: Vec::new(),
         }
     }
 }
@@ -90,7 +99,7 @@ impl Market {
     /// the store now and is paid when the truck is back at the edge of the map.
     pub fn order(
         &mut self,
-        map: &NavMap,
+        nav: &Nav,
         commands: &mut Commands,
         buildings: &mut Standing,
         side: &mut Side,
@@ -121,7 +130,14 @@ impl Market {
             return false;
         };
         let radius = UnitKind::TRUCK.def().radius;
+        let map = &nav.map;
+        // To find out that there is no way takes long, and those the machine plays ask all the time.
+        self.shut.retain(|s| s.1 > nav.tick);
+        if self.shut.iter().any(|s| s.0 == store) {
+            return false;
+        }
         let Some(gate) = gate(map, &b) else {
+            self.shut.push((store, nav.tick + LOOK_AGAIN));
             return false;
         };
         let Some(goal) = door(map, &b, gate, radius, self.runs.len() as u32) else {
@@ -164,7 +180,7 @@ impl Market {
             goal,
             price,
             wait: HANDLE,
-            left: PATIENCE,
+            left: PATIENCE + (gate.distance(goal) * 2.0 * SLOWLY) as u32,
             tries: 0,
         });
         true
@@ -186,7 +202,8 @@ impl Market {
     }
 }
 
-/// The place at the edge of the map that is nearest to the store and from which one gets there.
+/// The place at the edge of the map that is nearest to the store and from which one gets there; one on the way to the
+/// edge, if that is too far.
 fn gate(map: &NavMap, b: &Building) -> Option<Vec2> {
     const INSIDE: f32 = 10.0;
     const STEP: f32 = 64.0;
@@ -194,11 +211,13 @@ fn gate(map: &NavMap, b: &Building) -> Option<Vec2> {
     let size = map.size();
     let out = b.at + Vec2::new(0.0, b.reach().y + 5.0);
     let region = map.region(map.nearest_free(out, None, 40)?)?;
+    let lo = (b.at - FARTHEST).max(Vec2::splat(INSIDE));
+    let hi = (b.at + FARTHEST).min(size - INSIDE);
     let mut sides = [
-        (b.at.x, Vec2::new(INSIDE, b.at.y), Vec2::Y),
-        (size.x - b.at.x, Vec2::new(size.x - INSIDE, b.at.y), Vec2::Y),
-        (b.at.y, Vec2::new(b.at.x, INSIDE), Vec2::X),
-        (size.y - b.at.y, Vec2::new(b.at.x, size.y - INSIDE), Vec2::X),
+        (b.at.x, Vec2::new(lo.x, b.at.y), Vec2::Y),
+        (size.x - b.at.x, Vec2::new(hi.x, b.at.y), Vec2::Y),
+        (b.at.y, Vec2::new(b.at.x, lo.y), Vec2::X),
+        (size.y - b.at.y, Vec2::new(b.at.x, hi.y), Vec2::X),
     ];
     sides.sort_by(|a, b| a.0.total_cmp(&b.0));
     sides.iter().find_map(|(_, p, along)| {
@@ -243,6 +262,7 @@ pub fn trade_by_itself(
         return;
     }
     let mut wanted: Vec<(u8, Option<Entity>, Good, bool)> = Vec::new();
+    let mut sent = [0; OWNERS];
     for (id, b, _) in &buildings {
         let care = &b.care;
         if !b.done || (care.buy == [0; 3] && care.sell == [0; 3]) {
@@ -263,21 +283,15 @@ pub fn trade_by_itself(
             let sell = care.sell[g] > 0 && has - LOAD >= care.sell[g].max(care.buy[g]);
             (buy || sell).then_some((b.owner, Some(id), Good::ALL[g], buy))
         });
-        wanted.extend(one);
-        if wanted.len() == AT_ONCE {
-            break;
+        let sent = &mut sent[b.owner as usize];
+        if *sent < AT_ONCE {
+            *sent += u8::from(one.is_some());
+            wanted.extend(one);
         }
     }
     for order in wanted {
         let side = &mut economy.side[order.0 as usize];
-        market.order(
-            &nav.map,
-            &mut commands,
-            &mut buildings,
-            side,
-            &powers,
-            order,
-        );
+        market.order(&nav, &mut commands, &mut buildings, side, &powers, order);
     }
 }
 

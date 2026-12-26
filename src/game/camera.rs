@@ -91,7 +91,8 @@ pub fn setup(mut commands: Commands, mut lines: ResMut<GizmoConfigStore>) {
         Projection::Perspective(PerspectiveProjection {
             fov: FIELD_OF_VIEW.to_radians(),
             near: 0.5,
-            far: 60_000.0,
+            // All of a map of 128 km fits into the picture.
+            far: 300_000.0,
             ..default()
         }),
         Rig::new(Vec2::ZERO, 400.0, 0.0, 45.0),

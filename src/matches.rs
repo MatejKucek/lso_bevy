@@ -2,10 +2,12 @@
 //! the same time, and a table of how they ended.
 //!
 //! Options: `maps:plains,quad` `seeds:1,2` `size:4` `a:General` `b:Old` (characters) `la:Medium` `lb:Hard` (levels)
-//! `both` (also with the places of the two sides swapped) `players:2` `jobs:6` `log` (how each side gets on, every
-//! other minute) `units:2500` (so many more tanks for everybody, to see what large armies cost).
+//! `both` (also with the places of the two sides swapped) `players:2` `teams:2` (1: everybody for himself) `jobs:6`
+//! `log` (how each side gets on, every other minute) `units:2500` (so many more tanks for everybody, to see what large
+//! armies cost).
 
 use crate::nav::Nav;
+use crate::sim::OWNERS;
 use crate::sim::base::{self, Rules};
 use crate::sim::economy::Economy;
 use crate::sim::machine::Machine;
@@ -14,6 +16,7 @@ use crate::sim::nation::{Nations, perks::Perk};
 use crate::sim::orbital::Orbit;
 use crate::sim::outcome::{Character, Level, Outcome, Seat, Setup};
 use crate::sim::pit::Pits;
+use crate::sim::places;
 use crate::sim::units::{TICKS, UnitKind};
 use crate::sim::{Building, Scenario, Settings, Sim, Stats, Timing, Unit};
 use bevy::math::Vec2;
@@ -72,6 +75,7 @@ pub fn run(args: &[&str]) {
         )
     });
     let players = number("players", 2);
+    let teams = number("teams", 2);
     let mut fights = Vec::new();
     for map in option(args, "maps").unwrap_or("plains").split(',') {
         for seed in option(args, "seeds").unwrap_or("7").split(',') {
@@ -83,13 +87,15 @@ pub fn run(args: &[&str]) {
                 let size = number("size", 4) as i32;
                 setup.map =
                     Choice::named(map, Some(size)).unwrap_or_else(|| panic!("no map {map}"));
+                setup.map.slots = places::enough(players) as u8;
                 setup.seed = seed.parse().expect("a number");
-                for seat in 0..players {
+                for seat in 0..players.min(OWNERS) {
                     let (character, level) = kinds[(seat + usize::from(swapped)) % 2];
                     setup.seats[seat] = Seat::Machine(level);
                     setup.characters[seat] = character;
                     // The two kinds fight each other, however many there are of each.
-                    setup.teams[seat] = if players > 2 { 1 + (seat % 2) as u8 } else { 0 };
+                    let alone = players <= 2 || teams < 2;
+                    setup.teams[seat] = if alone { 0 } else { 1 + (seat % teams) as u8 };
                 }
                 setup.fit();
                 fights.push(Fight {
@@ -399,7 +405,7 @@ pub fn duels(args: &[&str]) {
                 break;
             }
         }
-        let left = sim.world.resource::<Stats>().units;
+        let left = &sim.world.resource::<Stats>().units;
         let share = |k: UnitKind, n: u32| n as f32 / count(k) as f32 * 100.0;
         share(a, left[0]) - share(b, left[1])
     };

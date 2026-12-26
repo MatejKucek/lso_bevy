@@ -16,6 +16,9 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 const WIDE: usize = 900;
 const HIGH: usize = 128;
 
+/// Players in the table; if there are more, only the strongest.
+const LINES: usize = 16;
+
 /// What a curve shows: its name and how to read it.
 type Curve = (&'static str, fn(&Note) -> f32);
 
@@ -50,6 +53,10 @@ pub fn sheet(all: &mut ChildSpawnerCommands, state: &Snapshot, images: &mut Asse
     let sides: Vec<usize> = (0..OWNERS)
         .filter(|o| state.outcome.played >> o & 1 != 0 || state.stats.units[*o] > 0)
         .collect();
+    let listed = strongest(&sides, |o| {
+        let now = score.notes.last().map_or(0.0, |n| n[o].army + n[o].economy);
+        (now, score.total[o].earned as f32)
+    });
     all.spawn(ui::sheet()).with_children(|sheet| {
         let row = |sheet: &mut ChildSpawnerCommands, cells: &[String], color: Color| {
             sheet.spawn(Node::default()).with_children(|line| {
@@ -73,7 +80,7 @@ pub fn sheet(all: &mut ChildSpawnerCommands, state: &Snapshot, images: &mut Asse
             "chips",
         ];
         row(sheet, &heads.map(String::from), FAINT);
-        for &o in &sides {
+        for &o in &listed {
             let (total, side) = (&score.total[o], &state.economy.side[o]);
             let name = if o == PLAYER as usize {
                 "you".into()
@@ -94,6 +101,12 @@ pub fn sheet(all: &mut ChildSpawnerCommands, state: &Snapshot, images: &mut Asse
                 side.made[2].to_string(),
             ];
             row(sheet, &cells, color(o));
+        }
+        if listed.len() < sides.len() {
+            let more = format!("and {} weaker ones", sides.len() - listed.len());
+            sheet
+                .spawn(card(0.0, 20.0))
+                .with_child(text(more, 13.0, FAINT));
         }
         let minutes = score.notes.len() as f32 * EVERY as f32 * DT / 60.0;
         for (name, value) in CURVES {
@@ -125,6 +138,22 @@ pub fn sheet(all: &mut ChildSpawnerCommands, state: &Snapshot, images: &mut Asse
             ));
         }
     });
+}
+
+/// You and the strongest others, in the order of their numbers.
+fn strongest(sides: &[usize], worth: impl Fn(usize) -> (f32, f32)) -> Vec<usize> {
+    let mut list = sides.to_vec();
+    if list.len() > LINES {
+        list.sort_by(|a, b| {
+            let ((a1, a2), (b1, b2)) = (worth(*a), worth(*b));
+            let you = |o: usize| o != PLAYER as usize;
+            let same = b1.total_cmp(&a1).then(b2.total_cmp(&a2));
+            you(*a).cmp(&you(*b)).then(same)
+        });
+        list.truncate(LINES);
+        list.sort_unstable();
+    }
+    list
 }
 
 /// A curve for each side; the highest value touches the top.
@@ -191,6 +220,16 @@ fn plot(notes: &[[Note; OWNERS]], sides: &[usize], value: fn(&Note) -> f32, most
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_table_keeps_you_and_the_strongest() {
+        let few = strongest(&[1, 2, 5], |_| (0.0, 0.0));
+        assert_eq!(few, [1, 2, 5]);
+        let all: Vec<usize> = (0..OWNERS).collect();
+        let list = strongest(&all, |o| (o as f32, 0.0));
+        assert_eq!(list.len(), LINES);
+        assert_eq!((list[0], list[1]), (0, OWNERS + 1 - LINES));
+    }
 
     #[test]
     fn curves_need_no_minimum_of_notes() {

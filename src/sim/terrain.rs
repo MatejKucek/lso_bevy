@@ -2,6 +2,7 @@
 
 use super::frame::Frame;
 use super::pit::Pit;
+use super::relief::{Lane, nearest_lane, toward};
 use crate::nav::grid::{self, Bits, CHUNK, Shape};
 use bevy::math::{IVec2, Vec2, Vec3, ivec2, vec2};
 use rayon::prelude::*;
@@ -16,23 +17,35 @@ pub const FLATTEN_REACH: f32 = 60.0;
 /// Deepest water they cross, in metres.
 pub const FORD: f32 = 0.6;
 
-/// Steps along the side of a tile, and heights: those on the edge are in both tiles, so that everything about one
-/// step is found in one of them.
+/// Steps along the side of a tile in which roofs, trees and the picture of the land are kept.
 pub const TILE: i32 = 64;
-const ROW: usize = TILE as usize + 1;
-type Tile = [f32; ROW * ROW];
 
-/// The land is kept in tiles that copies share, so whoever digs copies only the tiles he digs in, however large the
-/// map is.
+/// Steps along the side of a piece, and heights: those on the edge are in both pieces, so that everything about one
+/// step is found in one of them. Larger ones would be too large for what gives small bits of memory quickly.
+const PIECE: i32 = 32;
+const ROW: usize = PIECE as usize + 1;
+type Piece = [f32; ROW * ROW];
+/// Pieces along the side of a group.
+const GROUP: i32 = 16;
+const PER_GROUP: usize = (GROUP * GROUP) as usize;
+
+/// Heights now, and those before anybody dug.
+#[derive(Clone)]
+struct Group {
+    heights: [Arc<Piece>; PER_GROUP],
+    natural: [Arc<Piece>; PER_GROUP],
+}
+
+/// The land is kept in pieces that copies share, so whoever digs copies only the pieces he digs in; and these in
+/// groups, so that he does not even copy the list of all pieces.
 #[derive(Clone)]
 pub struct Terrain {
     /// Steps along each side; there is one height more.
     pub steps: IVec2,
-    /// Tiles along each side.
+    /// Pieces along each side, and groups along the first.
     across: IVec2,
-    heights: Vec<Arc<Tile>>,
-    /// Heights before anybody dug.
-    natural: Vec<Arc<Tile>>,
+    groups_across: i32,
+    groups: Vec<Arc<Group>>,
     flat: bool,
     pub cover: Arc<Cover>,
 }
@@ -69,41 +82,91 @@ fn hash(x: i32, y: i32, seed: u32) -> f32 {
     (h ^ (h >> 15)) as f32 / u32::MAX as f32
 }
 
+/// Which way the noise rises at the four corners of a cell.
+#[derive(Clone, Copy)]
+struct Corners {
+    cell: IVec2,
+    way: [Vec2; 4],
+}
+
+impl Corners {
+    fn new(cell: IVec2, seed: u32) -> Self {
+        let way = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(dx, dy)| {
+            let turn = hash(cell.x + dx, cell.y + dy, seed) * std::f32::consts::TAU;
+            Vec2::from_angle(turn)
+        });
+        Self { cell, way }
+    }
+
+    /// The noise at this place of the cell.
+    fn at(&self, f: Vec2) -> f32 {
+        let [a, b, c, d] = self.way;
+        let (a, b) = (a.dot(f), b.dot(f - Vec2::X));
+        let (c, d) = (c.dot(f - Vec2::Y), d.dot(f - Vec2::ONE));
+        let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+        let top = a + (b - a) * u.x;
+        let bottom = c + (d - c) * u.x;
+        (top + (bottom - top) * u.y) * 1.5
+    }
+}
+
 /// Gradient noise, about -1 to 1.
 fn noise(p: Vec2, seed: u32) -> f32 {
     let cell = p.floor();
-    let f = p - cell;
-    let c = cell.as_ivec2();
-    let slope = |dx: i32, dy: i32| {
-        let turn = hash(c.x + dx, c.y + dy, seed) * std::f32::consts::TAU;
-        Vec2::from_angle(turn).dot(f - vec2(dx as f32, dy as f32))
-    };
-    let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
-    let top = slope(0, 0) + (slope(1, 0) - slope(0, 0)) * u.x;
-    let bottom = slope(0, 1) + (slope(1, 1) - slope(0, 1)) * u.x;
-    (top + (bottom - top) * u.y) * 1.5
+    Corners::new(cell.as_ivec2(), seed).at(p - cell)
 }
 
 pub(super) fn layers(p: Vec2, octaves: u32, seed: u32) -> f32 {
     let (mut sum, mut size, mut at) = (0.0, 0.5, p);
+    let turn = Vec2::from_angle(0.6);
     for i in 0..octaves {
         sum += noise(at, seed.wrapping_add(i)) * size;
         size *= 0.5;
-        at = Vec2::from_angle(0.6).rotate(at) * 2.03 + 17.3;
+        at = turn.rotate(at) * 2.03 + 17.3;
     }
     sum
+}
+
+/// The same as `layers` for many places close to each other: what is known of the last place is kept.
+pub(super) struct Layers<const N: usize> {
+    seed: u32,
+    turn: Vec2,
+    last: [Corners; N],
+}
+
+impl<const N: usize> Layers<N> {
+    pub fn new(seed: u32) -> Self {
+        let last = std::array::from_fn(|i| Corners::new(IVec2::ZERO, seed.wrapping_add(i as u32)));
+        let turn = Vec2::from_angle(0.6);
+        Self { seed, turn, last }
+    }
+
+    pub fn at(&mut self, p: Vec2) -> f32 {
+        let (mut sum, mut size, mut at) = (0.0, 0.5, p);
+        for (i, last) in self.last.iter_mut().enumerate() {
+            let cell = at.floor();
+            if last.cell != cell.as_ivec2() {
+                *last = Corners::new(cell.as_ivec2(), self.seed.wrapping_add(i as u32));
+            }
+            sum += last.at(at - cell) * size;
+            size *= 0.5;
+            at = self.turn.rotate(at) * 2.03 + 17.3;
+        }
+        sum
+    }
 }
 
 /// Sharp crests, 0 to 1.
 pub(super) fn ridges(p: Vec2, octaves: u32, seed: u32) -> f32 {
     let (mut sum, mut size, mut at, mut carry) = (0.0, 0.5, p, 1.0);
+    let turn = Vec2::from_angle(0.9);
     for i in 0..octaves {
         let crest = 1.0 - noise(at, seed.wrapping_add(i)).abs();
         let crest = crest * crest * carry;
         sum += crest * size;
         carry = crest.clamp(0.0, 1.0);
         size *= 0.5;
-        at = Vec2::from_angle(0.9).rotate(at) * 2.07 + 9.1;
+        at = turn.rotate(at) * 2.07 + 9.1;
     }
     sum
 }
@@ -113,23 +176,13 @@ pub(super) fn smooth(from: f32, to: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-fn distance_to_line(p: Vec2, line: &[Vec2]) -> f32 {
-    line.windows(2)
-        .map(|w| {
-            let way = w[1] - w[0];
-            let t = ((p - w[0]).dot(way) / way.length_squared()).clamp(0.0, 1.0);
-            p.distance(w[0] + way * t)
-        })
-        .fold(f32::MAX, f32::min)
-}
-
 impl Terrain {
     pub fn flat(chunks: IVec2) -> Self {
         Self {
             steps: chunks * CHUNK / STEP,
             across: IVec2::ZERO,
-            heights: Vec::new(),
-            natural: Vec::new(),
+            groups_across: 0,
+            groups: Vec::new(),
             flat: true,
             cover: Arc::default(),
         }
@@ -151,11 +204,11 @@ impl Terrain {
         let bases = bases.to_vec();
         let size = (chunks.x * CHUNK) as f32;
         // Valleys that surely lead from one base to the other.
-        let mut roads: Vec<Vec<Vec2>> = Vec::new();
+        let mut roads: Vec<Lane> = Vec::new();
         if let [a, b, ..] = &bases[..] {
             let side = (*b - *a).perp() * 0.5;
             for bow in [-0.62, 0.0, 0.62] {
-                roads.push(
+                roads.push(Lane::new(
                     (0..=16)
                         .map(|i| {
                             let t = i as f32 / 16.0;
@@ -164,18 +217,18 @@ impl Terrain {
                             a.lerp(*b, t) + side * bow * out + side.normalize() * wave
                         })
                         .collect(),
-                );
+                ));
             }
         }
         // Everybody else reaches them through the middle.
         for base in bases.iter().skip(2) {
-            let way = Vec2::splat(size * 0.5) - *base;
+            let way = toward(&bases, *base, Vec2::splat(size * 0.5)) - *base;
             let bow = |t: f32| (t * std::f32::consts::PI).sin() * (t * 9.0 + base.x).sin() * 60.0;
             let place = |i: i32| {
                 let t = i as f32 / 16.0;
                 *base + way * t + way.perp().normalize() * bow(t)
             };
-            roads.push((0..=16).map(place).collect());
+            roads.push(Lane::new((0..=16).map(place).collect()));
         }
         move |p: Vec2| {
             let warp = vec2(
@@ -199,10 +252,7 @@ impl Terrain {
             if h < 6.0 {
                 h = 6.0 - (6.0 - h) * 0.6;
             }
-            let nearest = roads
-                .iter()
-                .map(|r| distance_to_line(p, r))
-                .fold(f32::MAX, f32::min);
+            let nearest = nearest_lane(&roads, p, 330.0);
             let valley = 9.0 + layers(p / 420.0, 3, seed + 70) * 9.0;
             h = valley.lerp_to(h, smooth(45.0, 330.0, nearest));
             let middle = p.distance(Vec2::splat(size * 0.5));
@@ -262,32 +312,44 @@ impl Terrain {
         if self.flat {
             return 0.0;
         }
-        let (tile, i) = self.find(x, y);
-        self.heights[tile][i]
+        let (group, piece, i) = self.find(x, y);
+        self.groups[group].heights[piece][i]
     }
 
-    /// The tile with this corner and its place in there; places off the map count as on its edge.
-    fn find(&self, x: i32, y: i32) -> (usize, usize) {
+    /// The group and piece with this corner and its place in there; places off the map count as on its edge.
+    fn find(&self, x: i32, y: i32) -> (usize, usize, usize) {
         let at = ivec2(x, y).clamp(IVec2::ZERO, self.steps);
-        let tile = (at / TILE).min(self.across - 1);
-        let d = at - tile * TILE;
+        let piece = (at / PIECE).min(self.across - 1);
+        let d = at - piece * PIECE;
+        let (group, piece) = self.locate(piece);
+        (group, piece, d.y as usize * ROW + d.x as usize)
+    }
+
+    /// The group of a piece, and its place in there.
+    fn locate(&self, piece: IVec2) -> (usize, usize) {
+        let (group, d) = (piece / GROUP, piece % GROUP);
         (
-            (tile.y * self.across.x + tile.x) as usize,
-            d.y as usize * ROW + d.x as usize,
+            (group.y * self.groups_across + group.x) as usize,
+            (d.y * GROUP + d.x) as usize,
         )
     }
 
     /// Land at this height everywhere, that can be dug into.
     pub fn plain(chunks: IVec2, height: f32) -> Self {
         let steps = chunks * CHUNK / STEP;
-        let across = (steps + TILE - 1) / TILE;
-        let tile = Arc::new([height; ROW * ROW]);
-        let heights = vec![tile; across.element_product() as usize];
+        let across = (steps + PIECE - 1) / PIECE;
+        let groups = (across + GROUP - 1) / GROUP;
+        let piece = Arc::new([height; ROW * ROW]);
+        let all: [_; PER_GROUP] = std::array::from_fn(|_| piece.clone());
+        let group = Arc::new(Group {
+            natural: all.clone(),
+            heights: all,
+        });
         Self {
             steps,
             across,
-            natural: heights.clone(),
-            heights,
+            groups_across: groups.x,
+            groups: vec![group; groups.element_product() as usize],
             flat: false,
             cover: Arc::default(),
         }
@@ -295,19 +357,53 @@ impl Terrain {
 
     /// Land with the height that `shape` gives for each place.
     pub fn from_heights(chunks: IVec2, shape: impl Fn(Vec2) -> f32 + Sync) -> Self {
+        Self::from_pieces(chunks, false, || |p| shape(p))
+    }
+
+    /// The same, where `shape` makes a new function for each piece, which may keep something from one place to the next.
+    /// `half` asks it only for every other corner both ways, and those between are as high as the mean of their
+    /// neighbours: a square map of 128 km has a thousand million corners.
+    pub(super) fn from_pieces<F: FnMut(Vec2) -> f32>(
+        chunks: IVec2,
+        half: bool,
+        shape: impl Fn() -> F + Sync,
+    ) -> Self {
         let mut land = Self::plain(chunks, 0.0);
-        let across = land.across.x;
-        let tiles = land.heights.par_iter_mut().enumerate();
-        tiles.for_each(|(tile, heights)| {
-            let corner = ivec2(tile as i32 % across, tile as i32 / across) * TILE;
-            let height = |i: usize| {
-                let at = corner + ivec2((i % ROW) as i32, (i / ROW) as i32);
-                shape(at.as_vec2() * STEP as f32)
-            };
-            *heights = Arc::new(std::array::from_fn(height));
+        let (across, groups) = (land.across, land.groups_across);
+        let all = land.groups.par_iter_mut().enumerate();
+        all.for_each(|(group, pieces)| {
+            let first = ivec2(group as i32 % groups, group as i32 / groups) * GROUP;
+            // Nobody else has it yet, or it is the empty one of all.
+            let pieces = Arc::make_mut(pieces);
+            let list = pieces.heights.par_iter_mut().enumerate();
+            list.for_each(|(i, heights)| {
+                let piece = first + ivec2(i as i32 % GROUP, i as i32 / GROUP);
+                if piece.cmpge(across).any() {
+                    return;
+                }
+                let mut shape = shape();
+                let between = |i: usize| half && (i % ROW % 2 == 1 || i / ROW % 2 == 1);
+                let mut new: Piece = std::array::from_fn(|i| {
+                    if between(i) {
+                        return 0.0;
+                    }
+                    let at = piece * PIECE + ivec2((i % ROW) as i32, (i / ROW) as i32);
+                    shape(at.as_vec2() * STEP as f32)
+                });
+                for i in (0..ROW * ROW).filter(|i| between(*i)) {
+                    let (x, y) = (i % ROW % 2, i / ROW % 2);
+                    let near = [(0, 0), (x, 0), (0, y), (x, y)];
+                    let sum: f32 = near
+                        .iter()
+                        .map(|(dx, dy)| new[i - x - y * ROW + (dx + dy * ROW) * 2])
+                        .sum();
+                    new[i] = sum / 4.0;
+                }
+                *heights = Arc::new(new);
+            });
+            // Pieces nobody has dug in are the same as by nature.
+            pieces.natural = pieces.heights.clone();
         });
-        // Tiles nobody has dug in are the same as by nature.
-        land.natural = land.heights.clone();
         land
     }
 
@@ -317,17 +413,18 @@ impl Terrain {
         if self.flat || lo.cmpgt(hi).any() {
             return;
         }
-        // A corner on the edge of a tile is also the last one of the tile before.
-        let first = (lo - 1).max(IVec2::ZERO) / TILE;
-        let last = (hi / TILE).min(self.across - 1);
+        // A corner on the edge of a piece is also the last one of the piece before.
+        let first = (lo - 1).max(IVec2::ZERO) / PIECE;
+        let last = (hi / PIECE).min(self.across - 1);
         for ty in first.y..=last.y {
             for tx in first.x..=last.x {
-                let corner = ivec2(tx, ty) * TILE;
-                let tile = (ty * self.across.x + tx) as usize;
-                let (heights, natural) = (&mut self.heights[tile], &mut self.natural[tile]);
+                let corner = ivec2(tx, ty) * PIECE;
+                let (group, piece) = self.locate(ivec2(tx, ty));
+                let group = Arc::make_mut(&mut self.groups[group]);
+                let (heights, natural) = (&mut group.heights[piece], &mut group.natural[piece]);
                 let (from, to) = (
                     (lo - corner).max(IVec2::ZERO),
-                    (hi - corner).min(IVec2::splat(TILE)),
+                    (hi - corner).min(IVec2::splat(PIECE)),
                 );
                 for y in from.y..=to.y {
                     for x in from.x..=to.x {
@@ -351,8 +448,9 @@ impl Terrain {
         if self.flat {
             return 0.0;
         }
-        let (tile, i) = self.find(x, y);
-        self.natural[tile][i] - self.heights[tile][i]
+        let (group, piece, i) = self.find(x, y);
+        let group = &self.groups[group];
+        group.natural[piece][i] - group.heights[piece][i]
     }
 
     /// Water stands only where the land was low by nature; a pit stays dry, and so does what was filled up.
@@ -361,10 +459,14 @@ impl Terrain {
         height < 0.0 && height + self.dug(x, y) < 0.0
     }
 
-    /// Tiles that this land does not share with the other.
+    /// Pieces that this land does not share with the other.
     #[cfg(test)]
     pub fn copied(&self, other: &Self) -> usize {
-        let both = self.heights.iter().zip(&other.heights);
+        let pieces = |land: &'_ Self| -> Vec<Arc<Piece>> {
+            let all = land.groups.iter().flat_map(|g| &g.heights);
+            all.cloned().collect()
+        };
+        let both = pieces(self).into_iter().zip(pieces(other));
         both.filter(|(a, b)| !Arc::ptr_eq(a, b)).count()
     }
 
@@ -512,10 +614,11 @@ impl Terrain {
             return 0.0;
         }
         let q = (p / STEP as f32).clamp(Vec2::ZERO, self.steps.as_vec2() - 0.001);
-        const SIDE: usize = TILE as usize;
+        const SIDE: usize = PIECE as usize;
         let (x, y) = (q.x as usize, q.y as usize);
         let f = q - vec2(x as f32, y as f32);
-        let tile = &*self.heights[y / SIDE * self.across.x as usize + x / SIDE];
+        let (group, piece) = self.locate(ivec2((x / SIDE) as i32, (y / SIDE) as i32));
+        let tile = &*self.groups[group].heights[piece];
         let row = y % SIDE * ROW + x % SIDE;
         let (a, b) = (tile[row], tile[row + 1]);
         let (c, d) = (tile[row + ROW], tile[row + ROW + 1]);
@@ -536,13 +639,22 @@ impl Terrain {
         .normalize()
     }
 
-    /// The step from this corner on has water in it that land units do not cross.
-    fn drowns(&self, s: IVec2) -> bool {
-        let lowest = [(0, 0), (1, 0), (0, 1), (1, 1)]
-            .map(|(dx, dy)| self.at_step(s.x + dx, s.y + dy))
-            .into_iter()
-            .fold(f32::MAX, f32::min);
-        lowest <= -FORD && self.dug(s.x, s.y) < 0.1
+    /// The ground of a chunk, which is just one piece.
+    fn ground_of(&self, chunk: IVec2) -> Ground<'_> {
+        const _: () = assert!(PIECE * STEP == CHUNK);
+        let (group, piece) = self.locate(chunk);
+        let group = &self.groups[group];
+        let (heights, natural) = (&group.heights[piece], &group.natural[piece]);
+        let (mut low, mut high) = (f32::MAX, f32::MIN);
+        for h in heights.iter() {
+            (low, high) = (low.min(*h), high.max(*h));
+        }
+        Ground {
+            heights,
+            natural,
+            dry: low > -FORD,
+            sunk: high < -FORD && Arc::ptr_eq(heights, natural),
+        }
     }
 
     /// What ships cannot use of a chunk: all the ground that is too high for the water to stop land units, and
@@ -552,10 +664,14 @@ impl Terrain {
         if self.flat {
             return bits;
         }
-        let per_chunk = CHUNK / STEP;
-        for sy in 0..per_chunk {
-            for sx in 0..per_chunk {
-                if !self.drowns(at * per_chunk + ivec2(sx, sy)) {
+        let ground = self.ground_of(at);
+        if ground.sunk {
+            bits = Some(Box::new([0; grid::CELLS / 64]));
+        }
+        let steps = if ground.sunk || ground.dry { 0 } else { PIECE };
+        for sy in 0..steps {
+            for sx in 0..steps {
+                if !ground.drowns(sx, sy) {
                     continue;
                 }
                 for y in 0..STEP {
@@ -576,19 +692,20 @@ impl Terrain {
     /// Blocked ground of a chunk: cliffs, deep water and the given footprints.
     pub fn ground(&self, at: IVec2, shapes: &[Shape]) -> Option<Box<Bits>> {
         let mut bits = None;
-        if !self.flat {
-            let per_chunk = CHUNK / STEP;
-            for sy in 0..per_chunk {
-                for sx in 0..per_chunk {
-                    let s = at * per_chunk + ivec2(sx, sy);
-                    let corners = [(0, 0), (1, 0), (0, 1), (1, 1)]
-                        .map(|(dx, dy)| self.at_step(s.x + dx, s.y + dy));
-                    let [a, b, c, d] = corners;
+        let ground = (!self.flat).then(|| self.ground_of(at));
+        if let Some(ground) = &ground
+            && ground.sunk
+        {
+            bits = Some(Box::new([u64::MAX; grid::CELLS / 64]));
+        } else if let Some(ground) = &ground {
+            for sy in 0..PIECE {
+                for sx in 0..PIECE {
+                    let [a, b, c, d] = ground.corners(sx, sy);
                     let across = (b - a).abs().max((d - c).abs());
                     let down = (c - a).abs().max((d - b).abs());
                     let slope = vec2(across, down).length() / STEP as f32;
                     let steep = slope > STEEP;
-                    let wet = self.drowns(s);
+                    let wet = !ground.dry && ground.drowns(sx, sy);
                     if !steep && !wet {
                         continue;
                     }
@@ -639,6 +756,32 @@ impl Terrain {
             }
         }
         None
+    }
+}
+
+/// Heights of a chunk, now and by nature, and what holds for all of it.
+struct Ground<'a> {
+    heights: &'a Arc<Piece>,
+    natural: &'a Arc<Piece>,
+    /// No water that land units do not cross.
+    dry: bool,
+    /// Nothing but such water.
+    sunk: bool,
+}
+
+impl Ground<'_> {
+    /// Heights at the corners of a step.
+    fn corners(&self, x: i32, y: i32) -> [f32; 4] {
+        let i = y as usize * ROW + x as usize;
+        let h = self.heights;
+        [h[i], h[i + 1], h[i + ROW], h[i + ROW + 1]]
+    }
+
+    /// The step has water in it that land units do not cross.
+    fn drowns(&self, x: i32, y: i32) -> bool {
+        let i = y as usize * ROW + x as usize;
+        let lowest = self.corners(x, y).into_iter().fold(f32::MAX, f32::min);
+        lowest <= -FORD && self.natural[i] - self.heights[i] < 0.1
     }
 }
 

@@ -2,6 +2,7 @@
 //! shelling a place, launching ICBMs, and what they learn. Ports `Stance`, `GroundFire.cs`, `Veterancy.cs`,
 //! `Conceal`, `IcbmLaunchSystem` and the EMP of `ProjectileSystem`.
 
+use super::Owners;
 use super::ammo::Ammo;
 use super::defence::Guards;
 use super::fight::{Fired, Gun, half_height, offshore};
@@ -15,9 +16,7 @@ use super::smoke::{self, Cloud, Smoke};
 use super::travel::{Mode, Order, Route};
 use super::units::{Class, DT, Domain, UnitKind};
 use super::weapons::{Flight, Pass, SLOTS, Warhead, Weapon, WeaponDef, layer};
-use super::{
-    Building, Events, Health, Height, Land, OWNERS, Pos, Relations, Sea, Seen, Shot, Unit, Vel,
-};
+use super::{Building, Events, Health, Height, Land, Pos, Relations, Sea, Seen, Shot, Unit, Vel};
 use crate::nav::Nav;
 use bevy::ecs::system::SystemParam;
 use bevy::math::{Vec2, Vec3Swizzles, vec3};
@@ -172,8 +171,8 @@ pub struct Tasks {
     /// Units and buildings an EMP has switched off, and until when.
     pub stunned: Vec<(Entity, u32)>,
     /// ICBMs of each side that are ready, and ticks until its next one is.
-    pub ready: [AtomicU32; OWNERS],
-    pub loading: [AtomicU32; OWNERS],
+    pub ready: super::Each<AtomicU32>,
+    pub loading: super::Each<AtomicU32>,
 }
 
 impl Tasks {
@@ -191,7 +190,7 @@ pub struct View {
     /// Places of what an EMP has switched off.
     pub stunned: Vec<Vec3>,
     /// ICBMs of each side that are ready, and ticks until the next one is.
-    pub icbms: [(u32, u32); OWNERS],
+    pub icbms: super::Each<(u32, u32)>,
 }
 
 impl View {
@@ -604,7 +603,7 @@ pub fn aftermath(
                     tasks.stunned.push((id, tick + STUNNED));
                 };
                 if let Some((all, unit)) = units.contiguous_iter().unwrap().next() {
-                    sight.around(p, reach, u8::MAX, u8::MAX, |spot| {
+                    sight.around(p, reach, Owners::MAX, u8::MAX, |spot| {
                         let row = spot.row as usize;
                         if !unit[row].kind.is_person() {
                             stun(all[row]);

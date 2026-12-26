@@ -2,7 +2,8 @@
 //! black, seen before is grey. The materials of land, water and buildings read it.
 
 use super::upload::Uploads;
-use crate::game::{Battle, PLAYER};
+use crate::game::Battle;
+use crate::sim::runner::SEEN;
 use crate::sim::vision::CELL;
 use bevy::asset::RenderAssetUsages;
 use bevy::pbr::{ExtendedMaterial, MaterialExtension};
@@ -16,7 +17,7 @@ const NEVER: u8 = 46;
 const ONCE: u8 = 130;
 const NOW: u8 = 255;
 /// Most cells of a map.
-const MOST: usize = 1024 * 1024;
+const MOST: i32 = 1024 * 1024;
 /// Words in front of the cells: three about the veil, the others about the weather.
 const HEAD: usize = 16;
 
@@ -50,7 +51,7 @@ impl FromWorld for Veil {
     fn from_world(world: &mut World) -> Self {
         let mut buffers = world.resource_mut::<Assets<ShaderBuffer>>();
         // Until the first state arrives there is one bright cell.
-        let mut words = vec![0u32; HEAD + MOST / 4];
+        let mut words = vec![0u32; HEAD + MOST as usize / 4];
         words[..3].copy_from_slice(&[1, 1, CELL.to_bits()]);
         words[HEAD] = u32::MAX;
         Self {
@@ -77,26 +78,28 @@ impl Veil {
 
 pub fn spread(battle: Res<Battle>, mut veil: ResMut<Veil>, mut uploads: ResMut<Uploads>) {
     let state = &battle.snapshot;
-    let size = state.cells.as_uvec2();
-    let count = (size.x * size.y) as usize;
-    if count == 0 || count > MOST || state.visible.len() < count {
+    let fog = &state.fog;
+    if fog.size == IVec2::ZERO {
         return;
     }
+    // On the largest maps a cell of the veil stands for several.
+    let mut coarse = 1;
+    while (fog.size / coarse).element_product() > MOST {
+        coarse *= 2;
+    }
+    let size = fog.size / coarse;
+    let count = size.element_product() as usize;
     let veil = &mut *veil;
     if veil.tick != state.tick || veil.goal.len() != count {
         veil.tick = state.tick;
-        let friends = state.relations.friends[PLAYER as usize];
-        veil.raw.clear();
-        let cells = state.visible[..count].iter().zip(&state.known);
-        veil.raw.extend(cells.map(|(visible, known)| {
-            if visible & friends != 0 {
-                NOW
-            } else if known & friends != 0 {
-                ONCE
-            } else {
-                NEVER
-            }
-        }));
+        fog.merged(coarse, &mut veil.raw);
+        for cell in &mut veil.raw {
+            *cell = match *cell {
+                c if c & SEEN != 0 => NOW,
+                0 => NEVER,
+                _ => ONCE,
+            };
+        }
         soften(&veil.raw, size.x as usize, &mut veil.goal);
     }
     if veil.first {
@@ -114,7 +117,11 @@ pub fn spread(battle: Res<Battle>, mut veil: ResMut<Veil>, mut uploads: ResMut<U
             now.saturating_sub(5).max(*goal)
         };
     }
-    veil.head[..3].copy_from_slice(&[size.x, size.y, CELL.to_bits()]);
+    veil.head[..3].copy_from_slice(&[
+        size.x as u32,
+        size.y as u32,
+        (CELL * coarse as f32).to_bits(),
+    ]);
     // The graphics card takes whole words only.
     let rest = &[0u8; 3][..count.next_multiple_of(4) - count];
     let head: &[u8] = bytemuck::cast_slice(&veil.head);

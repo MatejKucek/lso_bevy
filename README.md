@@ -45,8 +45,8 @@ applies to them. Many other models and textures are made from purchased packs. T
 | Sight, fog of war, radar, sonar, jamming; signs for far units, map in the corner | `src/sim/sight.rs`, `vision.rs` | [eyes](docs/parts/eyes.md) |
 | Targets, turrets, guns, missiles, artillery, armour table, all units and weapons with the numbers of C# | `src/sim/fight.rs`, `rounds.rs`, `weapons.rs`, `units.rs` | |
 | Kinds of ammunition, smoke, mines, missile defence, ICBMs, stances, experience | `src/sim/arms.rs`, `ammo.rs`, `mines.rs`, `defence.rs`, `smoke.rs` | [arms](docs/parts/arms.md) |
-| 66 steps of research, four regimes, war, peace, alliances, gifts, up to eight players | `src/sim/nation` | [nation](docs/parts/nation.md) |
-| The Earth and 13 other maps from 2 to 32 km, four climates: rivers, mountains, islands, forests, towns | `src/sim/maps.rs`, `earth.rs`, `relief.rs`, `city.rs`, `src/render/land.rs` | [maps](docs/parts/maps.md) |
+| 66 steps of research, four regimes, war, peace, alliances, gifts, up to 64 players | `src/sim/nation` | [nation](docs/parts/nation.md) |
+| The Earth and 14 other maps from 2 to 128 km, four climates: rivers, mountains, islands, forests, towns | `src/sim/maps.rs`, `earth.rs`, `relief.rs`, `city.rs`, `src/render/land.rs` | [maps](docs/parts/maps.md) |
 | Battle groups, fronts, operations, ferries, templates for bases, own unit designs | `src/sim/groups.rs`, `fronts.rs`, `operations.rs`, `ferry.rs`, `layouts.rs`, `designs.rs` | [command](docs/parts/command.md) |
 | Launch pads, satellites that see, burn, bomb or hunt, and their defence | `src/sim/orbital`, `src/game/orbital.rs` | [orbital](docs/parts/orbital.md) |
 | Goods, money, people, production, pits, workers and trucks | `src/sim/economy.rs`, `work.rs`, `pit.rs` | below |

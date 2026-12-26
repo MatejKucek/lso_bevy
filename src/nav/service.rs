@@ -8,6 +8,7 @@ use bevy::math::{IVec2, Vec2};
 use bevy::platform::collections::HashMap;
 use bevy::prelude::Resource;
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::hash::Hash;
 use std::sync::atomic::{
     AtomicU32,
@@ -59,6 +60,11 @@ struct Entry<K, T> {
     state: State<T>,
     used: AtomicU32,
     turn: u32,
+    /// How often the map had changed when it was asked for.
+    asked: u32,
+    /// The chunks it leads through lie between these two.
+    lo: IVec2,
+    hi: IVec2,
 }
 
 struct Store<K, T> {
@@ -77,7 +83,7 @@ impl<K: Copy + Eq + Hash, T> Store<K, T> {
     }
 
     /// The slot of `key`, and whether the result still has to be made.
-    fn request(&mut self, key: K, tick: u32) -> (Slot, bool) {
+    fn request(&mut self, key: K, tick: u32, asked: u32) -> (Slot, bool) {
         if let Some(&slot) = self.of.get(&key) {
             self.entries[slot.index as usize].used.store(tick, Relaxed);
             return (slot, false);
@@ -88,12 +94,16 @@ impl<K: Copy + Eq + Hash, T> Store<K, T> {
                 state: State::Failed,
                 used: AtomicU32::new(0),
                 turn: 0,
+                asked: 0,
+                lo: IVec2::ZERO,
+                hi: IVec2::MAX,
             });
             self.entries.len() as u32 - 1
         });
         let entry = &mut self.entries[index as usize];
         entry.key = Some(key);
         entry.state = State::Working;
+        entry.asked = asked;
         entry.used.store(tick, Relaxed);
         let slot = Slot {
             index,
@@ -112,22 +122,33 @@ impl<K: Copy + Eq + Hash, T> Store<K, T> {
         Some(&entry.state)
     }
 
-    fn finish(&mut self, slot: Slot, result: Option<T>) {
+    /// The place of a result that has just been made, if somebody still wants it.
+    fn wanted(&mut self, slot: Slot) -> Option<&mut Entry<K, T>> {
         let entry = &mut self.entries[slot.index as usize];
-        if entry.turn == slot.turn {
+        (entry.turn == slot.turn).then_some(entry)
+    }
+
+    fn finish(&mut self, slot: Slot, result: Option<T>) {
+        if let Some(entry) = self.wanted(slot) {
             entry.state = result.map_or(State::Failed, State::Ready);
         }
     }
 
-    fn drop_where(&mut self, gone: impl Fn(&K, &State<T>, u32) -> bool) {
-        for (index, entry) in self.entries.iter_mut().enumerate() {
-            let Some(key) = entry.key else { continue };
-            if gone(&key, &entry.state, entry.used.load(Relaxed)) {
-                entry.key = None;
-                entry.state = State::Failed;
-                entry.turn += 1;
-                self.of.remove(&key);
-                self.free.push(index as u32);
+    fn drop(&mut self, index: usize) {
+        let entry = &mut self.entries[index];
+        if let Some(key) = entry.key.take() {
+            entry.state = State::Failed;
+            entry.turn += 1;
+            self.of.remove(&key);
+            self.free.push(index as u32);
+        }
+    }
+
+    fn drop_where(&mut self, gone: impl Fn(&K, &Entry<K, T>) -> bool) {
+        for index in 0..self.entries.len() {
+            let entry = &self.entries[index];
+            if entry.key.is_some_and(|key| gone(&key, entry)) {
+                self.drop(index);
             }
         }
     }
@@ -163,7 +184,13 @@ pub struct Nav {
     pub tick: u32,
     pub paths_made: u64,
     pub flows_made: u64,
+    /// How often the map has changed, and where it did so lately.
+    changes: u32,
+    recent: VecDeque<(IVec2, IVec2)>,
 }
+
+/// Changes that are remembered for the sake of searches that run meanwhile.
+const RECENT: usize = 512;
 
 impl Nav {
     pub fn new(map: NavMap, threads: usize, repeatable: bool) -> Self {
@@ -179,6 +206,8 @@ impl Nav {
             tick: 1,
             paths_made: 0,
             flows_made: 0,
+            changes: 0,
+            recent: VecDeque::new(),
         }
     }
 
@@ -189,10 +218,10 @@ impl Nav {
         if self.tick.is_multiple_of(32) {
             let old = self.tick.saturating_sub(IDLE_TICKS);
             if self.flows.of.len() > KEEP_FLOWS {
-                self.flows.drop_where(|_, _, used| used < old);
+                self.flows.drop_where(|_, e| e.used.load(Relaxed) < old);
             }
             if self.paths.of.len() > KEEP_PATHS {
-                self.paths.drop_where(|_, _, used| used < old);
+                self.paths.drop_where(|_, e| e.used.load(Relaxed) < old);
             }
         }
     }
@@ -203,7 +232,7 @@ impl Nav {
             match item {
                 Done::Path(slot, steps) => {
                     self.paths_made += 1;
-                    self.paths.finish(slot, steps);
+                    self.arrive(slot, steps);
                 }
                 Done::Flow(slot, flow) => {
                     self.flows_made += 1;
@@ -211,6 +240,36 @@ impl Nav {
                 }
             }
         }
+    }
+
+    /// A route is there. The map may have changed while it was looked for: then it only counts if it does not lead
+    /// through any of the changes, and whoever wants it asks again if it does.
+    fn arrive(&mut self, slot: Slot, steps: Option<Vec<Step>>) {
+        let map = &self.map;
+        let Some(entry) = self.paths.wanted(slot) else {
+            return;
+        };
+        let missed = (self.changes - entry.asked) as usize;
+        let holds = match &steps {
+            _ if missed == 0 => true,
+            Some(steps) if missed <= self.recent.len() => {
+                let since = self.recent.range(self.recent.len() - missed..);
+                let mut places = steps.iter().map(|s| map.place(s.chunk));
+                let since: Vec<_> = since.collect();
+                !places.any(|at| since.iter().any(|(lo, hi)| within(at, *lo, *hi)))
+            }
+            _ => false,
+        };
+        if !holds {
+            self.paths.drop(slot.index as usize);
+            return;
+        }
+        if let Some(steps) = &steps {
+            let places = || steps.iter().map(|s| map.place(s.chunk));
+            entry.lo = places().fold(IVec2::MAX, IVec2::min);
+            entry.hi = places().fold(IVec2::MIN, IVec2::max);
+        }
+        self.paths.finish(slot, steps);
     }
 
     /// In a repeatable run, waits for everything that was asked for.
@@ -261,7 +320,9 @@ impl Nav {
             return NONE;
         };
         let near = goal.as_ivec2() / 16;
-        let (slot, new) = self.paths.request(PathKey { from, to, near }, self.tick);
+        let (slot, new) = self
+            .paths
+            .request(PathKey { from, to, near }, self.tick, self.changes);
         if new {
             let map = self.map.clone();
             self.run(move |s| Done::Path(slot, path::find(&map, start, goal, &mut s.path)));
@@ -270,30 +331,49 @@ impl Nav {
     }
 
     pub fn request_flow(&mut self, key: FlowKey) -> Slot {
-        let (slot, new) = self.flows.request(key, self.tick);
+        let (slot, new) = self.flows.request(key, self.tick, self.changes);
         if new {
-            let chunk = self.map.shared_chunk(key.chunk);
+            let chunk = self.map.shared_chunk(key.chunk).clone();
             self.run(move |s| Done::Flow(slot, flow::flood(&chunk, key.target, &mut s.flow)));
         }
         slot
     }
 
     /// Puts the changed map to use. Routes and flow fields stay where they do not touch the change.
-    pub fn replace_map(&mut self, map: NavMap, min: Vec2, max: Vec2) {
-        let (lo, hi) = map.chunks_touching(min, max);
+    pub fn replace_map(&mut self, map: NavMap, places: &[(Vec2, Vec2)]) {
+        let touching = |(min, max): &(Vec2, Vec2)| map.chunks_touching(*min, *max);
+        let places: Vec<(IVec2, IVec2)> = places.iter().map(touching).collect();
         self.map = Arc::new(map);
-        let width = self.map.chunks.x as u32;
+        for place in &places {
+            self.changes += 1;
+            if self.recent.len() == RECENT {
+                self.recent.pop_front();
+            }
+            self.recent.push_back(*place);
+        }
+        let map = self.map.clone();
         let changed = |chunk: u32| {
-            let at = IVec2::new((chunk % width) as i32, (chunk / width) as i32);
-            at.cmpge(lo).all() && at.cmple(hi).all()
+            let at = map.place(chunk);
+            places.iter().any(|(lo, hi)| within(at, *lo, *hi))
         };
-        self.paths.drop_where(|_, state, _| match state {
-            State::Ready(steps) => steps.iter().any(|s| changed(s.chunk)),
-            // Searches still running use the old map, and what failed on it may work now.
-            State::Working | State::Failed => true,
+        self.paths.drop_where(|_, entry| match &entry.state {
+            State::Ready(steps) => {
+                let near = |(lo, hi): &(IVec2, IVec2)| {
+                    entry.lo.cmple(*hi).all() && entry.hi.cmpge(*lo).all()
+                };
+                places.iter().any(near) && steps.iter().any(|s| changed(s.chunk))
+            }
+            // Whether it still counts is seen when it is there.
+            State::Working => false,
+            // What failed on the old map may work now.
+            State::Failed => true,
         });
-        self.flows.drop_where(|key, _, _| changed(key.chunk));
+        self.flows.drop_where(|key, _| changed(key.chunk));
     }
+}
+
+fn within(at: IVec2, lo: IVec2, hi: IVec2) -> bool {
+    at.cmpge(lo).all() && at.cmple(hi).all()
 }
 
 /// Flow field that leads through `step`.

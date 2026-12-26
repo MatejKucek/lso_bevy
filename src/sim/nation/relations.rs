@@ -163,7 +163,7 @@ pub fn answer(
         return;
     }
     nations.offers.retain(|o| nav.tick < o.tick + STANDS);
-    let mut strength = stats.units;
+    let mut strength = stats.units.0;
     buildings
         .iter()
         .for_each(|b| strength[b.owner as usize] += 8);

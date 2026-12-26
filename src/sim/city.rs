@@ -42,7 +42,7 @@ pub struct City {
 /// Middle and radius of each town of a map.
 pub fn towns(choice: &Choice) -> Vec<(Vec2, f32)> {
     match choice.map().style {
-        Style::World => return super::earth::cities(choice.extent()),
+        Style::World => return super::earth::cities(choice.extent(), choice.most_players()),
         Style::Metropolis => {}
         _ => return Vec::new(),
     }
@@ -197,14 +197,15 @@ pub fn crumble(
     }
     let stand = city.houses.iter().filter(|h| h.health > 0.0);
     land.fixed = stand.map(|h| h.frame.shape()).collect();
+    let mut opened = Vec::new();
     for i in fallen {
         let House { frame, height, .. } = city.houses[i];
         land.cover(frame, height, false);
-        let (min, max) = frame.bounds();
-        land.changed(&mut nav, min, max);
-        land.sea_changed(&mut sea, min, max);
+        opened.push(frame.bounds());
         city.fallen += 1;
     }
+    land.changed_at(&mut nav, &opened);
+    land.sea_changed_at(&mut sea, &opened);
 }
 
 #[cfg(test)]

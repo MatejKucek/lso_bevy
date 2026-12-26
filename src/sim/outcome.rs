@@ -1,5 +1,6 @@
 //! Who is still in the match (`Surrender.cs`): a side without buildings is out, and who gives up loses all he has.
 
+use super::Owners;
 use super::maps::Choice;
 use super::{Building, Health, OWNERS, Relations, Unit};
 use crate::nav::Nav;
@@ -11,14 +12,14 @@ pub struct Outcome {
     /// Somebody can win; not so in battles that only show armies.
     pub counts: bool,
     /// Bits of the owners that have ever had a building or a unit, and of those that are out.
-    pub played: u8,
-    pub out: u8,
+    pub played: Owners,
+    pub out: Owners,
     /// Owners that have given up and whose things still have to go.
-    leaving: u8,
+    leaving: Owners,
     /// Owners that have had a building.
-    based: u8,
+    based: Owners,
     /// Owners who have won, once nobody is left to fight.
-    pub winners: u8,
+    pub winners: Owners,
 }
 
 impl Outcome {
@@ -200,10 +201,14 @@ impl Setup {
     }
 
     pub fn owners(&self) -> impl Iterator<Item = usize> {
-        (0..OWNERS).filter(|o| self.seats[*o] != Seat::Empty)
+        (0..OWNERS).filter(|o| self.plays(*o))
     }
 
-    /// The base of this owner.
+    pub fn plays(&self, owner: usize) -> bool {
+        self.seats[owner] != Seat::Empty
+    }
+
+    /// The base of this owner, who has to have a place on the map (`fit`).
     pub fn home(&self, owner: usize) -> Vec2 {
         self.map.seats(self.seed)[usize::from(self.places[owner])]
     }
@@ -213,7 +218,7 @@ impl Setup {
     pub fn bases(&self) -> Vec<Vec2> {
         let seats = self.map.seats(self.seed);
         let taken = |place: &usize| self.owner_at(*place).is_some();
-        (0..OWNERS).filter(taken).map(|i| seats[i]).collect()
+        (0..seats.len()).filter(taken).map(|i| seats[i]).collect()
     }
 
     /// Who begins at this place.
@@ -224,6 +229,9 @@ impl Setup {
 
     /// Lets an owner begin at this place, and whoever had it at his.
     pub fn take(&mut self, owner: usize, place: usize) {
+        if !self.plays(owner) || place >= self.map.most_players() {
+            return;
+        }
         let old = self.places[owner];
         if let Some(other) = self.places.iter().position(|p| usize::from(*p) == place) {
             self.places[other] = old;
@@ -242,7 +250,7 @@ impl Setup {
 
     /// Somebody plays, and not everybody is on the same side.
     pub fn can_start(&self) -> bool {
-        let all = self.owners().fold(0, |bits, o| bits | 1u8 << o);
+        let all = self.owners().fold(0 as Owners, |bits, o| bits | 1 << o);
         let relations = self.relations();
         self.owners().any(|o| relations.enemies(o as u8) & all != 0)
     }

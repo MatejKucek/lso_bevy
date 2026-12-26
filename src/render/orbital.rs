@@ -96,7 +96,7 @@ impl Parts<'_> {
             let Some(b) = state.building(pad.id) else {
                 continue;
             };
-            if friends >> pad.owner & 1 != 0 || state.visible_to(friends, b.at) {
+            if friends >> pad.owner & 1 != 0 || state.fog.sees(b.at) {
                 let foot = vec3(b.at.x, terrain.top(b.at) + PAD_HEIGHT, b.at.y);
                 self.upright(foot, pad.owner, eye, lists);
             }
@@ -112,7 +112,7 @@ impl Parts<'_> {
             let at = vec3(p.x, ALTITUDE, p.y);
             // A laser is seen by everybody who sees what it burns.
             let burns = sat.beam.map(|b| b.0);
-            let seen = |to: Vec2| friends >> sat.owner & 1 != 0 || state.visible_to(friends, to);
+            let seen = |to: Vec2| friends >> sat.owner & 1 != 0 || state.fog.sees(to);
             if let Some(to) = burns.filter(|to| seen(*to)) {
                 self.beam(
                     at,

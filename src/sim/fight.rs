@@ -1,6 +1,7 @@
 //! Finding targets, aiming, firing and dying. Ports the core of `AcquireSystem`, `FireSystem` and
 //! `DamageSystem`. Bullets and shells of guns hit at once; everything else becomes a round of `rounds`.
 
+use super::Owners;
 use super::air;
 use super::ammo::Ammo;
 use super::arms::{self, Arms, SHARPER, Stance, Strike, Tasks};
@@ -218,7 +219,7 @@ struct Aim {
     armor: Armor,
     layer: u8,
     owner: u8,
-    seen: u8,
+    seen: Owners,
     velocity: Vec2,
 }
 
@@ -576,7 +577,7 @@ pub fn aim_and_fire(
         }
         None => (&[], &[], &[], &[], &[], &[], &[], &[]),
     };
-    for (ready, loading) in tasks.ready.iter().zip(&tasks.loading) {
+    for (ready, loading) in tasks.ready.iter().zip(tasks.loading.iter()) {
         ready.store(0, Relaxed);
         loading.store(u32::MAX, Relaxed);
     }
@@ -828,9 +829,10 @@ pub fn bury(
             commands.entity(all[row]).despawn();
         }
     }
-    stats.units = count;
+    stats.units.0 = count;
     let killers = sight.building_killer.iter();
     let damages = sight.building_damage.iter().zip(killers);
+    let (mut opened, mut opened_at_sea) = (Vec::new(), Vec::new());
     for (stand, (damage, killer)) in sight.standing.iter().zip(damages) {
         let damage = damage.swap(0, Relaxed);
         let Ok((mut building, mut health)) = buildings.get_mut(stand.id) else {
@@ -854,12 +856,14 @@ pub fn bury(
         if building.roofed {
             land.roof(&building, false);
         }
-        let (min, max) = building.frame().bounds();
-        land.changed(&mut nav, min, max);
+        let bounds = building.frame().bounds();
+        opened.push(bounds);
         if building.kind.def().site != Site::Land {
-            land.sea_changed(&mut sea, min, max);
+            opened_at_sea.push(bounds);
         }
     }
+    land.changed_at(&mut nav, &opened);
+    land.sea_changed_at(&mut sea, &opened_at_sea);
     for (killer, points) in lessons.drain(..) {
         if let Some(id) = Entity::try_from_bits(killer)
             && let Ok((.., mut health, _, _, _, mut arms)) = units.get_mut(id)

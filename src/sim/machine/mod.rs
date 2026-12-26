@@ -132,7 +132,7 @@ impl Mind {
 
 #[derive(Resource, Default)]
 pub struct Machine {
-    pub minds: [Option<Box<Mind>>; OWNERS],
+    pub minds: super::Each<Option<Box<Mind>>>,
 }
 
 /// Lets every mind take its next step.
@@ -146,7 +146,9 @@ pub fn think(mut machine: ResMut<Machine>, view: View, mut inbox: ResMut<Inbox>)
         let mind = place.get_or_insert_with(|| Box::new(Mind::new(owner as u8, &view)));
         let every = mind.traits.every;
         // The first look comes at once, so that nobody loses the start to where he sits.
-        let step = (tick + owner as u32 * every / OWNERS as u32) % every;
+        // Neighbours in the list are far apart in time, so that few players take turns as evenly as many.
+        let turn = (owner as u32).reverse_bits() >> (32 - OWNERS.ilog2());
+        let step = (tick + turn * every / OWNERS as u32) % every;
         if mind.senses.tick == 0 {
             mind.look(&view);
             continue;

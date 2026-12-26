@@ -4,11 +4,10 @@
 //!
 //! Every step only reads what the step before has left, so the same number gives the same land on every machine.
 
-use super::OWNERS;
 use super::city::towns;
 use super::earth::{self, Earth};
 use super::maps::{Choice, Clime, Style};
-use super::terrain::{COVER, Cover, Terrain, layers, ridges, smooth};
+use super::terrain::{COVER, Cover, Layers, Terrain, layers, ridges, smooth};
 use bevy::math::{IVec2, Vec2, Vec3, ivec2, vec2};
 use rayon::prelude::*;
 use std::cmp::Reverse;
@@ -30,11 +29,25 @@ pub fn make(choice: &Choice, seed: u32, bases: &[Vec2]) -> Terrain {
     let form = Form::new(choice, seed, bases);
     let size = choice.extent();
     // Water and stones are followed on a grid that keeps the work bearable on the largest maps.
-    let cell = if choice.size > 16 { 32.0 } else { 16.0 };
-    let mut grid = Grid::new(size, cell, |p| form.height(p));
+    let cell = match choice.extent().element_product().sqrt() as i32 / 1024 {
+        ..=16 => 16.0,
+        17..=64 => 32.0,
+        _ => 64.0,
+    };
+    let plains =
+        (form.style == Style::Plains).then(|| Terrain::hills(choice.chunks(), bases, 0.0, seed));
+    let mut grid = Grid::new(size, cell, |p| match &plains {
+        Some(height) => height(p),
+        None => form.height(p),
+    });
     let mut flow = grid.coarse();
     let before = flow.heights.clone();
-    let rounds = if choice.size > 8 { 30 } else { 45 };
+    let huge = choice.size > 64;
+    let rounds = match choice.size {
+        ..=8 => 45,
+        _ if huge => 15,
+        _ => 30,
+    };
     let courses = rain(&mut flow, rounds, form.cuts);
     flow.heights
         .iter_mut()
@@ -53,6 +66,8 @@ pub fn make(choice: &Choice, seed: u32, bases: &[Vec2]) -> Terrain {
                 flow.at(middle + d)
             });
             four.sum::<f32>() * 0.25
+        } else if form.style == Style::Isthmus {
+            (flow.at(p) + flow.at(size - p)) * 0.5
         } else {
             flow.at(p)
         };
@@ -72,8 +87,10 @@ pub fn make(choice: &Choice, seed: u32, bases: &[Vec2]) -> Terrain {
     if form.style == Style::World {
         // By land only on the same continent.
         let seats = choice.seats(seed);
-        for continent in [0, 2, 7].map(earth::continent) {
-            let there = |b: &&Vec2| continent.iter().any(|i| seats[*i] == **b);
+        let starts = earth::starts(seats.len());
+        for land in [earth::AMERICA, earth::OLD_WORLD, earth::AUSTRALIA] {
+            let on = |seat: usize| starts[seat].3 == land;
+            let there = |b: &&Vec2| (0..seats.len()).any(|i| on(i) && seats[i] == **b);
             let bases: Vec<Vec2> = bases.iter().filter(there).copied().collect();
             connect(&mut grid, &mut calm, &bases);
         }
@@ -81,13 +98,18 @@ pub fn make(choice: &Choice, seed: u32, bases: &[Vec2]) -> Terrain {
         connect(&mut grid, &mut calm, bases);
     }
     let dunes = choice.clime == Clime::Desert && form.style != Style::World;
-    let land = Terrain::from_heights(choice.chunks(), |p| {
-        let h = grid.smooth_at(p);
+    let height = |p: Vec2, last: &mut _, fine: &mut Layers<3>| {
+        let h = grid.smooth_at(p, last);
+        // Nobody sees the ground of the deep sea.
+        if h < HIDDEN {
+            return h;
+        }
         let slope = grid.slope(p);
         let still = 1.0 - calm.at(p);
         // The finest forms: rough on the slopes, hardly anything where one builds.
-        let rough = (0.5 + 5.0 * smooth(0.12, 0.7, slope)) * still * smooth(0.5, 5.0, h.abs());
-        let h = h + layers(p / 47.0, 3, seed.wrapping_add(900)) * rough;
+        let rough = (0.5 + 5.0 * smooth(0.12, 0.7, slope)) * still;
+        let rough = rough * smooth(0.5, 5.0, h.abs()) * smooth(HIDDEN, HIDDEN + 6.0, h);
+        let h = h + fine.at(p / 47.0) * rough;
         if !dunes || h < 4.0 {
             return h;
         }
@@ -96,6 +118,12 @@ pub fn make(choice: &Choice, seed: u32, bases: &[Vec2]) -> Terrain {
         let there = smooth(0.0, 0.3, layers(p / 1300.0, 2, seed.wrapping_add(950)));
         let wave = (p.dot(vec2(0.8, 0.6)) / 58.0 + sway * 7.0).sin() * 0.5 + 0.5;
         h + wave * wave * 7.0 * there * still * smooth(0.45, 0.2, slope) * smooth(4.0, 9.0, h)
+    };
+    let land = Terrain::from_pieces(choice.chunks(), huge, || {
+        let mut last = (IVec2::MIN, [[0.0; 4]; 4]);
+        let mut fine = Layers::new(seed.wrapping_add(900));
+        let height = &height;
+        move |p| height(p, &mut last, &mut fine)
     });
     // Woods keep as far from a town as from a base.
     let mut open: Vec<Vec2> = bases.to_vec();
@@ -129,7 +157,7 @@ pub fn climes(choice: &Choice, seed: u32, count: IVec2) -> Vec<Vec3> {
         let one = choice.clime.numbers().0;
         return all.map(|_| one).collect();
     }
-    let earth = Earth::new(choice.extent(), seed);
+    let earth = Earth::new(choice.extent(), seed, choice.most_players());
     let step = choice.extent() / count.as_vec2();
     all.map(|i| {
         let c = ivec2(i % count.x, i / count.x);
@@ -211,22 +239,21 @@ impl Grid {
         a + (b - a) * f.y
     }
 
-    /// Without corners, through all the given heights.
-    fn smooth_at(&self, p: Vec2) -> f32 {
+    /// Without corners, through all the given heights. `last` are those around the last place, which mostly are the
+    /// same again.
+    fn smooth_at(&self, p: Vec2, last: &mut (IVec2, [[f32; 4]; 4])) -> f32 {
         let (c, f) = self.split(p);
+        if last.0 != c {
+            let row = |y| std::array::from_fn(|x| self.get(c + ivec2(x as i32 - 1, y as i32 - 1)));
+            *last = (c, std::array::from_fn(row));
+        }
         let curve = |v: [f32; 4], t: f32| {
             let [a, b, c, d] = v;
             b + 0.5
                 * t
                 * (c - a + t * (2.0 * a - 5.0 * b + 4.0 * c - d + t * (3.0 * (b - c) + d - a)))
         };
-        let row = |y: i32| {
-            curve(
-                std::array::from_fn(|x| self.get(c + ivec2(x as i32 - 1, y))),
-                f.x,
-            )
-        };
-        curve(std::array::from_fn(|y| row(y as i32 - 1)), f.y)
+        curve(last.1.map(|row| curve(row, f.x)), f.y)
     }
 
     fn slope(&self, p: Vec2) -> f32 {
@@ -257,8 +284,40 @@ impl Grid {
     }
 }
 
+/// Below this the sea hides its ground.
+const HIDDEN: f32 = -24.0;
 /// How far from the middle the bases of the maps that are round lie, as a share of the side.
 pub const RING: f32 = 0.37;
+/// Between the middles of two islands, if there are more than eight.
+pub const ISLE: f32 = 1150.0;
+/// Radius of the smallest island on which a base has room.
+const LEAST_ISLE: f32 = 430.0;
+
+/// A line on which the land stays open.
+pub(super) struct Lane {
+    line: Vec<Vec2>,
+    lo: Vec2,
+    hi: Vec2,
+}
+
+impl Lane {
+    pub(super) fn new(line: Vec<Vec2>) -> Self {
+        let lo = line.iter().fold(Vec2::MAX, |a, b| a.min(*b));
+        let hi = line.iter().fold(Vec2::MIN, |a, b| a.max(*b));
+        Self { line, lo, hi }
+    }
+}
+
+/// How far the nearest of them is, if that is less than `most`. There can be many, but only few are near.
+pub(super) fn nearest_lane(lanes: &[Lane], p: Vec2, most: f32) -> f32 {
+    lanes.iter().fold(most, |least, lane| {
+        if p.distance_squared(p.clamp(lane.lo, lane.hi)) >= least * least {
+            least
+        } else {
+            least.min(distance_to_line(p, &lane.line))
+        }
+    })
+}
 
 /// The large forms of one map.
 struct Form<'a> {
@@ -272,7 +331,10 @@ struct Form<'a> {
     /// Middle and radius of each.
     towns: Vec<(Vec2, f32)>,
     /// Lines from each base to the middle that stay open.
-    lanes: Vec<Vec<Vec2>>,
+    lanes: Vec<Lane>,
+    /// The middle of each island and its radius, and the radius of the volcano.
+    isles: Vec<(Vec2, f32)>,
+    peak: f32,
     /// Below this the first layer is water, and above that there can be mountains.
     sea: f32,
     peaks: f32,
@@ -321,16 +383,20 @@ impl<'a> Form<'a> {
         let lanes = bases
             .iter()
             .map(|base| {
-                let way = middle - *base;
+                let way = toward(bases, *base, middle) - *base;
                 let across = way.perp() * 0.16;
                 let line = (0..=20).map(|i| {
                     let t = i as f32 / 20.0;
                     let bow = (t * 7.0 + 0.6).sin() * (t * std::f32::consts::PI).sin();
                     *base + way * t + across * bow
                 });
-                line.collect()
+                Lane::new(line.collect())
             })
             .collect();
+        let (isles, peak) = match style {
+            Style::Islands => isles(choice, seed, bases),
+            _ => (Vec::new(), 0.0),
+        };
         let (water, mountains) = match style {
             Style::Natural => (choice.water.min(3), choice.mountains.min(3)),
             Style::Quad => (1, 2),
@@ -342,10 +408,12 @@ impl<'a> Form<'a> {
             side,
             size,
             seed,
-            earth: (style == Style::World).then(|| Earth::new(size, seed)),
+            earth: (style == Style::World).then(|| Earth::new(size, seed, choice.most_players())),
             bases,
             towns: towns(choice),
             lanes,
+            isles,
+            peak,
             sea: f32::MIN,
             peaks: f32::MAX,
             hills: [14.0, 24.0, 38.0, 52.0][usize::from(mountains)],
@@ -377,6 +445,10 @@ impl<'a> Form<'a> {
     fn noise(&self, p: Vec2, wave: f32, octaves: u32, salt: u32) -> f32 {
         let seed = self.seed.wrapping_mul(7919).wrapping_add(salt * 16);
         let one = |p: Vec2| layers(p / wave + salt as f32 * 3.7, octaves, seed);
+        if self.style == Style::Isthmus {
+            let d = p - self.side * 0.5;
+            return (one(d) + one(-d)) * std::f32::consts::FRAC_1_SQRT_2;
+        }
         if self.style != Style::Quad {
             return one(p);
         }
@@ -391,6 +463,10 @@ impl<'a> Form<'a> {
 
     fn crests(&self, p: Vec2, wave: f32, salt: u32) -> f32 {
         let seed = self.seed.wrapping_mul(7919).wrapping_add(salt * 16);
+        if self.style == Style::Isthmus {
+            let d = (p - self.side * 0.5) / wave;
+            return ridges(d, 7, seed).max(ridges(-d, 7, seed));
+        }
         if self.style != Style::Quad {
             return ridges(p / wave, 7, seed);
         }
@@ -427,6 +503,9 @@ impl<'a> Form<'a> {
             // What bends the lines must turn with the quarters: outwards and around the middle.
             let d = (p - self.side * 0.5).normalize_or_zero();
             d * warp.x + d.perp() * warp.y
+        } else if self.style == Style::Isthmus {
+            // The same way round on both halves.
+            warp * if p.x > p.y { 1.0 } else { -1.0 } * smooth(0.0, 900.0, (p.x - p.y).abs())
         } else {
             warp
         };
@@ -440,6 +519,7 @@ impl<'a> Form<'a> {
             Style::Alpine => self.alpine(p, q),
             Style::Fjords => self.fjords(p, q),
             Style::Caldera => self.caldera(p, q),
+            Style::Isthmus => self.isthmus(p, q),
             _ => self.natural(p, q),
         };
         if self.style == Style::Islands || self.style == Style::Strait || h < 0.0 {
@@ -452,9 +532,8 @@ impl<'a> Form<'a> {
 
     /// How much a place has to stay open: 1 near a base or on the way to the middle.
     fn open(&self, p: Vec2) -> f32 {
-        let lane = self.lanes.iter().map(|l| distance_to_line(p, l));
-        let lane = lane.fold(f32::MAX, f32::min);
         let wide = (self.side * 0.02).clamp(60.0, 220.0);
+        let lane = nearest_lane(&self.lanes, p, wide + 420.0);
         let lane = 1.0 - smooth(wide, wide + 420.0, lane);
         let base = 1.0 - smooth(450.0, 1050.0, self.away_from_bases(p));
         let town = self
@@ -535,13 +614,14 @@ impl<'a> Form<'a> {
 
     fn islands(&self, p: Vec2, q: Vec2) -> f32 {
         let middle = Vec2::splat(self.side * 0.5);
-        let home = (self.side * 0.105).clamp(430.0, 1500.0);
         let bent = q + vec2(self.noise(p, 420.0, 4, 8), self.noise(p, 420.0, 4, 9)) * 170.0;
         // Metres from the shore of each island, below 0 at sea. Around a base nothing is bent.
         let mut inland = f32::MIN;
-        for i in 0..OWNERS {
-            let seat =
-                middle + Vec2::from_angle((i as f32 / 8.0 + 0.0625) * TAU) * self.side * RING;
+        for (seat, home) in self.isles.iter().copied() {
+            // No bend brings it closer than this.
+            if inland > f32::MIN && home + 700.0 - p.distance(seat) < inland {
+                continue;
+            }
             let near = self.bases.iter().any(|b| b.distance(seat) < 1.0);
             // On the smallest map there is only room for those of the players.
             if !near && self.side < 3000.0 {
@@ -554,9 +634,11 @@ impl<'a> Form<'a> {
             };
             inland = inland.max(home * if near { 1.0 } else { 0.8 } - place.distance(seat));
         }
-        let peak = (self.side * 0.15).min(self.side * RING - home - 250.0);
+        let peak = self.peak;
         let high = peak - bent.distance(middle);
-        inland = inland.max(high);
+        if peak > 0.0 {
+            inland = inland.max(high);
+        }
         if inland < 0.0 {
             return (inland * 0.1).max(-28.0) - 2.0 * (1.0 - (inland / 20.0).exp());
         }
@@ -565,7 +647,7 @@ impl<'a> Form<'a> {
         let hills =
             (self.noise(q, 600.0, 6, 6) * 70.0 + 22.0).max(0.0) * smooth(40.0, 350.0, inland);
         // A cone with a hole in its top.
-        let far = 1.0 - (high / peak).clamp(0.0, 1.0);
+        let far = 1.0 - (high / peak.max(1.0)).clamp(0.0, 1.0);
         let tall = (peak * 0.35).min(420.0);
         let cone = (1.0 - far).powf(1.35) * tall;
         let crater = (1.0 - smooth(0.05, 0.17, far)) * tall * 0.3;
@@ -612,8 +694,7 @@ impl<'a> Form<'a> {
         let turn = away.to_angle();
         let sway = (turn * 5.0 + (self.seed % 31) as f32).sin() * 0.02 + (turn * 9.0).sin() * 0.012;
         let ring = (away.length() - self.side * (RING + sway)).abs();
-        let lanes = self.lanes.iter().map(|l| distance_to_line(p, l));
-        let lane = lanes.fold(ring, f32::min) + self.noise(p, 300.0, 3, 14) * 90.0;
+        let lane = nearest_lane(&self.lanes, p, ring) + self.noise(p, 300.0, 3, 14) * 90.0;
         let base = 1.0 - smooth(COURT + 40.0, COURT + 330.0, self.away_from_bases(p));
         base.max(1.0 - smooth(wide, wide * 2.2 + 90.0, lane))
     }
@@ -700,12 +781,160 @@ impl<'a> Form<'a> {
         beach + hills * smooth(0.13, 0.17, far) * (1.0 - free * 0.6) + (rim + lava) * (1.0 - free)
     }
 
+    /// Two lands that meet in the middle, each the other one turned around (after "Supreme Isthmus" of Beyond All
+    /// Reason, from its layout only). All places here are shares of the side.
+    fn isthmus(&self, p: Vec2, q: Vec2) -> f32 {
+        let side = self.side;
+        let share = p / side;
+        // The half in the south-west; what is said of it holds for the other one.
+        let turned = share.x > share.y;
+        let (at, bent) = if turned {
+            (1.0 - share, 1.0 - q / side)
+        } else {
+            (share, q / side)
+        };
+        let round = |middle: Vec2, half: Vec2| ((at - middle) / half).length();
+        let bays = self.noise(p, 1700.0, 4, 8) * 230.0 + self.noise(p, 380.0, 3, 15) * 45.0;
+        let (one, other) = (beyond(&NORTH_WEST, share), beyond(&NORTH_WEST, 1.0 - share));
+        let coast = one.min(other) * side + bays;
+        // An island at the edge of each sea, and shoals off the coast. These lie on the side of the sea, which is
+        // the other half for one of the two.
+        let out = |middle: Vec2, half: Vec2| {
+            let near = |s: Vec2| (1.0 - ((s - middle) / half).length()) * half.min_element();
+            near(share).max(near(1.0 - share)) * side + bays * 0.5
+        };
+        let island = out(vec2(0.02, 0.155), vec2(0.075, 0.085));
+        let shoals = SHOALS
+            .iter()
+            .map(|(x, y)| out(vec2(*x, *y), vec2(0.024, 0.009)));
+        let shoals = shoals.fold(f32::MIN, f32::max);
+        let home = self.away_from_bases(p);
+        let inland = coast.max(island).max(COURT + 60.0 - home);
+        if inland < 0.0 {
+            let deep = (inland * 0.03).max(-30.0) - 2.0 * (1.0 - (inland / 20.0).exp());
+            // Ships go around the shoals; people cannot stand on them for long.
+            return deep.max((shoals * 0.05).clamp(-40.0, 2.5));
+        }
+        let free = smooth(COURT + 60.0, COURT + 700.0, home);
+        let beach = 9.0 * (1.0 - (-inland / 90.0).exp());
+        let within = smooth(120.0, 1500.0, inland);
+        let hills = (self.noise(q, 1300.0, 6, 6) * 46.0 + 12.0).max(0.0) * within * free;
+        // The corners in the back lie higher.
+        let back = smooth(0.25, 0.65, (vec2(0.0, 1.0) - at).length());
+        let back = (1.0 - back) * 34.0 * within;
+        // A plateau at the coast: a wall towards the sea, a ramp towards the south.
+        let table = round(vec2(0.155, 0.47), vec2(0.062, 0.085));
+        let ramp = mix(0.10, 0.55, smooth(0.47, 0.54, bent.y));
+        let table = (1.0 - smooth(1.0 - ramp, 1.0, table)) * 46.0;
+        let crests = self.crests(q, 1500.0, 7);
+        // The rock in front of the bridge, and the mountains in the back.
+        let rock =
+            |x: f32, y: f32, w: f32, h: f32| 1.0 - smooth(0.45, 1.0, round(vec2(x, y), vec2(w, h)));
+        let front = rock(0.415, 0.655, 0.045, 0.035) * 0.75;
+        let far = rock(0.0, 1.0, 0.15, 0.19)
+            .max(rock(0.33, 1.0, 0.11, 0.05))
+            .max(rock(0.0, 0.64, 0.05, 0.05))
+            .max(rock(0.285, 0.575, 0.05, 0.022) * 0.5);
+        let mountains = front.max(far) * free * crests.powf(1.3) * 330.0;
+        let mut h = beach + (hills + back + mountains).max(table * within.max(0.6));
+        // A lake in an old crater, with a wall around its south.
+        let lake = round(vec2(0.20, 0.74), vec2(0.058, 0.032));
+        let wall = (-((lake - 1.45) / 0.28).powi(2)).exp() * smooth(0.735, 0.775, at.y) * 75.0;
+        h += wall * free;
+        h.min(mix(
+            -9.0,
+            h,
+            smooth(0.75, 1.15, lake + self.noise(p, 500.0, 3, 9) * 0.12),
+        ))
+    }
+
     /// Where the river of the valley is.
     fn river(&self, x: f32) -> f32 {
         let start = (self.seed % 89) as f32;
         let sway = (x / 330.0 + start).sin() * 70.0 + (x / 811.0 + start * 1.7).sin() * 90.0;
         valley_line(self.side, self.seed, x) + sway
     }
+}
+
+/// The sea in the north-west of the isthmus: its coast, and the corners of the map behind it.
+const NORTH_WEST: [(f32, f32); 13] = [
+    (0.43, -0.2),
+    (0.43, 0.0),
+    (0.55, 0.13),
+    (0.48, 0.32),
+    (0.44, 0.47),
+    (0.39, 0.55),
+    (0.30, 0.585),
+    (0.23, 0.56),
+    (0.20, 0.45),
+    (0.15, 0.39),
+    (0.0, 0.355),
+    (-0.2, 0.355),
+    (-0.2, -0.2),
+];
+/// Shoals in it.
+const SHOALS: [(f32, f32); 9] = [
+    (0.13, 0.05),
+    (0.24, 0.03),
+    (0.31, 0.12),
+    (0.17, 0.14),
+    (0.25, 0.21),
+    (0.13, 0.24),
+    (0.33, 0.29),
+    (0.22, 0.32),
+    (0.29, 0.40),
+];
+
+/// How far a place lies outside of a closed line, below 0 within it.
+fn beyond(line: &[(f32, f32)], p: Vec2) -> f32 {
+    let (mut away, mut inside) = (f32::MAX, false);
+    for (i, a) in line.iter().enumerate() {
+        let (a, b) = (Vec2::from(*a), Vec2::from(line[(i + 1) % line.len()]));
+        away = away.min(distance_to_line(p, &[a, b]));
+        if (a.y > p.y) != (b.y > p.y) && p.x < a.x + (b.x - a.x) * (p.y - a.y) / (b.y - a.y) {
+            inside = !inside;
+        }
+    }
+    if inside { -away } else { away }
+}
+
+/// Where the way from a base leads first: to the middle, or, where many play, to the next base on the way there.
+pub(super) fn toward(bases: &[Vec2], base: Vec2, middle: Vec2) -> Vec2 {
+    if bases.len() <= 8 {
+        return middle;
+    }
+    let own = base.distance(middle);
+    let nearer = bases.iter().filter(|b| b.distance(middle) < own * 0.95);
+    let next = nearer.min_by(|a, b| a.distance(base).total_cmp(&b.distance(base)));
+    // Nobody goes past the middle.
+    next.filter(|n| n.distance(base) < own)
+        .copied()
+        .unwrap_or(middle)
+}
+
+/// The islands with their radius, and that of the volcano between them.
+fn isles(choice: &Choice, seed: u32, bases: &[Vec2]) -> (Vec<(Vec2, f32)>, f32) {
+    let side = choice.side();
+    let middle = Vec2::splat(side * 0.5);
+    let near = |seat: Vec2| bases.iter().any(|b| b.distance(seat) < 1.0);
+    if choice.most_players() <= 8 {
+        let home = (side * 0.105).clamp(LEAST_ISLE, 1500.0);
+        let seat =
+            |i: u8| middle + Vec2::from_angle((f32::from(i) / 8.0 + 0.0625) * TAU) * side * RING;
+        // On the smallest map there is only room for those of the players.
+        let seats = (0..8).map(seat).filter(|s| near(*s) || side >= 3000.0);
+        let isles = seats.map(|s| (s, home)).collect();
+        return (isles, (side * 0.15).min(side * RING - home - 250.0));
+    }
+    let seats = choice.seats(seed);
+    let home = (super::places::closest(&seats) * 0.37).clamp(LEAST_ISLE - 10.0, 1500.0);
+    let free = seats
+        .iter()
+        .map(|s| s.distance(middle))
+        .fold(f32::MAX, f32::min);
+    let peak = (side * 0.1).min(free - home - 250.0);
+    let isles = seats.into_iter().map(|s| (s, home)).collect();
+    (isles, if peak > 200.0 { peak } else { 0.0 })
 }
 
 /// Lets it rain again and again on the coarse land: water runs down, joins and cuts in, the deeper the more there
@@ -1039,7 +1268,8 @@ pub fn with_forest(mut land: Terrain, choice: &Choice, seed: u32, bases: &[Vec2]
     let across = (land.size() / COVER).as_ivec2();
     let count = across.element_product();
     let place = |i: i32| (ivec2(i % across.x, i / across.x).as_vec2() + 0.5) * COVER;
-    let earth = (choice.map().style == Style::World).then(|| Earth::new(choice.extent(), seed));
+    let earth = (choice.map().style == Style::World)
+        .then(|| Earth::new(choice.extent(), seed, choice.most_players()));
     let (all, more) = choice.clime.numbers();
     let read = |c: Vec3| (c * 255.0).round().to_array().map(|v| v as u8);
     let clime = match &earth {

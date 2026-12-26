@@ -2,12 +2,13 @@
 //! those who have such an order, carry them to where they shall go and drive back. Whoever finds none waits for
 //! the next one. Carriers can also stay at a factory and take what it makes to its rally point.
 
+use super::Owners;
 use super::air::Flight;
 use super::airfield::Airfields;
 use super::orders::{Ordered, Party};
 use super::transport::{self, Lift, Passenger, needs, takes};
 use super::travel::Mode;
-use super::units::UnitKind;
+use super::units::{TICKS, UnitKind};
 use super::work::{Task, Work};
 use super::{Building, Sea, Unit};
 use crate::nav::{Nav, NavMap};
@@ -88,7 +89,7 @@ const EVERY: u32 = 5;
 const AT_ONCE: usize = 1000;
 /// Ticks between two searches for a carrier.
 const SEARCH: u32 = 20;
-/// Ticks a carrier waits for its passengers, and at a factory for more of them.
+/// Ticks a carrier waits for its passengers once it is there, and at a factory for more of them.
 const PATIENCE: u32 = 900;
 const FILL: u32 = 1200;
 /// Those whose goals are this close to each other ride together.
@@ -351,7 +352,7 @@ pub fn run(
     waiting.truncate(AT_ONCE);
     let sides = waiting
         .iter()
-        .fold(0u8, |all, i| all | 1 << rides[*i].owner);
+        .fold(0 as Owners, |all, i| all | 1 << rides[*i].owner);
     let guests: EntityHashSet = rides.iter().map(|r| r.guest).collect();
     let mut free: Vec<Free> = Vec::new();
     // Kinds of carriers each side has at all.
@@ -473,6 +474,7 @@ pub fn run(
         rides[i].carrier = Some(carrier.id);
         if carrier.goal.is_none() {
             carrier.goal = Some(ride.goal);
+            let drive = carrier.at.distance(at) / carrier.kind.def().speed * TICKS * 1.5;
             let patience = if ride.factory.is_some() {
                 FILL
             } else {
@@ -484,7 +486,7 @@ pub fn run(
                 goal: ride.goal,
                 leg: Leg::Loading,
                 home: carrier.at,
-                until: tick + patience,
+                until: tick + patience + drive as u32,
                 held: carrier.held,
                 factory: ride.factory,
                 tries: 0,
@@ -527,14 +529,12 @@ type Shores = HashMap<(Option<u32>, IVec2), bool>;
 fn near_water(shores: &mut Shores, water: &NavMap, p: Vec2, region: Option<u32>) -> bool {
     const FAR: i32 = 1000;
     const SQUARE: f32 = 64.0;
-    if region.is_none() {
+    let Some(own) = region else {
         return false;
-    }
+    };
     let square = (p / SQUARE).floor().as_ivec2();
-    *shores.entry((region, square)).or_insert_with(|| {
-        let steps = || (-FAR..=FAR).step_by(8);
-        steps().any(|y| steps().any(|x| water.region(p + IVec2::new(x, y).as_vec2()) == region))
-    })
+    let shore = shores.entry((region, square));
+    *shore.or_insert_with(|| water.is_near(p, own, FAR, 8))
 }
 
 /// Seats from which on nobody else is waited for.

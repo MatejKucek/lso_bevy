@@ -40,7 +40,15 @@ pub enum Act {
     Money(u8, i32),
     People(u8, i32),
     Goods(u8, Good),
+    /// Shows the next players, or those before.
+    Turn(bool),
 }
+
+/// Players on the sheet at a time, and which of them, if there are more.
+const LINES: usize = 14;
+
+#[derive(Resource, Default)]
+pub struct Leaf(usize);
 
 /// Sums that are given at a time.
 const MONEY: [i32; 2] = [100, 1000];
@@ -73,6 +81,7 @@ pub fn press(
     runner: Res<Runner>,
     pointer: Res<Pointer>,
     mut open: ResMut<Open>,
+    mut leaf: ResMut<Leaf>,
 ) {
     let turn = |open: &mut Open, page: Page| {
         open.0 = if open.0 == page { Page::None } else { page };
@@ -100,6 +109,14 @@ pub fn press(
         let job = match act {
             Act::Open(page) => {
                 turn(&mut open, page);
+                continue;
+            }
+            Act::Turn(on) => {
+                leaf.0 = if on {
+                    leaf.0 + 1
+                } else {
+                    leaf.0.saturating_sub(1)
+                };
                 continue;
             }
             Act::Perk(perk) if tap.right => Job::Forget { owner, perk },
@@ -168,6 +185,12 @@ pub struct Reply(u8);
 #[derive(Component)]
 pub struct Caption(Act);
 
+/// The line with which one turns the pages of the players, and its words.
+#[derive(Component)]
+pub struct Turner;
+#[derive(Component)]
+pub struct Which;
+
 /// The word on the button that opens the tree.
 #[derive(Component)]
 pub struct Label;
@@ -186,6 +209,7 @@ fn column() -> Node {
 
 pub fn setup(mut commands: Commands) {
     commands.insert_resource(Open::default());
+    commands.insert_resource(Leaf::default());
     let frame = |place: JustifyContent| Node {
         position_type: PositionType::Absolute,
         width: percent(100),
@@ -217,6 +241,19 @@ pub fn setup(mut commands: Commands) {
                     .spawn(card(0.0, 26.0))
                     .with_child(text("Players   (U closes it)", 15.0, TEXT));
                 (0..OWNERS as u8).for_each(|owner| line(sheet, owner));
+                let node = Node {
+                    align_items: AlignItems::Center,
+                    display: Display::None,
+                    ..default()
+                };
+                sheet.spawn((Turner, node)).with_children(|line| {
+                    for (on, words) in [(false, "Before"), (true, "Next")] {
+                        line.spawn((button(Press::Nation(Act::Turn(on))), card(76.0, 28.0)))
+                            .with_child(text(words, 13.0, TEXT));
+                    }
+                    line.spawn(card(230.0, 28.0))
+                        .with_child((Which, text("", 13.0, FAINT)));
+                });
                 let hint = "War begins at once, everything else has to be agreed to. Allies share what they \
                     see and win together; only they can be given something. Goods go by truck.";
                 sheet
@@ -545,11 +582,13 @@ fn relation(state: &Snapshot, owner: u8) -> String {
 pub fn write(
     battle: Res<Battle>,
     open: Res<Open>,
+    mut leaf: ResMut<Leaf>,
     mut boxes: ParamSet<(
         Query<(&Frame, &mut Node)>,
         Query<(&Line, &mut Node)>,
         Query<(&Reply, &mut Node)>,
         Query<(&Dot, &mut Node)>,
+        Query<&mut Node, With<Turner>>,
     )>,
     mut buttons: Query<&mut Button>,
     mut texts: ParamSet<(
@@ -558,6 +597,7 @@ pub fn write(
         Query<(&LineText, &mut Text)>,
         Query<&mut Text, With<Label>>,
         Query<(&Caption, &mut TextColor)>,
+        Query<&mut Text, With<Which>>,
     )>,
 ) {
     for (frame, mut node) in &mut boxes.p0() {
@@ -589,7 +629,7 @@ pub fn write(
                 };
                 (now == stance, !may)
             }
-            Act::Answer(..) => (false, false),
+            Act::Answer(..) | Act::Turn(_) => (false, false),
             Act::Money(o, money) => (false, !allied(o) || !side.can_pay(money, 0)),
             Act::People(o, people) => (false, !allied(o) || !side.can_pay(0, people)),
             Act::Goods(o, good) => (false, !allied(o) || side.stock[good as usize] < 20),
@@ -599,6 +639,10 @@ pub fn write(
         let Press::Nation(act) = button.press else {
             continue;
         };
+        // There are hundreds on the sheet of the players.
+        if open.0 != Page::Players && !matches!(act, Act::Open(_) | Act::Perk(_)) {
+            continue;
+        }
         let (on, off) = now(act);
         if (button.on, button.off) != (on, off) {
             (button.on, button.off) = (on, off);
@@ -630,12 +674,26 @@ pub fn write(
             }
         }
         Page::Players => {
-            let there = |o: u8| {
-                let built = state.buildings.iter().any(|b| b.1.owner == o);
-                state.outcome.played >> o & 1 != 0 || state.stats.units[o as usize] > 0 || built
-            };
+            let mut there = state.outcome.played;
+            state.buildings.iter().for_each(|b| there |= 1 << b.1.owner);
+            let armed = (0..OWNERS).filter(|o| state.stats.units[*o] > 0);
+            armed.for_each(|o| there |= 1 << o);
+            let all: Vec<u8> = (0..OWNERS as u8).filter(|o| there >> o & 1 != 0).collect();
+            let last = all.len().saturating_sub(1) / LINES;
+            if leaf.0 > last {
+                leaf.0 = last;
+            }
+            let from = leaf.0 * LINES;
+            let seen = &all[from..all.len().min(from + LINES)];
             for (line, mut node) in &mut boxes.p1() {
-                show(&mut node, there(line.0));
+                show(&mut node, seen.contains(&line.0));
+            }
+            for mut node in &mut boxes.p4() {
+                show(&mut node, last > 0);
+            }
+            for mut text in &mut texts.p5() {
+                let words = format!("{} to {} of {}", from + 1, from + seen.len(), all.len());
+                set(&mut text, words);
             }
             for (reply, mut node) in &mut boxes.p2() {
                 let offer = state.nation.nations.offered(reply.0, PLAYER);
