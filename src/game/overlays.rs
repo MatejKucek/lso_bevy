@@ -6,8 +6,8 @@ use super::minimap;
 use super::paint::Paint;
 use super::select::Pointer;
 use super::ui::{
-    Button, FAINT, Icon, Press, TEXT, Taps, Tip, bold, button, cell, icon, key_size, one_line,
-    plate, row,
+    Button, FAINT, Icon, Press, SMALL, Skin, TEXT, Taps, Tip, bold, button, icon, key_size,
+    one_line, plate, row, slab,
 };
 use crate::sim::runner::Runner;
 use bevy::prelude::*;
@@ -105,13 +105,10 @@ pub fn setup(mut commands: Commands) {
         ..row(0.0)
     };
     commands.spawn(plate(node)).with_children(|row| {
-        let node = Node {
-            justify_content: JustifyContent::Center,
-            ..cell(130.0, 24.0)
-        };
+        let node = slab(130.0, 26.0);
         let tip = Tip("Show everybody in the colour of his team, or in his own".into());
-        row.spawn((button(Press::Menu(Choice::View)), node, tip))
-            .with_child((bold("Team colours", 12.0, TEXT), one_line()));
+        row.spawn((button(Press::Menu(Choice::View)), Skin::Switch, node, tip))
+            .with_child((bold("Team colours", SMALL, TEXT), one_line()));
     });
     let node = Node {
         position_type: PositionType::Absolute,
@@ -127,15 +124,14 @@ pub fn setup(mut commands: Commands) {
         for layer in Layer::ALL {
             let [key, name, tip] = layer.words();
             let node = Node {
-                justify_content: JustifyContent::Center,
                 column_gap: px(2),
-                ..cell(40.0, 32.0)
+                ..slab(41.0, 32.0)
             };
             let tip = Tip(format!("{key}  {name}: {tip}").into());
-            row.spawn((button(Press::Layer(layer)), node, tip))
+            row.spawn((button(Press::Layer(layer)), Skin::Switch, node, tip))
                 .with_children(|cell| {
                     cell.spawn(icon(sign(layer), 16.0, TEXT));
-                    cell.spawn((bold(key, key_size(key, 12.0), FAINT), one_line()));
+                    cell.spawn((bold(key, key_size(key, SMALL), FAINT), one_line()));
                 });
         }
     });

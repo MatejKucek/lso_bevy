@@ -1289,11 +1289,32 @@ pub fn act(
     }
 }
 
+/// The size for which the panels of a match are laid out. In a smaller window they shrink, or they would lie on each
+/// other.
+const LAID_OUT: Vec2 = Vec2::new(1920.0, 1080.0);
+
+/// How large the panels are.
+pub fn fit(
+    options: Res<Options>,
+    stage: Res<State<Stage>>,
+    camera: Single<&Camera, With<Rig>>,
+    mut scale: ResMut<UiScale>,
+) {
+    let size = camera.logical_viewport_size().unwrap_or(LAID_OUT);
+    let share = match stage.get() {
+        Stage::Match => (size / LAID_OUT).min_element().clamp(0.5, 1.0),
+        Stage::Menu => 1.0,
+    };
+    let new = options.scale * share;
+    if scale.0 != new {
+        scale.0 = new;
+    }
+}
+
 /// Makes the settings true.
 pub fn apply(
     mut commands: Commands,
     options: Res<Options>,
-    mut scale: ResMut<UiScale>,
     land: Single<Entity, With<Rig>>,
     cameras: Query<Entity, With<Camera>>,
     mut suns: Query<&mut DirectionalLight>,
@@ -1302,9 +1323,6 @@ pub fn apply(
     let fresh = suns.iter_mut().any(|sun| sun.is_added());
     if !options.is_changed() && !fresh {
         return;
-    }
-    if scale.0 != options.scale {
-        scale.0 = options.scale;
     }
     for mut sun in &mut suns {
         if sun.shadow_maps_enabled != options.shadows {

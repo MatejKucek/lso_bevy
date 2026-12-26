@@ -9,17 +9,17 @@ use super::orbital;
 use super::panel::{self, FIVE};
 use super::select::{Pointer, Selection};
 use super::ui::{
-    self, AMBER, DARK, FAINT, Icon, Press, TEXT, Tip, WARM, Wall, bold, button, cell, column, icon,
-    one_line, plate, put, row, text, view,
+    self, DARK, FAINT, HUGE, Icon, PLAIN, Press, SMALL, Skin, TEXT, Tip, WARM, Wall, bold, button,
+    cell, column, icon, one_line, plate, put, row, slab, text, view,
 };
 use super::works::Draft;
 use super::{Battle, PLAYER, nation};
 use crate::render::mass::Mass;
-use crate::sim::OWNERS;
 use crate::sim::buildings::BuildingKind;
 use crate::sim::nation::{perks::Stat, relations::Stance};
 use crate::sim::runner::Runner;
 use crate::sim::units::{DT, Good};
+use crate::sim::{Building, OWNERS};
 use bevy::prelude::*;
 use std::collections::VecDeque;
 
@@ -46,7 +46,9 @@ const IDLE: usize = 5;
 pub enum Words {
     Name(usize),
     Count(usize),
+    /// How much comes or goes in a second, and how much finds room.
     Rate(usize),
+    Room(usize),
     Clock,
     Speed,
 }
@@ -55,9 +57,12 @@ pub enum Words {
 #[derive(Component)]
 pub struct Sign(usize, bool);
 
-/// How much there was, once a second.
+/// How much there was, once a second, and the goods all buildings together have room for.
 #[derive(Default)]
-pub struct Past(VecDeque<panel::Five>);
+pub struct Past {
+    list: VecDeque<panel::Five>,
+    room: [i32; 3],
+}
 
 pub fn setup(mut commands: Commands) {
     let corner = |left: Val, right: Val, top: Val| Node {
@@ -76,20 +81,6 @@ pub fn setup(mut commands: Commands) {
         .spawn((hidden, BackgroundColor(DARK.with_alpha(0.8))))
         .insert(Status)
         .with_child(text("", 13.0, TEXT));
-
-    let line = Node {
-        width: percent(100),
-        justify_content: JustifyContent::Center,
-        ..corner(px(0), Val::Auto, px(8))
-    };
-    commands.spawn(line).with_children(|line| {
-        let node = Node {
-            height: px(42),
-            padding: UiRect::axes(px(12), px(0)),
-            ..row(6.0)
-        };
-        line.spawn(plate(node)).with_children(stocks);
-    });
 
     let node = Node {
         padding: UiRect::all(px(6)),
@@ -114,37 +105,59 @@ pub fn setup(mut commands: Commands) {
     let edge = BorderColor::all(FAINT);
     commands
         .spawn((Hint, node, BackgroundColor(DARK), edge, GlobalZIndex(20)))
-        .with_child((HintText, bold("", 16.0, TEXT)));
+        .with_child((HintText, bold("", PLAIN, TEXT)));
 }
 
-fn stocks(line: &mut ChildSpawnerCommands) {
-    let node = Node {
-        padding: UiRect::axes(px(7), px(0)),
-        column_gap: px(6),
-        ..cell(0.0, 30.0)
+/// Money and goods with what comes in, and workers without work; the lowest row of the panels in the middle.
+pub fn stocks(line: &mut ChildSpawnerCommands) {
+    let node = |wide: f32| Node {
+        min_width: px(wide),
+        padding: UiRect::axes(px(8), px(0)),
+        justify_content: JustifyContent::Start,
+        column_gap: px(7),
+        ..cell(0.0, 36.0)
     };
     let clear = || (BackgroundColor(Color::NONE), BorderColor::all(Color::NONE));
     for (i, (sign, name)) in FIVE.into_iter().enumerate() {
-        line.spawn((Stock(i), Wall, Tip("".into()), node.clone(), clear()))
+        let wide = if i == 0 { 152.0 } else { 124.0 };
+        line.spawn((Stock(i), Wall, Tip("".into()), node(wide), clear()))
             .with_children(|cell| {
                 cell.spawn((Sign(i, false), icon(sign, 20.0, FAINT)));
                 cell.spawn((Sign(i, true), icon(Icon::Warn, 20.0, WARM)));
                 let mut name = name.to_owned();
                 name[..1].make_ascii_uppercase();
-                cell.spawn((Words::Name(i), bold(name, 16.0, TEXT), one_line()));
-                cell.spawn((Words::Count(i), bold("", 20.0, TEXT), one_line()));
-                cell.spawn((Words::Rate(i), text("", 14.0, WARM), one_line()));
+                cell.spawn((Words::Name(i), bold(name, PLAIN, TEXT), one_line()));
+                cell.spawn((Words::Count(i), bold("", HUGE, TEXT), one_line()));
+                cell.spawn(column(0.0)).with_children(|side| {
+                    side.spawn((Words::Rate(i), bold("", SMALL, FAINT), one_line()));
+                    if i >= 2 {
+                        side.spawn((Words::Room(i), text("", SMALL, FAINT), one_line()));
+                    }
+                });
             });
     }
-    line.spawn((Stock(IDLE), Wall, Tip("".into()), node, clear()))
-        .with_children(|cell| {
-            cell.spawn(icon(Icon::Supply, 20.0, FAINT));
-            cell.spawn((Words::Count(IDLE), bold("", 17.0, AMBER), one_line()));
-        });
+    let node = Node {
+        padding: UiRect::axes(px(8), px(0)),
+        column_gap: px(6),
+        margin: UiRect::left(px(4)),
+        ..slab(0.0, 34.0)
+    };
+    line.spawn((
+        Stock(IDLE),
+        button(Press::Idle),
+        Skin::Key,
+        Tip("".into()),
+        node,
+    ))
+    .with_children(|cell| {
+        ui::key(cell, ".");
+        cell.spawn(icon(Icon::Supply, 18.0, TEXT));
+        cell.spawn((Words::Count(IDLE), bold("", PLAIN, TEXT), one_line()));
+    });
 }
 
 fn clock(side: &mut ChildSpawnerCommands) {
-    side.spawn((Words::Clock, bold("", 20.0, TEXT), one_line()));
+    side.spawn((Words::Clock, bold("", HUGE, TEXT), one_line()));
     side.spawn(row(2.0)).with_children(|line| {
         for (choice, tip) in [
             (Choice::Slower, "Slower (-)"),
@@ -152,18 +165,20 @@ fn clock(side: &mut ChildSpawnerCommands) {
             (Choice::Faster, "Faster (+)"),
         ] {
             let wide = if choice == Choice::Pause { 34.0 } else { 24.0 };
-            let node = Node {
-                justify_content: JustifyContent::Center,
-                ..cell(wide, 28.0)
-            };
-            line.spawn((button(Press::Menu(choice)), node, Tip(tip.into())))
-                .with_children(|cell| {
-                    match choice {
-                        Choice::Slower => cell.spawn(icon(Icon::Minus, 14.0, TEXT)),
-                        Choice::Faster => cell.spawn(icon(Icon::Plus, 14.0, TEXT)),
-                        _ => cell.spawn((Words::Speed, bold("", 15.0, TEXT), one_line())),
-                    };
-                });
+            let node = slab(wide, 28.0);
+            line.spawn((
+                button(Press::Menu(choice)),
+                Skin::Key,
+                node,
+                Tip(tip.into()),
+            ))
+            .with_children(|cell| {
+                match choice {
+                    Choice::Slower => cell.spawn(icon(Icon::Minus, 14.0, TEXT)),
+                    Choice::Faster => cell.spawn(icon(Icon::Plus, 14.0, TEXT)),
+                    _ => cell.spawn((Words::Speed, bold("", PLAIN, TEXT), one_line())),
+                };
+            });
         }
     });
     let grid = Node {
@@ -210,13 +225,12 @@ fn clock(side: &mut ChildSpawnerCommands) {
         ] {
             let node = Node {
                 flex_direction: FlexDirection::Column,
-                justify_content: JustifyContent::Center,
-                ..cell(42.0, 44.0)
+                ..slab(42.0, 44.0)
             };
-            grid.spawn((button(press), node, Tip(tip.into())))
+            grid.spawn((button(press), Skin::Switch, node, Tip(tip.into())))
                 .with_children(|cell| {
                     cell.spawn(icon(sign, 20.0, TEXT));
-                    let key = (bold(key, 13.0, FAINT), one_line());
+                    let key = (bold(key, SMALL, FAINT), one_line());
                     if sign == Icon::Research {
                         cell.spawn((nation::Label, key));
                     } else {
@@ -240,10 +254,12 @@ fn grouped(n: i32) -> String {
     out
 }
 
-/// Goods, the clock and the speed.
+/// Goods, the clock and the speed, a few times a second.
 pub fn count(
+    time: Res<Time<Real>>,
     battle: Res<Battle>,
     runner: Res<Runner>,
+    mut last: Local<(f32, f32, bool)>,
     mut past: Local<Past>,
     mut noted: Local<u32>,
     mut boxes: Query<(
@@ -258,24 +274,41 @@ pub fn count(
 ) {
     /// The rate is that of so many seconds.
     const SPAN: usize = 10;
+    // The speed follows its buttons at once.
+    let (since, pace) = (
+        last.0 + time.delta_secs(),
+        (runner.speed(), runner.is_paused()),
+    );
+    if since < 0.1 && pace == (last.1, last.2) && !past.list.is_empty() {
+        last.0 = since;
+        return;
+    }
+    *last = (0.0, pace.0, pace.1);
     let state = &battle.snapshot;
     let side = &state.economy.side[PLAYER as usize];
     let stock = panel::have(side);
     let second = (state.tick as f32 * DT) as u32;
     if state.tick < *noted {
-        past.0.clear();
+        past.list.clear();
         *noted = 0;
     }
-    if past.0.is_empty() || second > (*noted as f32 * DT) as u32 {
+    if past.list.is_empty() || second > (*noted as f32 * DT) as u32 {
         *noted = state.tick;
-        past.0.push_back(stock);
-        if past.0.len() > SPAN + 1 {
-            past.0.pop_front();
+        past.list.push_back(stock);
+        if past.list.len() > SPAN + 1 {
+            past.list.pop_front();
+        }
+        past.room = [0; 3];
+        let mine = |b: &&(Entity, Building, f32)| b.1.owner == PLAYER && b.1.done;
+        for (_, b, _) in state.buildings.iter().filter(mine) {
+            for (sum, room) in past.room.iter_mut().zip(b.kind.def().room) {
+                *sum += room;
+            }
         }
     }
     let rate = |i: usize| match i {
         0 | 1 => side.income[i] as f32,
-        _ => (stock[i] - past.0[0][i]) as f32 / (past.0.len().max(2) - 1) as f32,
+        _ => (stock[i] - past.list[0][i]) as f32 / (past.list.len().max(2) - 1) as f32,
     };
     let waits = panel::stall(state).and_then(|s| s.1);
     let low = |i: usize| i < IDLE && Some(FIVE[i].0) == waits;
@@ -288,17 +321,27 @@ pub fn count(
         } else {
             (Color::NONE, Color::NONE)
         };
-        back.set_if_neq(BackgroundColor(shade));
-        edge.set_if_neq(BorderColor::all(line));
+        if i != IDLE {
+            back.set_if_neq(BackgroundColor(shade));
+            edge.set_if_neq(BorderColor::all(line));
+        }
         let line = if i == IDLE {
             format!(
-                "Workers and trucks: {}\n{} dig, {} haul, {} build, {} held\n{} idle: the key . goes to the next",
+                "Workers and trucks: {}\n{} dig, {} haul, {} build, {} held\n{} idle: a click or the key . goes to the next",
                 crew.all(),
                 crew.digging,
                 crew.hauling,
                 crew.building,
                 crew.held,
                 crew.idle,
+            )
+        } else if i >= 2 {
+            let room = past.room[i - 2];
+            format!(
+                "{}: {:+.1} a second, room for {} in all buildings",
+                FIVE[i].1,
+                rate(i),
+                grouped(room)
             )
         } else {
             format!("{}: {:+.1} a second", FIVE[i].1, rate(i))
@@ -318,15 +361,23 @@ pub fn count(
                 name[..1].make_ascii_uppercase();
                 name
             }
-            Words::Rate(i) if low(i) => format!("{:+.1}/s", rate(i)),
-            Words::Name(_) | Words::Rate(_) => String::new(),
+            Words::Rate(i) => {
+                let rate = rate(i);
+                shade = if rate < -0.05 || low(i) { WARM } else { FAINT };
+                match rate {
+                    r if r.abs() < 0.05 => "+0/s".into(),
+                    r => format!("{r:+.1}/s"),
+                }
+            }
+            Words::Room(i) => format!("of {}", grouped(past.room[i - 2])),
+            Words::Name(_) => String::new(),
             Words::Count(IDLE) => format!("{} idle", crew.idle),
             Words::Count(0) => format!("${}", grouped(stock[0])),
             Words::Count(i) => grouped(stock[i]),
             Words::Clock => format!("{}:{:02}", second / 60, second % 60),
             Words::Speed => {
                 let stopped = runner.is_paused();
-                shade = if stopped { AMBER } else { TEXT };
+                shade = if stopped { WARM } else { TEXT };
                 if stopped {
                     "II".into()
                 } else {
@@ -335,7 +386,7 @@ pub fn count(
             }
         };
         put(&mut text, line);
-        if *what == Words::Speed {
+        if matches!(*what, Words::Speed | Words::Rate(_)) {
             color.set_if_neq(TextColor(shade));
         }
     }

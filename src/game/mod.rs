@@ -117,7 +117,7 @@ impl Plugin for GamePlugin {
                 (
                     ui::scratch.before(bevy::ui::UiSystems::Prepare),
                     ui::cut.after(bevy::ui::UiSystems::PostLayout),
-                    ui::skin,
+                    ui::skin.after(bevy::ui::UiSystems::PostLayout),
                     ui::hide_tags,
                 ),
             )
@@ -129,7 +129,7 @@ impl Plugin for GamePlugin {
                 (
                     ui::touch,
                     menu::light,
-                    menu::apply,
+                    (menu::apply, menu::fit),
                     (menu::set_up, menu::arrive, paint::dye, menu::setup_screen)
                         .chain()
                         .run_if(in_state(Stage::Menu)),

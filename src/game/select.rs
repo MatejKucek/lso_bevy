@@ -627,6 +627,7 @@ pub fn command(
 /// Keys that find somebody: the next idle worker or soldier, the whole army, the next factory, saved views.
 pub fn seek(
     keys: Res<ButtonInput<KeyCode>>,
+    taps: Res<Taps>,
     battle: Res<Battle>,
     mut selection: ResMut<Selection>,
     mut views: ResMut<Views>,
@@ -659,7 +660,7 @@ pub fn seek(
         *last = found.map(|f| f.0);
         found
     };
-    let unit = if keys.just_pressed(KeyCode::Period) {
+    let unit = if keys.just_pressed(KeyCode::Period) || taps.has(Press::Idle) {
         let workers = own().filter(|u| !u.unit.kind.is_soldier()).filter(idle);
         after(&mut workers.map(|u| (u.id, u.at)))
     } else if keys.just_pressed(KeyCode::Comma) {

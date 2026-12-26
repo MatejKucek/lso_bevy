@@ -166,8 +166,13 @@ fn paint(terrain: &Terrain, first: usize, out: &mut [[u8; 4]]) {
         };
         let height = terrain.height(p);
         let wet = terrain.top(p) - height;
-        *texel = color(height, wet, terrain.normal(p), terrain.clime(p));
+        *texel = color(height, wet, terrain.normal(p), terrain.clime(p)).map(lift);
     }
+}
+
+/// Dark land is made lighter, and snow stays as it is.
+fn lift(value: u8) -> u8 {
+    ((f32::from(value) / 255.0).powf(0.62) * 245.0) as u8
 }
 
 /// The colour of land at this height, of which so much is under water.
@@ -294,8 +299,8 @@ fn draw_land(battle: &Battle, map: &mut Minimap) {
             };
             let light = match (state.fog.sees(p), state.fog.knows(p)) {
                 (true, _) => 256,
-                (_, true) => 140,
-                _ => 72,
+                (_, true) => 180,
+                _ => 120,
             };
             let c = land[x].map(|v| ((u32::from(v) * light) >> 8) as u8);
             *texel = [c[0], c[1], c[2], 255];

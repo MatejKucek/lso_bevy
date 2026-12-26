@@ -3,7 +3,9 @@
 
 use super::lines::{drape, lifted};
 use super::select::{Pointer, Selection};
-use super::ui::{Button, FAINT, LIVELY, Press, TEXT, Taps, Tip, button, card, sheet, text, view};
+use super::ui::{
+    Button, FAINT, LIVELY, Press, Skin, TEXT, Taps, Tip, button, card, sheet, text, view,
+};
 use super::{Battle, PLAYER};
 use crate::sim::groups;
 use crate::sim::operations::{Arrow, Job, Operation, Phase, Step};
@@ -72,7 +74,7 @@ pub fn setup(mut commands: Commands) {
                 };
                 list.spawn((Row(i), node)).with_children(|row| {
                     let press = |deed| Press::Operation(i, deed);
-                    row.spawn((card(290.0, 40.0), button(press(Deed::Pick))))
+                    row.spawn((card(290.0, 40.0), button(press(Deed::Pick)), Skin::Key))
                         .with_child((Words(i), text("", 12.0, TEXT)));
                     for (deed, words, tip) in [
                         (Deed::Start, "GO", "All groups go along their arrows"),
@@ -88,7 +90,8 @@ pub fn setup(mut commands: Commands) {
                             "Forget the plan; the groups go on with what they are doing",
                         ),
                     ] {
-                        row.spawn((card(0.0, 40.0), button(press(deed)), Tip(tip.into())))
+                        let tip = Tip(tip.into());
+                        row.spawn((card(0.0, 40.0), button(press(deed)), Skin::Switch, tip))
                             .with_child(text(words, 13.0, TEXT));
                     }
                 });
@@ -96,6 +99,7 @@ pub fn setup(mut commands: Commands) {
             list.spawn((
                 card(120.0, 24.0),
                 button(Press::NewOperation),
+                Skin::Switch,
                 Tip("The next arrow begins another operation".into()),
             ))
             .with_child(text("New operation", 12.0, FAINT));

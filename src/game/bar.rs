@@ -5,8 +5,9 @@ use super::hud::Chosen;
 use super::keys::{ORDERS, Order};
 use super::select::{Pointer, Selection};
 use super::ui::{
-    self, Button, FAINT, Icon, LIT, Part, Parts, Picture, Press, Role, Skin, TEXT, Taps, Tile, Tip,
-    bold, button, cell, column, icon, one_line, picture, plate, put, row, text, view,
+    self, Button, FAINT, Icon, LARGE, PLAIN, Part, Parts, Picture, Press, Role, SMALL, Skin, TEXT,
+    Taps, Tile, Tip, bold, button, column, icon, one_line, picture, plate, put, row, slab, text,
+    view,
 };
 use super::{Battle, PLAYER};
 use crate::sim::units::{Domain, UnitKind};
@@ -135,7 +136,11 @@ pub fn setup(mut commands: Commands) {
                 sheet.spawn((Plate::Kinds, node)).with_children(|row| {
                     (0..KINDS).for_each(|i| chip(row, i));
                 });
-                sheet.spawn((Chosen, text("", 15.0, FAINT)));
+                let node = Node {
+                    margin: UiRect::horizontal(px(4)),
+                    ..default()
+                };
+                sheet.spawn((Chosen, node, text("", PLAIN, FAINT)));
             });
         let node = Node {
             display: Display::None,
@@ -159,40 +164,45 @@ pub fn setup(mut commands: Commands) {
 fn chip(row: &mut ChildSpawnerCommands, i: usize) {
     let node = Node {
         display: Display::None,
-        padding: UiRect::axes(px(3), px(0)),
-        ..cell(64.8, 38.0)
+        padding: UiRect::new(px(4), px(6), px(0), px(0)),
+        justify_content: JustifyContent::SpaceBetween,
+        ..slab(64.8, 38.0)
     };
     let kind = UnitKind::WORKER;
-    row.spawn((KindChip(i), button(Press::Kind(kind)), node, Tip("".into())))
+    let tip = Tip("".into());
+    row.spawn((KindChip(i), button(Press::Kind(kind)), Skin::Key, node, tip))
         .with_children(|cell| {
             cell.spawn((KindPicture(i), picture(Picture::unit(kind), 28.0, 28.0)));
-            cell.spawn((KindCount(i), bold("", 17.0, TEXT), one_line()));
+            cell.spawn((KindCount(i), bold("", LARGE, TEXT), one_line()));
         });
 }
 
 fn order(orders: &mut ChildSpawnerCommands, press: Press, sign: Icon, tip: String) {
     let node = Node {
         flex_direction: FlexDirection::Column,
-        justify_content: JustifyContent::Center,
         overflow: Overflow::clip(),
-        ..Skin::Key.cell()
+        // A little less than there is room for, or rounding breaks the row in a small window.
+        ..slab(81.6, 47.0)
     };
     orders
-        .spawn((button(press), node, Tip(tip.into())))
+        .spawn((button(press), Skin::Key, node, Tip(tip.into())))
         .with_children(|cell| {
-            cell.spawn(icon(sign, 20.0, LIT));
-            cell.spawn((Part(press, Role::Name), bold("", 15.0, LIT), one_line()));
+            cell.spawn(icon(sign, 20.0, TEXT));
+            cell.spawn((Part(press, Role::Name), bold("", PLAIN, TEXT), one_line()));
             let corner = Node {
                 position_type: PositionType::Absolute,
-                right: px(8),
-                top: px(5),
+                left: px(4),
+                top: px(4),
                 ..default()
             };
-            cell.spawn(corner).with_child((
-                Part(press, Role::Side),
-                bold("", 13.0, FAINT),
-                one_line(),
-            ));
+            // The key is where all buttons have it.
+            cell.spawn(corner).with_children(|corner| {
+                corner.spawn(ui::tag()).with_child((
+                    Part(press, Role::Side),
+                    bold("", SMALL, TEXT),
+                    one_line(),
+                ));
+            });
         });
 }
 
@@ -347,7 +357,7 @@ pub fn write(
                 off: !makeup.allows(order),
                 name: name.unwrap_or_else(|| key.name.into()),
                 side: if keys {
-                    (key.key.replace("Ctrl ", "^"), FAINT)
+                    (key.key.replace("Ctrl ", "^"), TEXT)
                 } else {
                     (String::new(), FAINT)
                 },

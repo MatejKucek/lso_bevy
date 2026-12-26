@@ -2,8 +2,8 @@
 
 use super::camera::Rig;
 use super::ui::{
-    ALARM, Face, Icon, LIVELY, Picture, Press, TEXT, Taps, WARM, bold, button, cell, column, icon,
-    one_line, put, view,
+    ALARM, Face, Icon, LIVELY, PLAIN, Picture, Press, TEXT, Taps, WARM, bold, button, cell, column,
+    icon, one_line, put, view,
 };
 use super::{Battle, PLAYER};
 use crate::sim::HEALTH_UNIT;
@@ -160,10 +160,10 @@ pub fn setup(mut commands: Commands, mut alerts: ResMut<Alerts>) {
                     };
                     line.spawn(grow).with_child((
                         LineText(i, false),
-                        bold("", 16.0, TEXT),
+                        bold("", PLAIN, TEXT),
                         one_line(),
                     ));
-                    line.spawn((LineText(i, true), bold("", 16.0, TEXT), one_line()));
+                    line.spawn((LineText(i, true), bold("", PLAIN, TEXT), one_line()));
                 });
         }
     });

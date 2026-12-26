@@ -3,8 +3,8 @@
 
 use super::select::{Pings, Pointer, Selection};
 use super::ui::{
-    AMBER, Button, DARK, LIVELY, Press, Skin, TEXT, Taps, Tip, WARM, bold, button, column,
-    one_line, put, row, view,
+    AMBER, Button, DARK, LARGE, LIVELY, Press, SMALL, Skin, TEXT, Taps, Tip, WARM, bold, button,
+    column, one_line, put, row, slab, view,
 };
 use super::{Battle, PLAYER};
 use crate::sim::groups::{Doing, GROUPS, Group, Job};
@@ -51,18 +51,26 @@ pub fn setup(mut commands: Commands) {
         for n in (1..GROUPS).chain([0]) {
             let node = Node {
                 flex_direction: FlexDirection::Column,
+                justify_content: JustifyContent::SpaceBetween,
                 display: Display::None,
-                ..Skin::Group.cell()
+                padding: UiRect::new(px(7), px(8), px(6), px(5)),
+                ..slab(98.0, 60.0)
             };
             let tip = "Selects the group; twice shows it. Right click adds the selection, or what the \
                        selected factory makes";
             groups
-                .spawn((Chip(n), button(Press::Group(n)), node, Tip(tip.into())))
+                .spawn((
+                    Chip(n),
+                    button(Press::Group(n)),
+                    Skin::Key,
+                    node,
+                    Tip(tip.into()),
+                ))
                 .with_children(|chip| {
                     chip.spawn(line()).with_children(|line| {
                         line.spawn(Node::default())
                             .with_children(|cap| super::ui::key(cap, &n.to_string()));
-                        line.spawn((Words::Count(n), bold("", 19.0, TEXT), one_line()));
+                        line.spawn((Words::Count(n), bold("", LARGE, TEXT), one_line()));
                     });
                     let track = Node {
                         width: percent(100),
@@ -80,8 +88,8 @@ pub fn setup(mut commands: Commands) {
                         BackgroundColor(LIVELY),
                     ));
                     chip.spawn(line()).with_children(|line| {
-                        line.spawn((Words::Doing(n), bold("", 14.0, TEXT), one_line()));
-                        line.spawn((Words::Lost(n), bold("", 14.0, WARM), one_line()));
+                        line.spawn((Words::Doing(n), bold("", SMALL, TEXT), one_line()));
+                        line.spawn((Words::Lost(n), bold("", SMALL, WARM), one_line()));
                     });
                 });
         }
@@ -216,7 +224,7 @@ pub fn write(
     mut plate: Single<&mut Node, (With<Plate>, Without<Chip>, Without<Strength>)>,
     mut chips: Query<(&Chip, &mut Node, &mut Button)>,
     mut bars: Query<(&Strength, &mut Node, &mut BackgroundColor), Without<Chip>>,
-    mut words: Query<(&Words, &mut Text)>,
+    mut words: Query<(&Words, &mut Text, &mut TextColor)>,
 ) {
     if !battle.is_changed() && !selection.is_changed() {
         return;
@@ -250,7 +258,14 @@ pub fn write(
         };
         color.set_if_neq(BackgroundColor(shade));
     }
-    for (words, mut text) in &mut words {
+    for (words, mut text, mut color) in &mut words {
+        // Those of a chosen group are dark, whatever it does.
+        if let Words::Doing(n) = *words
+            && whole != Some(n as u8)
+        {
+            let fights = group(n).is_some_and(|g| matches!(g.doing, Doing::Fighting));
+            color.set_if_neq(TextColor(if fights { WARM } else { TEXT }));
+        }
         let line = match *words {
             Words::Count(n) => selection.groups[n].len().to_string(),
             Words::Lost(n) => match group(n).map_or(0, |g| g.lost) {

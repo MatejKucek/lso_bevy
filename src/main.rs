@@ -35,6 +35,7 @@ use lso_bevy::sim::{Command, Scenario, Settings, Sim, groups, operations, range}
 use std::time::Duration;
 
 mod controls;
+mod drill;
 mod exhibit;
 mod space;
 
@@ -58,7 +59,9 @@ lso_bevy shot <view> <file.png> [seconds] [units] [minutes before]
     views: base, pit, build, units, army, front, clash, map, works, gate, bridge, borders, sheets,
     strait, harbour, sea, air, raid, drop, arms, sky, ranges, supply, danger, signs, ruins, hangar, crossing, stands,
     research, players, menu, escape, settings, stats, end, command, designs, infantry, ships, planes, designer, soldier, warship, fighter, bomber,
-    pad, laser, space
+    pad, laser, space; the interface: hover, hover-order, hover-building, off, poor, queue, mixed, flood, factory,
+    place, busy, each also on another land: \"busy@frozen crown\"
+    anywhere behind it: size:1280x720 for another size, scale:1.25 for larger panels, bare for none
     with +overcast, +rain, +snow or +fog behind it for other weather
 lso_bevy shot <far|near|low>:<name>[:km[:number]] <file.png> [seconds] [units]   a map from above
 lso_bevy shot menu:<map|slots|players>:<name>[:km[:number[:players]]] <file.png>       a page of the first screen";
@@ -207,6 +210,19 @@ struct Shot {
 }
 
 fn shot(view: &str, file: &str, rest: &[&str]) {
+    let flag = |name: &str| rest.iter().find_map(|word| word.strip_prefix(name));
+    let size = flag("size:").and_then(|size| {
+        let (wide, high) = size.split_once('x')?;
+        Some(UVec2::new(wide.parse().ok()?, high.parse().ok()?))
+    });
+    let size = size.unwrap_or(UVec2::new(1920, 1080));
+    let larger: Option<f32> = flag("scale:").and_then(|n| n.parse().ok());
+    let bare = rest.contains(&"bare");
+    let rest: Vec<&str> = rest
+        .iter()
+        .copied()
+        .filter(|word| *word != "bare" && !word.contains(':'))
+        .collect();
     let number = |i: usize, or: f32| rest.get(i).and_then(|n| n.parse().ok()).unwrap_or(or);
     let some = if matches!(view, "air" | "raid" | "drop" | "hangar" | "stands") {
         80.0
@@ -227,6 +243,14 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
         Some((setup, page, parts[0] == "slots"))
     });
     let view = if plan.is_some() { "menu" } else { view };
+    // States of the interface are to be seen on any land.
+    let (view, other) = match view.split_once('@') {
+        Some((view, land)) => (view, named(land, &[])),
+        None => (view, None),
+    };
+    let home = other
+        .as_ref()
+        .map_or(BASES[0], |setup| setup.home(PLAYER as usize));
     let middle = (BASES[0] + BASES[1]) * 0.5;
     let front = (BASES[1] - BASES[0]).normalize();
     let land = view.split_once(':').and_then(|(from, land)| {
@@ -247,6 +271,10 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
     let (scenario, start) = match view {
         _ if land.is_some() => land.expect("a map"),
         _ if space::view(view).is_some() => space::view(view).expect("a view"),
+        _ if drill::is(view) => (
+            other.map_or(Scenario::Skirmish, Scenario::Match),
+            drill::start(home),
+        ),
         "base" | "menu" | "escape" | "settings" | "stats" | "end" => (
             Scenario::Skirmish,
             Rig::new(BASES[0] + Vec2::new(20.0, -30.0), 330.0, -25.0, 42.0),
@@ -391,11 +419,11 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
     let controls = view.starts_with("controls");
     // A window that is never opened, only there to have a mouse pointer.
     let pretended = Window {
-        resolution: WindowResolution::new(1920, 1080),
+        resolution: WindowResolution::new(size.x, size.y),
         ..default()
     };
     let window = WindowPlugin {
-        primary_window: controls.then_some(pretended),
+        primary_window: (controls || drill::is(view)).then_some(pretended),
         exit_condition: ExitCondition::DontExit,
         ..default()
     };
@@ -414,7 +442,7 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
         ScheduleRunnerPlugin::run_loop(Duration::ZERO),
         RenderDiagnosticsPlugin,
     ));
-    let target = Image::new_target_texture(1920, 1080, TextureFormat::Rgba8UnormSrgb, None);
+    let target = Image::new_target_texture(size.x, size.y, TextureFormat::Rgba8UnormSrgb, None);
     let target = app.world_mut().resource_mut::<Assets<Image>>().add(target);
     app.insert_resource(Shot {
         file: file.into(),
@@ -430,7 +458,9 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
     });
     app.add_plugins((GamePlugin, PicturePlugin))
         .add_systems(Last, quit);
-    app.world_mut().resource_mut::<Options>().weather = weather.unwrap_or_default();
+    let mut options = app.world_mut().resource_mut::<Options>();
+    options.weather = weather.unwrap_or_default();
+    options.scale = larger.unwrap_or(options.scale);
     if let Some((setup, page, slots)) = plan {
         app.insert_resource(Plan(setup)).insert_resource(Shown {
             page,
@@ -452,6 +482,7 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
         stage(&mut app, scenario, start, number(2, 0.0), |sim| {
             advance(sim, PLAYER, known);
             space::prepare(sim, view);
+            drill::prepare(sim, view, home);
             if view == "controls" {
                 controls::prepare(sim);
             }
@@ -470,7 +501,7 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
         "build" => Some(Grid::Buildings),
         "units" | "designs" | "infantry" | "ships" | "planes" => Some(Grid::Units),
         view if designed(view).is_some() => Some(Grid::Units),
-        _ => None,
+        view => drill::grid(view),
     };
     // The match begins with everything closed.
     let open = move |mut pointer: ResMut<Pointer>, mut done: Local<bool>| {
@@ -510,6 +541,10 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
         app.add_systems(Update, give_orders);
     }
     space::add(&mut app, view);
+    drill::add(&mut app, view, home);
+    if bare {
+        drill::undress(&mut app);
+    }
     if view == "sheets" {
         app.add_systems(Update, open_sheets);
     }

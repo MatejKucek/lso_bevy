@@ -6,9 +6,9 @@ use super::designer::Bench;
 use super::gallery::Gallery;
 use super::select::{Pointer, Selection};
 use super::ui::{
-    self, AMBER, DARK, DIM, FAINT, Icon, LIT, LIVELY, Part, Parts, Picture, Press, Role, Skin,
-    TEXT, Taps, Tile, WARM, bold, button, cap, cell, column, icon, one_line, picture, plate, put,
-    row, text, view,
+    self, DARK, FAINT, Icon, LARGE, PLAIN, Part, Parts, Picture, Press, Role, Skin, TEXT, Taps,
+    Tile, WARM, bold, button, cap, column, icon, one_line, picture, plate, put, row, slab, text,
+    view,
 };
 use super::works::Tool;
 use super::{Battle, PLAYER, presets};
@@ -75,14 +75,14 @@ fn building(kind: BuildingKind) -> Picture {
         Bunker => 15,
         AntiAir => 16,
         TradeDepot => 17,
-        ChipFactory => return Icon::Chips.into(),
-        SentryGun => return Icon::Attack.into(),
-        MissileSilo => return Icon::Icbm.into(),
-        LaunchPad => return Icon::Orbit.into(),
-        Runway => return Icon::Road.into(),
-        Jammer => return Icon::Danger.into(),
-        SpecialFactory | Headquarters => return Icon::Home.into(),
-        Sandbags | ConcreteWall | BoomBarrier | IronGate => return Icon::Wall.into(),
+        ChipFactory => return Picture::disc(Icon::Chips),
+        SentryGun => return Picture::disc(Icon::Attack),
+        MissileSilo => return Picture::disc(Icon::Icbm),
+        LaunchPad => return Picture::disc(Icon::Orbit),
+        Runway => return Picture::disc(Icon::Road),
+        Jammer => return Picture::disc(Icon::Danger),
+        SpecialFactory | Headquarters => return Picture::disc(Icon::Home),
+        Sandbags | ConcreteWall | BoomBarrier | IronGate => return Picture::disc(Icon::Wall),
     })
 }
 
@@ -108,10 +108,10 @@ impl Act {
     fn picture(self) -> Option<Picture> {
         Some(match self {
             Act::Place(kind) => building(kind),
-            Act::Pit | Act::Draw(Tool::Trench) => Icon::Quarry.into(),
-            Act::Draw(Tool::Road) => Icon::Road.into(),
-            Act::Draw(_) => Icon::Ground.into(),
-            Act::Layout(_) => Icon::Together.into(),
+            Act::Pit | Act::Draw(Tool::Trench) => Picture::disc(Icon::Quarry),
+            Act::Draw(Tool::Road) => Picture::disc(Icon::Road),
+            Act::Draw(_) => Picture::disc(Icon::Ground),
+            Act::Layout(_) => Picture::disc(Icon::Together),
             _ => return None,
         })
     }
@@ -316,9 +316,13 @@ pub struct Sheet(Grid);
 #[derive(Component)]
 pub struct Page(Grid, usize);
 
-/// Everything over the panels, which spreads to their width while one is open.
+/// What is ordered, over the panel of units.
 #[derive(Component)]
 pub struct Strip;
+
+/// The row of own units, which is there as soon as there are any.
+#[derive(Component)]
+pub struct Own;
 
 /// Texts that are no buttons.
 #[derive(Component, Clone, Copy, PartialEq)]
@@ -399,14 +403,6 @@ pub fn contents(def: &UnitDef) -> String {
     let mut letters = line.chars();
     let first = letters.next().map(|c| c.to_uppercase().to_string());
     first.unwrap_or_default() + letters.as_str()
-}
-
-/// How many of a kind the player has ordered or in the making.
-pub fn ordered(state: &Snapshot, kind: UnitKind) -> usize {
-    all_ordered(state)
-        .iter()
-        .find(|o| o.kind == kind)
-        .map_or(0, |o| o.count)
 }
 
 struct Ordered {
@@ -490,9 +486,13 @@ fn describe(act: Act, view: &nation::View) -> String {
     }
 }
 
-/// How wide the panels are, and the part of it for the heads of the rows.
+/// How wide the panels are.
 const WIDE: f32 = 1200.0;
-const HEAD: f32 = 60.0;
+/// Cells of units and of buildings, and the pictures on them.
+const UNIT: [Vec2; 2] = [Vec2::new(114.8, 88.0), Vec2::new(110.0, 44.0)];
+const BUILDING: [Vec2; 2] = [Vec2::new(181.6, 84.0), Vec2::splat(40.0)];
+/// The buttons in the row that orders some of a unit.
+const BUILD: Vec2 = Vec2::new(128.0, 44.0);
 
 pub fn setup(mut commands: Commands) {
     commands.insert_resource(Shown::default());
@@ -501,17 +501,9 @@ pub fn setup(mut commands: Commands) {
         width: percent(100),
         bottom: px(0),
         align_items: AlignItems::Center,
-        ..column(4.0)
+        ..column(3.0)
     };
     commands.spawn(frame).with_children(|frame| {
-        let node = Node {
-            padding: UiRect::axes(px(10), px(4)),
-            border_radius: BorderRadius::all(px(2)),
-            display: Display::None,
-            ..default()
-        };
-        let stall = (Words::Stall, bold("", 16.0, WARM));
-        frame.spawn((node, BackgroundColor(DARK))).with_child(stall);
         strip(frame);
         for grid in [Grid::Units, Grid::Buildings] {
             let node = Node {
@@ -530,13 +522,54 @@ pub fn setup(mut commands: Commands) {
                     }
                 });
         }
+        bottom(frame);
     });
 }
 
-/// What is ordered, and the buttons that open the panels.
+/// The lowest row, which never moves: what there is, and the buttons that open the panels.
+fn bottom(frame: &mut ChildSpawnerCommands) {
+    let node = Node {
+        width: px(WIDE),
+        height: px(46),
+        padding: UiRect::axes(px(7), px(0)),
+        ..row(4.0)
+    };
+    frame.spawn(plate(node)).with_children(|line| {
+        let ground = Node {
+            padding: UiRect::horizontal(px(2)),
+            border_radius: BorderRadius::all(px(2)),
+            ..row(2.0)
+        };
+        line.spawn((ground, BackgroundColor(DARK)))
+            .with_children(super::hud::stocks);
+        line.spawn(Node {
+            flex_grow: 1.0,
+            ..default()
+        });
+        for (grid, name, wide) in [
+            (Grid::Units, "Production", 170.0),
+            (Grid::Buildings, "Construction", 164.0),
+        ] {
+            let press = Press::Panel(Act::Open(grid));
+            let node = Node {
+                column_gap: px(7),
+                ..slab(wide, 36.0)
+            };
+            line.spawn((button(press), Skin::Switch, node))
+                .with_children(|cell| {
+                    cap(cell, press);
+                    cell.spawn((bold(name, LARGE, TEXT), one_line()));
+                    tagged(cell, press, Role::Side, PLAIN);
+                });
+        }
+    });
+}
+
+/// What is ordered, and why it is not made.
 fn strip(frame: &mut ChildSpawnerCommands) {
     let node = Node {
-        justify_content: JustifyContent::Center,
+        width: px(WIDE),
+        display: Display::None,
         ..row(4.0)
     };
     frame.spawn((Strip, node)).with_children(|strip| {
@@ -551,58 +584,54 @@ fn strip(frame: &mut ChildSpawnerCommands) {
         ] {
             let press = Press::Panel(act);
             let node = Node {
-                padding: UiRect::axes(px(6), px(0)),
+                padding: UiRect::axes(px(8), px(0)),
                 column_gap: px(6),
-                ..cell(0.0, 34.0)
+                ..slab(0.0, 34.0)
             };
             strip
-                .spawn((button(press), node, ui::Tip(tip.into())))
+                .spawn((button(press), Skin::Switch, node, ui::Tip(tip.into())))
                 .with_children(|cell| {
                     cap(cell, press);
-                    cell.spawn((text(name, 15.0, TEXT), one_line()));
+                    cell.spawn((text(name, PLAIN, TEXT), one_line()));
                 });
         }
         for i in 0..QUEUED {
             let press = Press::Panel(Act::Queued(i));
             let node = Node {
-                padding: UiRect::axes(px(4), px(0)),
+                padding: UiRect::new(px(5), px(8), px(0), px(0)),
                 column_gap: px(5),
-                ..cell(0.0, 34.0)
+                ..slab(0.0, 34.0)
             };
+            let tip = ui::Tip("A click takes one back".into());
             strip
-                .spawn((button(press), node, ui::Tip("A click takes one back".into())))
+                .spawn((button(press), Skin::Key, node, tip))
                 .with_children(|cell| {
                     let sign = Picture::unit(UnitKind::WORKER);
                     cell.spawn((Part(press, Role::Picture), picture(sign, 26.0, 26.0)));
-                    let names = (Part(press, Role::Name), text("", 15.0, TEXT), one_line());
+                    let names = (Part(press, Role::Name), text("", PLAIN, TEXT), one_line());
                     cell.spawn(names);
-                    let count = (Part(press, Role::Side), bold("", 16.0, AMBER), one_line());
+                    let count = (Part(press, Role::Side), bold("", PLAIN, TEXT), one_line());
                     cell.spawn(count);
                     bar(cell, press);
                 });
         }
-        strip.spawn((Words::Rest, bold("", 16.0, AMBER), one_line()));
-        let gap = Node {
-            flex_grow: 1.0,
-            ..default()
+        let node = Node {
+            height: px(34),
+            padding: UiRect::axes(px(8), px(0)),
+            border_radius: BorderRadius::all(px(2)),
+            ..row(0.0)
         };
-        strip.spawn(gap);
-        for (grid, name) in [
-            (Grid::Units, "Production"),
-            (Grid::Buildings, "Construction"),
-        ] {
-            let press = Press::Panel(Act::Open(grid));
-            let node = Node {
-                justify_content: JustifyContent::Center,
-                column_gap: px(7),
-                ..Skin::Open.cell()
-            };
-            strip.spawn((button(press), node)).with_children(|cell| {
-                cap(cell, press);
-                cell.spawn((bold(name, 17.0, TEXT), one_line()));
-                tagged(cell, press, Role::Side, 16.0);
-            });
-        }
+        strip
+            .spawn((node.clone(), BackgroundColor(DARK)))
+            .with_child((Words::Rest, bold("", PLAIN, TEXT), one_line()));
+        let node = Node {
+            margin: UiRect::left(Val::Auto),
+            overflow: Overflow::clip(),
+            ..node
+        };
+        strip
+            .spawn((node, BackgroundColor(DARK)))
+            .with_child((Words::Stall, bold("", PLAIN, WARM), one_line()));
     });
 }
 
@@ -610,16 +639,16 @@ fn strip(frame: &mut ChildSpawnerCommands) {
 fn bar(cell: &mut ChildSpawnerCommands, press: Press) {
     let track = Node {
         position_type: PositionType::Absolute,
-        left: px(0),
-        right: px(0),
-        bottom: px(0),
-        height: px(4),
+        left: px(5),
+        right: px(5),
+        bottom: px(3),
+        height: px(3),
         ..default()
     };
     cell.spawn((track, BackgroundColor(DARK))).with_child((
         Part(press, Role::Bar),
         Node::default(),
-        BackgroundColor(AMBER),
+        BackgroundColor(TEXT),
     ));
 }
 
@@ -633,14 +662,16 @@ fn tabs(sheet: &mut ChildSpawnerCommands, grid: Grid) {
             let press = Press::Panel(Act::Page(grid, i));
             let node = Node {
                 column_gap: px(7),
+                padding: UiRect::left(px(8)),
                 justify_content: JustifyContent::Start,
-                ..Skin::Page.cell()
+                ..slab(194.0, 32.0)
             };
-            tabs.spawn((button(press), node)).with_children(|cell| {
-                cap(cell, press);
-                cell.spawn((bold(*name, 16.0, TEXT), one_line()));
-                tagged(cell, press, Role::Side, 15.0);
-            });
+            tabs.spawn((button(press), Skin::Switch, node))
+                .with_children(|cell| {
+                    cap(cell, press);
+                    cell.spawn((bold(*name, PLAIN, TEXT), one_line()));
+                    tagged(cell, press, Role::Side, PLAIN);
+                });
         }
     });
 }
@@ -649,149 +680,140 @@ fn tabs(sheet: &mut ChildSpawnerCommands, grid: Grid) {
 fn tagged(parent: &mut ChildSpawnerCommands, press: Press, role: Role, size: f32) {
     parent
         .spawn(ui::tag())
-        .with_child((Part(press, role), bold("", size, AMBER), one_line()));
+        .with_child((Part(press, role), bold("", size, TEXT), one_line()));
 }
 
-/// A cell with a key and a price above, a picture, and the name below.
-fn tile(parent: &mut ChildSpawnerCommands, press: Press, skin: Skin, drawn: Vec2) {
+/// A cell with a key and a price above, a picture behind, and the name below. Under the price stands how many are
+/// ordered or which good is missing.
+fn tile(parent: &mut ChildSpawnerCommands, press: Press, [size, drawn]: [Vec2; 2]) {
     let node = Node {
         flex_direction: FlexDirection::Column,
-        overflow: Overflow::clip(),
-        ..skin.cell()
-    };
-    let line = || Node {
-        width: percent(100),
         justify_content: JustifyContent::SpaceBetween,
-        ..row(3.0)
+        overflow: Overflow::clip(),
+        padding: UiRect::new(px(5), px(5), px(5), px(5)),
+        ..slab(size.x, size.y)
     };
-    parent.spawn((button(press), node)).with_children(|cell| {
-        cell.spawn(line()).with_children(|line| {
-            cap(line, press);
-            tagged(line, press, Role::Side, 15.0);
-        });
-        let sign = Picture::unit(UnitKind::WORKER);
-        cell.spawn((Part(press, Role::Picture), picture(sign, drawn.x, drawn.y)));
-        let name = Node {
-            justify_content: JustifyContent::Center,
-            column_gap: px(5),
-            ..line()
-        };
-        cell.spawn(name).with_children(|line| {
-            line.spawn((Part(press, Role::Name), bold("", 14.0, TEXT), one_line()));
-            line.spawn(ui::tag()).with_children(|line| {
-                line.spawn((Part(press, Role::Mark), icon(Icon::Money, 14.0, TEXT)));
-                line.spawn((Part(press, Role::Note), bold("", 15.0, AMBER), one_line()));
+    let behind = Node {
+        position_type: PositionType::Absolute,
+        // It ends above the name.
+        left: px(0),
+        right: px(0),
+        top: px(4),
+        bottom: px(21),
+        justify_content: JustifyContent::Center,
+        ..row(0.0)
+    };
+    parent
+        .spawn((button(press), Skin::Key, node))
+        .with_children(|cell| {
+            cell.spawn(behind).with_children(|cell| {
+                let sign = Picture::unit(UnitKind::WORKER);
+                cell.spawn((Part(press, Role::Picture), picture(sign, drawn.x, drawn.y)));
             });
+            let line = Node {
+                width: percent(100),
+                justify_content: JustifyContent::SpaceBetween,
+                align_items: AlignItems::Start,
+                ..default()
+            };
+            cell.spawn(line).with_children(|line| {
+                cap(line, press);
+                let side = Node {
+                    align_items: AlignItems::End,
+                    ..column(1.0)
+                };
+                line.spawn(side).with_children(|side| {
+                    tagged(side, press, Role::Side, PLAIN);
+                    note(side, press);
+                });
+            });
+            cell.spawn((Part(press, Role::Name), bold("", PLAIN, TEXT), one_line()));
         });
+}
+
+/// A few words with a small icon before them.
+fn note(parent: &mut ChildSpawnerCommands, press: Press) {
+    parent.spawn(ui::tag()).with_children(|line| {
+        line.spawn((Part(press, Role::Mark), icon(Icon::Money, 14.0, TEXT)));
+        line.spawn((Part(press, Role::Note), bold("", PLAIN, TEXT), one_line()));
     });
 }
 
-fn head(line: &mut ChildSpawnerCommands, words: &str) {
-    let node = Node {
-        width: px(HEAD),
-        flex_shrink: 0.0,
-        ..default()
-    };
-    line.spawn(node).with_child(bold(words, 15.0, FAINT));
-}
-
-/// Five numbers with their icons.
-fn costs(parent: &mut ChildSpawnerCommands, grid: Grid, size: f32) {
+/// What something costs besides money, which stands on the buttons.
+fn costs(parent: &mut ChildSpawnerCommands, grid: Grid) {
     parent.spawn(row(12.0)).with_children(|line| {
-        for (i, (sign, _)) in FIVE.iter().enumerate() {
+        for (i, (sign, _)) in FIVE.iter().enumerate().skip(1) {
             line.spawn(row(4.0)).with_children(|one| {
-                one.spawn(icon(*sign, size + 1.0, FAINT));
-                one.spawn((Words::Cost(grid, i), bold("", size, TEXT), one_line()));
+                one.spawn(icon(*sign, 16.0, FAINT));
+                one.spawn((Words::Cost(grid, i), bold("", PLAIN, TEXT), one_line()));
             });
         }
     });
 }
 
 fn units(sheet: &mut ChildSpawnerCommands) {
-    let drawn = Vec2::new(90.0, 36.0);
-    for (mine, name) in [(false, "Default"), (true, "Custom")] {
-        sheet.spawn(row(4.0)).with_children(|line| {
-            head(line, name);
-            for i in 0..if mine { OWN } else { READY } {
-                tile(line, Press::Panel(Act::Unit(mine, i)), Skin::Unit, drawn);
-            }
-            if mine {
-                let press = Press::Panel(Act::New);
-                // It stays at the end of the row, however many units there are.
-                let node = Node {
-                    flex_direction: FlexDirection::Column,
-                    margin: UiRect::left(Val::Auto),
-                    ..Skin::Unit.cell()
-                };
-                line.spawn((button(press), node)).with_children(|cell| {
-                    let line = Node {
-                        width: percent(100),
-                        ..default()
-                    };
-                    cell.spawn(line).with_children(|line| cap(line, press));
-                    cell.spawn(icon(Icon::Plus, 30.0, LIT));
-                    cell.spawn(bold("New unit", 14.0, LIT));
-                });
-            }
-        });
-    }
-    sheet.spawn(row(4.0)).with_children(|line| {
-        head(line, "Build");
+    let line = || Node {
+        justify_content: JustifyContent::Start,
+        ..row(4.0)
+    };
+    sheet.spawn(line()).with_children(|line| {
+        (0..READY).for_each(|i| tile(line, Press::Panel(Act::Unit(false, i)), UNIT));
+    });
+    sheet.spawn((Own, line())).with_children(|line| {
+        (0..OWN).for_each(|i| tile(line, Press::Panel(Act::Unit(true, i)), UNIT));
+    });
+    sheet.spawn(line()).with_children(|line| {
         for (i, count) in COUNTS.into_iter().enumerate() {
             let press = Press::Panel(Act::Build(i));
             let node = Node {
-                flex_direction: FlexDirection::Column,
-                ..Skin::Build.cell()
+                padding: UiRect::axes(px(7), px(4)),
+                justify_content: JustifyContent::SpaceBetween,
+                ..slab(BUILD.x, BUILD.y)
             };
-            line.spawn((button(press), node)).with_children(|cell| {
-                let line = Node {
-                    width: percent(100),
-                    ..row(6.0)
-                };
-                cell.spawn(line).with_children(|line| {
-                    cap(line, press);
-                    line.spawn((bold(format!("x{count}"), 17.0, LIT), one_line()));
-                    line.spawn(Node {
-                        flex_grow: 1.0,
-                        ..default()
+            line.spawn((button(press), Skin::Key, node))
+                .with_children(|cell| {
+                    cell.spawn(row(7.0)).with_children(|line| {
+                        cap(line, press);
+                        line.spawn((bold(format!("x{count}"), LARGE, TEXT), one_line()));
                     });
-                    tagged(line, press, Role::Side, 15.0);
-                });
-                let line = Node {
-                    width: percent(100),
-                    justify_content: JustifyContent::End,
-                    ..default()
-                };
-                cell.spawn(line).with_children(|line| {
-                    line.spawn(ui::tag()).with_children(|line| {
-                        line.spawn((Part(press, Role::Mark), icon(Icon::Money, 13.0, TEXT)));
-                        line.spawn((Part(press, Role::Note), text("", 14.0, TEXT), one_line()));
+                    let side = Node {
+                        align_items: AlignItems::End,
+                        ..column(0.0)
+                    };
+                    cell.spawn(side).with_children(|side| {
+                        tagged(side, press, Role::Side, PLAIN);
+                        note(side, press);
                     });
                 });
-            });
         }
         let node = Node {
             flex_grow: 1.0,
             flex_basis: px(0),
-            margin: UiRect::horizontal(px(8)),
+            margin: UiRect::horizontal(px(10)),
             overflow: Overflow::clip(),
-            ..column(4.0)
+            ..column(3.0)
         };
         line.spawn(node).with_children(|side| {
-            let words = (Words::About(Grid::Units), text("", 14.0, FAINT), one_line());
+            let words = (
+                Words::About(Grid::Units),
+                text("", PLAIN, FAINT),
+                one_line(),
+            );
             side.spawn(words);
-            costs(side, Grid::Units, 16.0);
+            costs(side, Grid::Units);
         });
-        let press = Press::Panel(Act::Edit);
-        let node = Node {
-            justify_content: JustifyContent::Start,
-            column_gap: px(6),
-            ..Skin::Build.cell()
-        };
-        line.spawn((button(press), node)).with_children(|cell| {
-            cap(cell, press);
-            cell.spawn((Part(press, Role::Name), bold("", 15.0, TEXT), one_line()));
-        });
+        for (act, wide) in [(Act::Edit, 146.0), (Act::New, 118.0)] {
+            let press = Press::Panel(act);
+            let node = Node {
+                column_gap: px(7),
+                ..slab(wide, BUILD.y)
+            };
+            line.spawn((button(press), Skin::Key, node))
+                .with_children(|cell| {
+                    cap(cell, press);
+                    cell.spawn((Part(press, Role::Name), bold("", PLAIN, TEXT), one_line()));
+                });
+        }
     });
 }
 
@@ -800,7 +822,7 @@ fn buildings(sheet: &mut ChildSpawnerCommands) {
         for (page, (_, acts)) in BUILDINGS.iter().enumerate() {
             let node = Node {
                 display: Display::None,
-                height: px(176),
+                height: px(2.0 * BUILDING[0].y + 4.0),
                 ..column(4.0)
             };
             parts
@@ -813,7 +835,7 @@ fn buildings(sheet: &mut ChildSpawnerCommands) {
                         };
                         body.spawn(node).with_children(|row| {
                             for act in line {
-                                tile(row, Press::Panel(*act), Skin::Building, Vec2::splat(36.0));
+                                tile(row, Press::Panel(*act), BUILDING);
                             }
                         });
                     }
@@ -822,22 +844,22 @@ fn buildings(sheet: &mut ChildSpawnerCommands) {
         let rail = Node {
             flex_grow: 1.0,
             flex_basis: px(0),
-            height: px(176),
+            height: px(2.0 * BUILDING[0].y + 4.0),
             padding: UiRect::all(px(8)),
             ..column(6.0)
         };
         parts
             .spawn((rail, BackgroundColor(DARK)))
             .with_children(|rail| {
-                rail.spawn((Words::Title(Grid::Buildings), bold("", 18.0, TEXT)));
-                rail.spawn((Words::About(Grid::Buildings), text("", 14.0, FAINT)));
+                rail.spawn((Words::Title(Grid::Buildings), bold("", LARGE, TEXT)));
+                rail.spawn((Words::About(Grid::Buildings), text("", PLAIN, FAINT)));
                 for some in [0..2, 2..5] {
                     rail.spawn(row(12.0)).with_children(|line| {
                         for i in some {
                             line.spawn(row(4.0)).with_children(|one| {
-                                one.spawn(icon(FIVE[i].0, 17.0, FAINT));
+                                one.spawn(icon(FIVE[i].0, 16.0, FAINT));
                                 let words = Words::Cost(Grid::Buildings, i);
-                                one.spawn((words, bold("", 16.0, TEXT), one_line()));
+                                one.spawn((words, bold("", PLAIN, TEXT), one_line()));
                             });
                         }
                     });
@@ -1058,6 +1080,7 @@ pub fn write(
         Query<(&Sheet, &mut Node), (Without<ui::Button>, Without<Part>)>,
         Query<(&Page, &mut Node), (Without<ui::Button>, Without<Part>)>,
         Single<&mut Node, (With<Strip>, Without<ui::Button>, Without<Part>)>,
+        Single<&mut Node, (With<Own>, Without<ui::Button>, Without<Part>)>,
     )>,
     mut words: Query<(&Words, &mut Text, &mut TextColor, &ChildOf), Without<Part>>,
     mut frames: Query<
@@ -1067,6 +1090,7 @@ pub fn write(
             Without<Sheet>,
             Without<Page>,
             Without<Strip>,
+            Without<Own>,
             Without<Part>,
         ),
     >,
@@ -1078,15 +1102,11 @@ pub fn write(
     for (page, mut node) in &mut boxes.p1() {
         view(&mut node, shown.page(page.0) == page.1);
     }
-    {
-        let strip = &mut boxes.p2();
-        view(strip, !bench.open);
-        let wide = if grid.is_some() { px(WIDE) } else { Val::Auto };
-        if strip.width != wide {
-            strip.width = wide;
-        }
-    }
     let state = &battle.snapshot;
+    view(&mut boxes.p2(), grid == Some(Grid::Units));
+    // On every page alike, or the tabs would jump up and down.
+    let any = !state.designs.own[PLAYER as usize].is_empty();
+    view(&mut boxes.p3(), any);
     let side = &state.economy.side[PLAYER as usize];
     let nation = &state.nation;
     let factory = factory(state, &selection);
@@ -1099,8 +1119,8 @@ pub fn write(
         some.map(|o| o.count).sum()
     };
     let count = |n: usize, before: &str| match n {
-        0 => (String::new(), AMBER),
-        n => (format!("{before}{n}"), AMBER),
+        0 => default(),
+        n => (format!("{before}{n}"), TEXT),
     };
     let look = |press: Press| -> Option<Tile> {
         let Press::Panel(act) = press else {
@@ -1147,16 +1167,26 @@ pub fn write(
             Act::Unit(mine, i) if units => {
                 let kind = unit(state, shown.category(), mine, i)?;
                 let cost = five(&today(&kind.def().cost, nation));
-                let price = match nation.nations.lacks_for(PLAYER, kind) {
-                    Some(_) => ("Locked".into(), WARM),
-                    None if payable(&cost, side).0 > 0 => (format!("${}", cost[0]), LIVELY),
-                    None => (format!("${}", cost[0]), WARM),
+                let (now, lacking) = payable(&cost, side);
+                let some = queue.iter().find(|o| o.kind == kind).map_or(0, |o| o.count);
+                // Those that cannot be paid show what they wait for.
+                let (price, note, mark) = match nation.nations.lacks_for(PLAYER, kind) {
+                    Some(_) => (("Locked".into(), WARM), default(), None),
+                    None if now > 0 => {
+                        let price = (format!("${}", cost[0]), TEXT);
+                        (price, count(some, "x"), None)
+                    }
+                    None => {
+                        let price = (format!("${}", cost[0]), WARM);
+                        (price, (count(some, "x").0, WARM), Some(lacking))
+                    }
                 };
                 Tile {
                     on: kind == picked,
                     name: state.designs.name(PLAYER, kind).into(),
                     side: price,
-                    note: count(ordered(state, kind), "x"),
+                    note,
+                    mark,
                     picture: Some({
                         let painted = gallery.of(&presets::parts(kind));
                         painted.unwrap_or_else(|| Picture::unit(kind))
@@ -1167,6 +1197,7 @@ pub fn write(
             Act::New if units => Tile {
                 off: own(state, shown.category()).count() >= OWN,
                 key: "N",
+                name: "New unit".into(),
                 ..default()
             },
             Act::Edit if units => Tile {
@@ -1180,12 +1211,17 @@ pub fn write(
             Act::Build(i) if units => {
                 let many = COUNTS[i] as i32;
                 let (now, lacking) = payable(&picked_cost, side);
-                let (words, shade, mark) = match now {
-                    _ if locked.is_some() => ("Locked".into(), WARM, None),
-                    n if n >= many => ("Affordable".into(), LIVELY, Some(Icon::Check)),
-                    0 if many == 1 => ("Waits".into(), WARM, Some(lacking)),
-                    0 => ("All wait".into(), WARM, Some(lacking)),
-                    n => (format!("{n} now, {} wait", many - n), AMBER, Some(lacking)),
+                // Only what is not there yet needs words.
+                let (words, mark) = match now {
+                    _ if locked.is_some() => ("Locked".into(), None),
+                    n if n >= many => (String::new(), None),
+                    0 => ("waits".into(), Some(lacking)),
+                    n => (format!("{n} now"), Some(lacking)),
+                };
+                let shade = if now < many || locked.is_some() {
+                    WARM
+                } else {
+                    TEXT
                 };
                 Tile {
                     off: locked.is_some(),
@@ -1213,7 +1249,7 @@ pub fn write(
                 } else if let Some(cost) = act.cost() {
                     let cost = five(&today(cost, nation));
                     let (n, lacking) = payable(&cost, side);
-                    let shade = if n > 0 { LIVELY } else { WARM };
+                    let shade = if n > 0 { TEXT } else { WARM };
                     tile.side = (format!("${}", cost[0]), shade);
                     if n == 0 {
                         (tile.mark, tile.note.1) = (Some(lacking), WARM);
@@ -1239,17 +1275,17 @@ pub fn write(
         all.find(|a| is_on(*a, &pointer))
     });
     let stock = have(side);
+    let some = |n: i32| {
+        if n == 0 { String::new() } else { n.to_string() }
+    };
     for (what, mut text, mut color, parent) in &mut words {
         let (line, shade) = match *what {
             Words::Stall => {
                 let line = stall(state).filter(|_| grid == Some(Grid::Units));
-                if let Ok(mut node) = frames.get_mut(parent.parent()) {
-                    view(&mut node, line.is_some());
-                }
                 (line.map(|l| l.0).unwrap_or_default(), WARM)
             }
             Words::Rest => match queue.len().saturating_sub(QUEUED) {
-                n if n > 0 && grid == Some(Grid::Units) => (format!("+{n}"), AMBER),
+                n if n > 0 && grid == Some(Grid::Units) => (format!("+{n}"), TEXT),
                 _ => default(),
             },
             Words::About(Grid::Units) => match locked {
@@ -1259,7 +1295,7 @@ pub fn write(
             Words::Cost(Grid::Units, i) => {
                 let sum = picked_cost[i] * many;
                 let shade = if sum > stock[i] { WARM } else { TEXT };
-                (sum.to_string(), if sum == 0 { DIM } else { shade })
+                (some(sum), shade)
             }
             Words::Title(_) => match building {
                 Some(act) => (act.name().into(), TEXT),
@@ -1274,7 +1310,7 @@ pub fn write(
                     .and_then(Act::cost)
                     .map(|c| five(&today(c, nation)));
                 match cost.map_or(0, |c| c[i]) {
-                    0 => ("0".into(), DIM),
+                    0 => default(),
                     n if i == 0 => (format!("{n}"), if n > stock[i] { WARM } else { TEXT }),
                     n => (
                         format!("{n} / {}", stock[i]),
@@ -1283,6 +1319,12 @@ pub fn write(
                 }
             }
         };
+        // Nothing is shown where there is nothing to say.
+        if matches!(what, Words::Stall | Words::Rest | Words::Cost(..))
+            && let Ok(mut node) = frames.get_mut(parent.parent())
+        {
+            view(&mut node, !line.is_empty());
+        }
         put(&mut text, line);
         color.set_if_neq(TextColor(shade));
     }

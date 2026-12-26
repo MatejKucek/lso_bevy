@@ -2,7 +2,9 @@
 //! chosen building.
 
 use super::select::{Pointer, Selection};
-use super::ui::{self, Button, FAINT, TEXT, Taps, WARM, button, card, plate, put, text, view};
+use super::ui::{
+    self, Button, FAINT, Skin, TEXT, Taps, WARM, button, card, plate, put, text, view,
+};
 use super::{Battle, PLAYER};
 use crate::sim::buildings::BuildingKind;
 use crate::sim::orders::Command;
@@ -385,8 +387,12 @@ pub fn setup(mut commands: Commands) {
                     row.spawn(field(84.0))
                         .with_child((Words::Stock(g), text("", 13.0, FAINT)));
                     for buy in [true, false] {
-                        row.spawn((button(ui::Press::Works(Press::Trade(g, buy))), field(128.0)))
-                            .with_child((Words::Offer(g, buy), text("", 13.0, TEXT)));
+                        row.spawn((
+                            button(ui::Press::Works(Press::Trade(g, buy))),
+                            Skin::Key,
+                            field(128.0),
+                        ))
+                        .with_child((Words::Offer(g, buy), text("", 13.0, TEXT)));
                     }
                 });
             }
@@ -418,6 +424,7 @@ pub fn setup(mut commands: Commands) {
                             let words = if by < 0 { "-" } else { "+" };
                             row.spawn((
                                 button(ui::Press::Works(Press::Limit(g, sell, by))),
+                                Skin::Key,
                                 field(22.0),
                             ))
                             .with_child(text(words, 13.0, TEXT));
@@ -428,8 +435,13 @@ pub fn setup(mut commands: Commands) {
             let mut buttons = |list: &[(Press, When, &str)]| {
                 sheet.spawn(line()).with_children(|row| {
                     for (press, when, words) in list {
-                        row.spawn((button(ui::Press::Works(*press)), *when, field(150.0)))
-                            .with_child(text(*words, 13.0, TEXT));
+                        row.spawn((
+                            button(ui::Press::Works(*press)),
+                            Skin::Switch,
+                            *when,
+                            field(150.0),
+                        ))
+                        .with_child(text(*words, 13.0, TEXT));
                     }
                 });
             };
