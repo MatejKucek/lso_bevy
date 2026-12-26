@@ -1,7 +1,9 @@
 //! Switches for what is laid over the picture (`StrategicOverlayBarController.cs`): a row of buttons above
 //! the map and their keys. `render/overlays.rs` draws it.
 
+use super::menu::Choice;
 use super::minimap;
+use super::paint::Paint;
 use super::select::Pointer;
 use super::ui::{
     Button, FAINT, Icon, Press, TEXT, Taps, Tip, bold, button, cell, icon, key_size, one_line,
@@ -94,6 +96,23 @@ fn sign(layer: Layer) -> Icon {
 }
 
 pub fn setup(mut commands: Commands) {
+    // Above the row of layers: whose colours everything has.
+    let node = Node {
+        position_type: PositionType::Absolute,
+        left: px(0),
+        bottom: px(minimap::PLATE + 45.0),
+        padding: UiRect::all(px(4)),
+        ..row(0.0)
+    };
+    commands.spawn(plate(node)).with_children(|row| {
+        let node = Node {
+            justify_content: JustifyContent::Center,
+            ..cell(130.0, 24.0)
+        };
+        let tip = Tip("Show everybody in the colour of his team, or in his own".into());
+        row.spawn((button(Press::Menu(Choice::View)), node, tip))
+            .with_child((bold("Team colours", 12.0, TEXT), one_line()));
+    });
     let node = Node {
         position_type: PositionType::Absolute,
         left: px(0),
@@ -129,6 +148,7 @@ pub fn press(
     pointer: Res<Pointer>,
     mut layers: ResMut<Layers>,
     mut buttons: Query<&mut Button>,
+    paint: Res<Paint>,
 ) {
     for layer in Layer::ALL {
         // An open panel has this key for its first page.
@@ -139,6 +159,9 @@ pub fn press(
     }
     runner.show_supply(layers.has(Layer::Supply));
     for mut button in &mut buttons {
+        if button.press == Press::Menu(Choice::View) && button.on != paint.by_team {
+            button.on = paint.by_team;
+        }
         if let Press::Layer(layer) = button.press
             && button.on != layers.has(layer)
         {

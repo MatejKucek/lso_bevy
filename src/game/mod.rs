@@ -20,6 +20,7 @@ pub mod naval;
 pub mod operations;
 pub mod orbital;
 pub mod overlays;
+pub mod paint;
 pub mod panel;
 pub mod presets;
 pub mod score;
@@ -95,6 +96,7 @@ impl Plugin for GamePlugin {
             .init_resource::<select::Pings>()
             .init_resource::<ui::Taps>()
             .init_resource::<menu::Plan>()
+            .init_resource::<paint::Paint>()
             .init_resource::<menu::Shown>()
             .init_resource::<menu::Coming>()
             .init_resource::<menu::Over>()
@@ -128,7 +130,7 @@ impl Plugin for GamePlugin {
                     ui::touch,
                     menu::light,
                     menu::apply,
-                    (menu::set_up, menu::arrive, menu::setup_screen)
+                    (menu::set_up, menu::arrive, paint::dye, menu::setup_screen)
                         .chain()
                         .run_if(in_state(Stage::Menu)),
                     ui::ink.run_if(in_state(Stage::Menu)),
@@ -146,6 +148,7 @@ impl Plugin for GamePlugin {
                         keys::help,
                         menu::open,
                         menu::act,
+                        paint::dye,
                     )
                         .chain(),
                     (
@@ -249,6 +252,7 @@ mod tests {
             bar::write,
             groups::write,
             alerts::show,
+            paint::dye,
             overlays::press,
             panel::choose,
             panel::write,

@@ -8,8 +8,8 @@ use super::ui::{
     self, Button, DIM, FAINT, LIVELY, Press, TEXT, Taps, Tip, WARM, button, card, text,
 };
 use super::{Battle, PLAYER};
+use crate::render::colors;
 use crate::render::orbital::sign_place;
-use crate::render::units::COLORS;
 use crate::sim::buildings::BuildingKind;
 use crate::sim::orbital::{
     AWAY, Job, News, PASS, Pad, Payload, Phase, SHORTEST, SPOT, Sat, SatKind, Task, line, seconds,
@@ -422,7 +422,7 @@ fn burning_line(state: &Snapshot, sat: &Sat, at: Vec2, pointer: &Pointer) -> [Ve
 }
 
 fn paint(owner: u8) -> Color {
-    let c = COLORS[owner as usize] * 2.5 + 0.15;
+    let c = colors::of(owner as usize) * 2.5 + 0.15;
     Color::linear_rgb(c.x, c.y, c.z)
 }
 
@@ -550,7 +550,7 @@ pub fn on_map(state: &Snapshot, space: &Space, scale: f32, mut dot: impl FnMut(V
         return;
     }
     for sat in &state.orbit.sats {
-        let c = (COLORS[sat.owner as usize] * 1.6 + 0.12).clamp(Vec3::ZERO, Vec3::ONE);
+        let c = (colors::of(sat.owner as usize) * 1.6 + 0.12).clamp(Vec3::ZERO, Vec3::ONE);
         let c = (vec3(c.x.sqrt(), c.y.sqrt(), c.z.sqrt()) * 255.0).as_u8vec3();
         let color = [c.x, c.y, c.z, 255];
         if sat.owner == PLAYER && (space.open || space.chosen == Some(sat.id)) {
@@ -976,7 +976,7 @@ pub fn write(
     }
     for (flag, mut color) in &mut flags {
         if let Some(sat) = other(flag.0) {
-            let c = COLORS[sat.owner as usize];
+            let c = colors::of(sat.owner as usize);
             color.set_if_neq(BackgroundColor(Color::linear_rgb(c.x, c.y, c.z)));
         }
     }

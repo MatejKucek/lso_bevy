@@ -6,7 +6,7 @@ use super::ui::{
     self, Button, DIM, FAINT, LIVELY, Metal, Press, TEXT, Taps, Tip, WARM, bold, button, card, text,
 };
 use super::{Battle, PLAYER};
-use crate::render::units::COLORS;
+use crate::render::colors;
 use crate::sim::OWNERS;
 use crate::sim::buildings::BuildingKind;
 use crate::sim::nation::perks::{FULL, Lane, Perk, Regime, describe};
@@ -181,6 +181,9 @@ pub struct Line(u8);
 pub struct LineText(u8, bool);
 #[derive(Component)]
 pub struct Reply(u8);
+/// The colour of a player beside his line.
+#[derive(Component)]
+pub struct Swatch(pub u8);
 /// Words on a button with this act.
 #[derive(Component)]
 pub struct Caption(Act);
@@ -409,9 +412,9 @@ fn line(sheet: &mut ChildSpawnerCommands, owner: u8) {
         ..default()
     };
     sheet.spawn((Line(owner), node)).with_children(|line| {
-        let color = COLORS[owner as usize];
+        let color = colors::of(owner as usize);
         let color = Color::linear_rgb(color.x, color.y, color.z);
-        line.spawn((card(16.0, 28.0), BackgroundColor(color)));
+        line.spawn((Swatch(owner), card(16.0, 28.0), BackgroundColor(color)));
         line.spawn(card(66.0, 28.0))
             .with_child((LineText(owner, false), text(name(owner), 14.0, TEXT)));
         line.spawn(card(230.0, 28.0))

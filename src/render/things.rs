@@ -1,9 +1,10 @@
 //! What stands on the land and comes from a model: buildings with their doors and gates, trenches, houses and trees near
 //! the camera. All of it is drawn by `Mass` like the units.
 
+use super::colors;
 use super::mass::{Builder, Copy, Lists, Pictures, Tint, Way};
 use super::models::{self, FOLDER, Model};
-use super::units::{COLORS, Eye};
+use super::units::Eye;
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::math::vec3;
@@ -328,7 +329,7 @@ pub fn show(thing: &Thing, place: &Transform, catalog: &Catalog, eye: &Eye, list
     let middle = place.transform_point((shape.lo + shape.hi) * 0.5);
     let radius = shape.lo.distance(shape.hi) * 0.5;
     if let Some(pixels) = eye.pixels(middle, radius) {
-        let tint = Tint::new(COLORS[thing.owner as usize], 0.0);
+        let tint = Tint::new(colors::of(thing.owner as usize), 0.0);
         let mut copy = standing(place, tint);
         // Heaps of rubble are as large as what has fallen.
         if place.scale != Vec3::ONE {

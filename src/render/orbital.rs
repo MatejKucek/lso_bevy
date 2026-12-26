@@ -1,11 +1,12 @@
 //! Satellites, their rockets and lasers (`OrbitalRenderSystem.cs`, `OrbitalOverlaySystem.cs`). Satellites fly far
 //! above the camera, so each also has a sign between it and the land.
 
+use super::colors;
 use super::effects::Effects;
 use super::icons::{self, Icon, Shape, flag};
 use super::mass::{Copy, Lists, Tint};
 use super::puffs::Puff;
-use super::units::{COLORS, Eye, LEVELS, level};
+use super::units::{Eye, LEVELS, level};
 use crate::game::orbital::is_linked;
 use crate::game::{Battle, PLAYER};
 use crate::sim::orbital::{ALTITUDE, PAD_HEIGHT, SatKind};
@@ -46,7 +47,7 @@ impl Parts<'_> {
         let middle = foot + Vec3::Y * HALF;
         if let Some(pixels) = eye.pixels(middle, HALF) {
             let size = (3.0 / pixels).clamp(1.0, 5.0);
-            let tint = Tint::new(COLORS[owner as usize], 0.0);
+            let tint = Tint::new(colors::of(owner as usize), 0.0);
             let model = self.models[ROCKET][level(pixels)];
             lists[model].push(Copy::new(foot, 0.0, size, tint));
         }
@@ -126,7 +127,7 @@ impl Parts<'_> {
             if !linked {
                 continue;
             }
-            let color = COLORS[sat.owner as usize];
+            let color = colors::of(sat.owner as usize);
             let which = match sat.kind {
                 SatKind::Recon | SatKind::Hunter => 0,
                 SatKind::Laser => 1,

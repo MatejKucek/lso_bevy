@@ -2,6 +2,7 @@
 
 use super::Owners;
 use super::maps::Choice;
+use super::scenario::Dice;
 use super::{Building, Health, OWNERS, Relations, Unit};
 use crate::nav::Nav;
 use bevy::math::Vec2;
@@ -237,6 +238,54 @@ impl Setup {
             self.places[other] = old;
         }
         self.places[owner] = place as u8;
+    }
+
+    /// Deals out anew the places on which somebody begins, so that the land stays as it is. `together` puts the
+    /// members of a team beside each other round the map; otherwise everybody is anywhere, by the number of `deal`.
+    pub fn arrange(&mut self, together: bool, deal: u32) {
+        let seats = self.map.seats(self.seed);
+        let mut owners: Vec<usize> = self.owners().collect();
+        let mut places: Vec<u8> = owners.iter().map(|o| self.places[*o]).collect();
+        let count = owners.len();
+        // Without teams there is nobody to bring together.
+        if together && owners.iter().all(|o| self.teams[*o] == 0) {
+            return;
+        }
+        if together {
+            let middle = self.map.extent() * 0.5;
+            let turn = |p: &u8| (seats[usize::from(*p)] - middle).to_angle();
+            places.sort_by(|a, b| turn(a).total_cmp(&turn(b)));
+            // Who is alone comes last.
+            owners.sort_by_key(|o| match self.teams[*o] {
+                0 => u8::MAX,
+                team => team,
+            });
+            // Where on the way round the first team begins so that all of them are closest.
+            let at = |i: usize, shift: usize| seats[usize::from(places[(i + shift) % count])];
+            let spread = |shift: usize| -> f32 {
+                let pairs = (0..count).flat_map(|i| (i + 1..count).map(move |j| (i, j)));
+                let same = pairs.filter(|(i, j)| {
+                    let team = self.teams[owners[*i]];
+                    team > 0 && team == self.teams[owners[*j]]
+                });
+                same.map(|(i, j)| at(i, shift).distance(at(j, shift))).sum()
+            };
+            let spreads: Vec<f32> = (0..count).map(spread).collect();
+            let best = (0..count).min_by(|a, b| spreads[*a].total_cmp(&spreads[*b]));
+            places.rotate_left(best.unwrap_or(0));
+        } else {
+            let mut dice = Dice(u64::from(deal) * 7919 + u64::from(self.seed));
+            // The first numbers of near seeds are alike.
+            (0..4).for_each(|_| {
+                dice.roll();
+            });
+            for i in (1..count).rev() {
+                places.swap(i, (dice.roll() * (i + 1) as f32) as usize);
+            }
+        }
+        for (owner, place) in owners.into_iter().zip(places) {
+            self.places[owner] = place;
+        }
     }
 
     /// Takes away the players for whom the map has no room.

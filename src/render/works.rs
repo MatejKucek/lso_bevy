@@ -1,9 +1,9 @@
 //! Roads over water, moving parts of gates, trenches, and whose land it is.
 
+use super::colors;
 use super::land::Pieces;
 use super::mass::{Copy, Tint};
 use super::things::{Catalog, Group, Place, Placed, Scenery, Thing};
-use super::units::COLORS;
 use super::veil::{Veil, VeilExtension, VeiledMaterial};
 use crate::game::camera::ON_LAND;
 use crate::game::{Battle, PLAYER};
@@ -146,7 +146,7 @@ fn ditch(trench: &Trench, model: usize, terrain: &Terrain) -> (Solid, Group) {
         vec3(p.x, terrain.height(p), p.y)
     };
     let step = trench.length() / count as f32;
-    let tint = Tint::new(COLORS[trench.owner as usize], 0.0);
+    let tint = Tint::new(colors::of(trench.owner as usize), 0.0);
     let list = (0..done).map(|i| {
         let (a, b) = (i as f32 * step, (i + 1) as f32 * step);
         let up = Vec3::Y * 0.08;
@@ -177,7 +177,9 @@ pub struct Shown {
     /// Arms and leaves of each gate.
     gates: HashMap<Entity, Vec<Entity>>,
     borders: Option<(Entity, Handle<GizmoAsset>)>,
-    drawn: (u32, u32),
+    drawn: (u32, u32, u32),
+    /// `colors::changes` when the trenches were made.
+    dyed: u32,
     since: f32,
 }
 
@@ -191,7 +193,7 @@ impl Shown {
         }
         self.gates.clear();
         self.roads = Arc::default();
-        self.drawn = (0, 0);
+        self.drawn = (0, 0, 0);
     }
 }
 
@@ -244,9 +246,10 @@ pub fn earthworks(
         }
     }
     // A trench changes only by whole pieces.
+    let dyed = std::mem::replace(&mut shown.dyed, colors::changes()) != colors::changes();
     let same = |a: &Trench, b: &Trench| (a.a, a.b, pieces(a)) == (b.a, b.b, pieces(b));
     shown.trenches.retain(|(old, entity, number)| {
-        let stays = works.trenches.iter().any(|t| same(t, old));
+        let stays = !dyed && works.trenches.iter().any(|t| same(t, old));
         if !stays {
             commands.entity(*entity).despawn();
             scenery.0.remove(&Place::Trench(*number));
@@ -437,10 +440,10 @@ pub fn borders(
     shown.since = 0.0;
     let friends = state.relations.friends[PLAYER as usize];
     let known = state.fog.known;
-    if shown.drawn == (works.changes, known) {
+    if shown.drawn == (works.changes, known, colors::changes()) {
         return;
     }
-    shown.drawn = (works.changes, known);
+    shown.drawn = (works.changes, known, colors::changes());
     let is_known = |p: Vec2| state.fog.knows(p);
     let mut lines = GizmoAsset::default();
     let size = battle.terrain.size() - 2.0;
@@ -448,7 +451,7 @@ pub fn borders(
     for (owner, edges) in edges.iter_mut().enumerate() {
         // Everybody knows how far the land of his own side goes.
         let own = friends >> owner & 1 != 0;
-        let color = COLORS[owner] * 2.6 + 0.12;
+        let color = colors::of(owner) * 2.6 + 0.12;
         let color = Color::linear_rgb(color.x, color.y, color.z);
         for line in outlines(std::mem::take(edges)) {
             let mut line = smooth(&line);

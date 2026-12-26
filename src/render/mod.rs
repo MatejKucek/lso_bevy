@@ -1,6 +1,7 @@
 //! Everything that turns the simulation into pictures.
 
 pub mod city;
+pub mod colors;
 pub mod contour;
 pub mod doors;
 pub mod effects;

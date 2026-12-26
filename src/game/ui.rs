@@ -920,7 +920,7 @@ pub fn scratch(mut commands: Commands, buttons: Query<(Entity, &Button), Added<B
         // The window with the unit in it, and the round places on the map of the first screen.
         if matches!(
             button.press,
-            Press::Design(Pick::View) | Press::Menu(Choice::Place(_))
+            Press::Design(Pick::View) | Press::Menu(Choice::Place(_) | Choice::Channel(..))
         ) {
             continue;
         }

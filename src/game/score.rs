@@ -3,7 +3,7 @@
 
 use super::PLAYER;
 use super::ui::{self, FAINT, card, text};
-use crate::render::units::COLORS;
+use crate::render::colors;
 use crate::sim::OWNERS;
 use crate::sim::runner::Snapshot;
 use crate::sim::score::{EVERY, Note};
@@ -34,7 +34,7 @@ const CURVES: [Curve; 3] = [
 ];
 
 fn color(owner: usize) -> Color {
-    let c = COLORS[owner];
+    let c = colors::of(owner);
     Color::linear_rgb(c.x, c.y, c.z).mix(&Color::WHITE, 0.3)
 }
 

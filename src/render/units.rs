@@ -1,6 +1,7 @@
 //! Shows the state of the battle: units, wrecks, shots. Everything is worked out anew each frame from the two
 //! newest ticks.
 
+use super::colors;
 use super::effects::{Effects, FIRE, SOOT};
 use super::icons::{self, Heap, Icon, Icons, flag};
 use super::looks::{Look, Looks, is_animated};
@@ -622,7 +623,7 @@ pub fn draw(
                     // Radar and sonar tell where something is, not what it looks like.
                     let blip = unit.seen.eyes & friends == 0;
                     let picked = !chosen.is_empty() && chosen.contains(&unit.id);
-                    let color = COLORS[unit.unit.owner as usize];
+                    let color = colors::of(unit.unit.owner as usize);
                     // People are thin and get lost before a vehicle of the same size does.
                     let falls = look.person && height > 0.0;
                     let (wide, from) = if falls {
@@ -797,7 +798,7 @@ pub fn draw(
         let at = vec3(mine.at.x, terrain.height(mine.at), mine.at.y);
         if let Some(pixels) = eye.pixels(at, 0.55).filter(|p| *p > 0.25) {
             let size = 0.55 * (1.8 / pixels).clamp(1.0, 4.0);
-            let tint = Tint::new(COLORS[mine.owner as usize] * 0.6, 0.0);
+            let tint = Tint::new(colors::of(mine.owner as usize) * 0.6, 0.0);
             extra[shapes.ball].push(Copy::new(at, 0.0, size, tint));
         }
     }
@@ -843,7 +844,7 @@ fn building_signs(
                 if picked { flag::PICKED } else { 0 } | if b.done { 0 } else { flag::UNFINISHED };
             let size = icons::diameter(pixels * 2.0, BUILDING_FROM, icons::BUILDING_PIXELS);
             let glyph = icons::building_sign(b.kind);
-            let color = COLORS[b.owner as usize];
+            let color = colors::of(b.owner as usize);
             under.push(Icon::new(
                 spot,
                 size,
@@ -989,7 +990,7 @@ fn show_round(
     let up = vec3(-flat.x * rise, (1.0 - rise * rise).sqrt(), -flat.y * rise);
     let size = (1.6 / pixels).clamp(1.0, 6.0);
     let glow = if level == BOX { 0.35 } else { 0.0 };
-    let tint = Tint::new(COLORS[round.owner as usize], glow);
+    let tint = Tint::new(colors::of(round.owner as usize), glow);
     lists[shapes.rounds[k][level]].push(Copy::new(at, flat.to_angle(), size, tint).leaning(up));
     let burns = matches!(
         round.weapon.def().flight,
@@ -1074,7 +1075,7 @@ fn show_wreck(w: &Wreck, shapes: &Shapes, eye: &Eye, lists: &mut Lists, soft: &m
                 return;
             }
             let (a, b, mix) = DEATH.once(w.age);
-            let tint = Tint::new(COLORS[w.owner as usize] * 0.4, 0.0);
+            let tint = Tint::new(colors::of(w.owner as usize) * 0.4, 0.0);
             lists[model[level]].push(Copy::new(at, w.yaw, 1.0, tint).posed(a, b, mix));
         } else {
             lists[model[level]].push(Copy::new(at, w.yaw, 1.0, Tint::BURNT));

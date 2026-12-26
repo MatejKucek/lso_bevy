@@ -4,12 +4,13 @@
 use super::camera::{Above, Rig, Start};
 use super::keys::Help;
 use super::minimap::{self, Fit};
+use super::paint::{self, Paint, STEPS};
 use super::select::Pointer;
 use super::ui::{
     self, Button, FAINT, LIVELY, Press, TEXT, Taps, Tip, WARM, Wall, button, card, text,
 };
 use super::{Battle, PLAYER, Stage};
-use crate::render::units::COLORS;
+use crate::render::colors;
 use crate::render::weather::Weather;
 use crate::sim::earth;
 use crate::sim::maps;
@@ -40,6 +41,14 @@ pub enum Choice {
     Move(usize),
     Place(usize),
     Sides(Sides),
+    /// Whether teams begin scattered; each press deals anew.
+    Scatter(bool),
+    /// Owners in their own colours or in those of their teams.
+    View,
+    /// The team whose colour is being chosen.
+    Tint(usize),
+    /// Red, green or blue of that colour, and the step it is to have.
+    Channel(u8, u8),
     /// How good all computer players are.
     Level(Level),
     /// Computer players on all free places.
@@ -201,6 +210,12 @@ pub struct Shown {
     pub slots: bool,
     /// Which players are listed, `LINES` of them at a time.
     pub part: usize,
+    /// Teams begin anywhere instead of together.
+    pub scattered: bool,
+    /// How often places have been dealt out.
+    pub deals: u32,
+    /// The team whose colour is being chosen.
+    pub tint: usize,
 }
 
 /// Players that are listed at a time.
@@ -382,8 +397,10 @@ pub fn setup_screen(
     mut images: ResMut<Assets<Image>>,
     old: Query<Entity, With<Screen>>,
     mut last: Local<Option<(maps::Choice, u32, Vec<Vec2>, Handle<Image>)>>,
+    paint: Res<Paint>,
 ) {
-    let same = !plan.is_changed() && !coming.is_changed() && !shown.is_changed();
+    let changed = plan.is_changed() || paint.is_changed();
+    let same = !changed && !coming.is_changed() && !shown.is_changed();
     if same && !old.is_empty() {
         return;
     }
@@ -426,11 +443,15 @@ pub fn setup_screen(
             let count = format!("Players:  {players} of {}", setup.map.most_players());
             choice(line, Choice::Page(Page::Players), count, page(Page::Players));
         });
-        all.spawn(Node::default())
-            .with_children(|line| match shown.page {
-                Page::Map => map_page(line, setup, &shown, picture),
-                Page::Players => players_page(line, setup, &shown, picture),
-            });
+        // Both pages are of the same size, with the picture at the same place.
+        let body = Node {
+            height: px(BODY),
+            ..default()
+        };
+        all.spawn(body).with_children(|line| match shown.page {
+            Page::Map => map_page(line, setup, &shown, &paint, picture),
+            Page::Players => players_page(line, setup, &shown, &paint, picture),
+        });
         all.spawn(row()).with_children(|line| {
             small(line, Choice::Quit, "Quit", false, 110.0);
             line.spawn((
@@ -473,32 +494,54 @@ fn summary(setup: &Setup) -> String {
     )
 }
 
+/// The height of either page, and the width of what is left of the picture.
+const BODY: f32 = 690.0;
+const BESIDE: f32 = 610.0;
+
+/// A sheet of this width.
+fn column(
+    line: &mut ChildSpawnerCommands,
+    width: f32,
+    fill: impl FnOnce(&mut ChildSpawnerCommands),
+) {
+    let outer = Node {
+        width: px(width),
+        flex_direction: FlexDirection::Column,
+        ..default()
+    };
+    line.spawn(outer).with_children(|outer| {
+        let node = Node {
+            flex_grow: 1.0,
+            flex_direction: FlexDirection::Column,
+            padding: UiRect::all(px(8)),
+            ..default()
+        };
+        outer
+            .spawn(ui::plate_of(ui::Metal::Olive, node))
+            .with_children(fill);
+    });
+}
+
 /// The page on which one chooses the land.
-fn map_page(line: &mut ChildSpawnerCommands, setup: &Setup, shown: &Shown, picture: Handle<Image>) {
+fn map_page(
+    line: &mut ChildSpawnerCommands,
+    setup: &Setup,
+    shown: &Shown,
+    paint: &Paint,
+    picture: Handle<Image>,
+) {
     let map = &setup.map;
-    line.spawn(ui::sheet()).with_children(|sheet| {
+    column(line, BESIDE / 2.0, |sheet| {
         for group in maps::Group::ALL {
             heading(sheet, group.name());
             let list = maps::LIST.iter().enumerate();
             for (i, about) in list.filter(|(_, m)| m.group == group) {
-                small(sheet, Choice::Map(i), about.name, map.map == i, 190.0);
+                small(sheet, Choice::Map(i), about.name, map.map == i, 285.0);
             }
         }
     });
-    line.spawn(ui::sheet()).with_children(|sheet| {
-        land(sheet, setup, shown, picture);
-        sheet.spawn((
-            text(map.map().about, 14.0, FAINT),
-            Node {
-                width: px(SKETCH as f32),
-                min_height: px(38),
-                margin: UiRect::all(px(4)),
-                ..default()
-            },
-        ));
-    });
-    line.spawn(ui::sheet()).with_children(|sheet| {
-        const W: f32 = 230.0;
+    column(line, BESIDE / 2.0, |sheet| {
+        const W: f32 = 285.0;
         let much = |n: u8| ["none", "a little", "some", "a lot"][usize::from(n.min(3))];
         heading(sheet, "Land");
         let size = format!("Size: {}", extent(map));
@@ -519,8 +562,8 @@ fn map_page(line: &mut ChildSpawnerCommands, setup: &Setup, shown: &Shown, pictu
         heading(sheet, "Number of the land");
         small(sheet, Choice::Land, format!("No. {}", setup.seed), false, W);
         sheet.spawn(row()).with_children(|line| {
-            small(line, Choice::AnyLand, "Another one", false, 122.0);
-            small(line, Choice::FirstLand, "As it was", false, 104.0);
+            small(line, Choice::AnyLand, "Another one", false, 150.0);
+            small(line, Choice::FirstLand, "As it was", false, 131.0);
         });
         heading(sheet, "Facts");
         let most = format!("room for {} players", map.room());
@@ -540,6 +583,17 @@ fn map_page(line: &mut ChildSpawnerCommands, setup: &Setup, shown: &Shown, pictu
             ));
         }
     });
+    column(line, PICTURE, |sheet| {
+        land(sheet, setup, shown, paint, picture);
+        sheet.spawn((
+            text(map.map().about, 14.0, FAINT),
+            Node {
+                width: px(SKETCH as f32),
+                margin: UiRect::all(px(4)),
+                ..default()
+            },
+        ));
+    });
 }
 
 /// The page on which one chooses who plays, with whom, and by which rules.
@@ -547,9 +601,10 @@ fn players_page(
     line: &mut ChildSpawnerCommands,
     setup: &Setup,
     shown: &Shown,
+    paint: &Paint,
     picture: Handle<Image>,
 ) {
-    line.spawn(ui::sheet()).with_children(|sheet| {
+    column(line, BESIDE, |sheet| {
         heading(sheet, "Players");
         slots(sheet, &setup.map, shown, 230.0);
         let most = setup.map.most_players();
@@ -563,11 +618,9 @@ fn players_page(
             });
         }
         let starts = earth::starts(most);
-        let listed = COLORS.iter().enumerate().take(most);
-        for (i, color) in listed.skip(part * LINES).take(LINES) {
+        for i in (0..most).skip(part * LINES).take(LINES) {
             sheet.spawn(row()).with_children(|line| {
-                let color = Color::linear_rgb(color.x, color.y, color.z);
-                line.spawn((card(20.0, 30.0), BackgroundColor(color)));
+                line.spawn((card(20.0, 30.0), BackgroundColor(shade(i))));
                 let there = setup.seats[i] != Seat::Empty;
                 let name = format!("{}   {}", i + 1, seat_name(setup.seats[i]));
                 small(line, Choice::Seat(i), name, there, 200.0);
@@ -598,6 +651,14 @@ fn players_page(
                 small(line, Choice::Sides(sides), sides.name(), on, 0.0);
             }
         });
+        sheet.spawn(row()).with_children(|line| {
+            line.spawn(text("Teams begin:", 14.0, FAINT));
+            let ways = [(false, "Together"), (true, "Scattered")];
+            for (scattered, words) in ways {
+                let on = shown.scattered == scattered;
+                small(line, Choice::Scatter(scattered), words, on, 0.0);
+            }
+        });
         heading(sheet, "All computers");
         sheet.spawn(row()).with_children(|line| {
             for level in Level::ALL {
@@ -609,8 +670,8 @@ fn players_page(
             small(line, Choice::Everybody, "Fill the map", false, 0.0);
         });
     });
-    line.spawn(ui::sheet()).with_children(|sheet| {
-        land(sheet, setup, shown, picture);
+    column(line, PICTURE, |sheet| {
+        land(sheet, setup, shown, paint, picture);
         let hint = match shown.moves {
             Some(i) => format!("Click the place where player {} is to begin.", i + 1),
             None => "Click a player and then another place to begin there instead.".into(),
@@ -629,7 +690,71 @@ fn players_page(
             let pace = format!("Income: {:.0} times", setup.pace);
             small(line, Choice::Pace, pace, false, 176.0);
         });
+        team_colors(sheet, setup, shown, paint);
     });
+}
+
+/// The colour of an owner as it is shown now.
+fn shade(owner: usize) -> Color {
+    let c = colors::of(owner);
+    Color::linear_rgb(c.x, c.y, c.z)
+}
+
+/// The colours of the teams that there are, and red, green and blue of the chosen one.
+fn team_colors(sheet: &mut ChildSpawnerCommands, setup: &Setup, shown: &Shown, paint: &Paint) {
+    heading(sheet, "Team colours");
+    let used: Vec<usize> = (0..paint::TEAMS)
+        .filter(|t| setup.owners().any(|o| usize::from(setup.teams[o]) == t + 1))
+        .collect();
+    let Some(first) = used.first() else {
+        sheet.spawn(text("Put players into teams to colour them.", 14.0, FAINT));
+        return;
+    };
+    let chosen = if used.contains(&shown.tint) {
+        shown.tint
+    } else {
+        *first
+    };
+    let swatch = |line: &mut ChildSpawnerCommands, press, color, node: Node, picked: bool| {
+        let press = Press::Menu(press);
+        let edge = if picked { TEXT } else { Color::BLACK };
+        let face = ui::Face { back: color, edge };
+        line.spawn((button(press), node, face))
+            .insert((BackgroundColor(color), BorderColor::all(edge)));
+    };
+    sheet.spawn(row()).with_children(|line| {
+        for &team in &used {
+            let node = Node {
+                border: UiRect::all(px(if team == chosen { 3 } else { 1 })),
+                ..card(44.0, 26.0)
+            };
+            let color = paint::team_color(paint.teams[team]);
+            swatch(line, Choice::Tint(team), color, node, team == chosen);
+        }
+    });
+    for (channel, name) in ["R", "G", "B"].into_iter().enumerate() {
+        sheet.spawn(row()).with_children(|line| {
+            line.spawn(text(name, 14.0, TEXT)).insert(Node {
+                width: px(18),
+                ..default()
+            });
+            let now = paint.teams[chosen];
+            for step in 0..STEPS {
+                let mut mixed = now;
+                mixed[channel] = step;
+                let picked = now[channel] == step;
+                let node = Node {
+                    width: px(22),
+                    height: px(if picked { 22 } else { 16 }),
+                    margin: UiRect::horizontal(px(1)),
+                    border: UiRect::all(px(if picked { 3 } else { 1 })),
+                    ..default()
+                };
+                let press = Choice::Channel(channel as u8, step);
+                swatch(line, press, paint::team_color(mixed), node, picked);
+            }
+        });
+    }
 }
 
 /// Nobody the machine plays is of another level.
@@ -640,9 +765,17 @@ fn all_are(setup: &Setup, level: Level) -> bool {
 
 /// Pixels along the side of the picture of a map.
 const SKETCH: usize = 420;
+/// The width of the sheet it lies on.
+const PICTURE: f32 = SKETCH as f32 + 24.0;
 
 /// The picture of the land with a button at each place where one can begin.
-fn land(sheet: &mut ChildSpawnerCommands, setup: &Setup, shown: &Shown, picture: Handle<Image>) {
+fn land(
+    sheet: &mut ChildSpawnerCommands,
+    setup: &Setup,
+    shown: &Shown,
+    paint: &Paint,
+    picture: Handle<Image>,
+) {
     let fit = Fit::new(setup.map.extent(), SKETCH);
     let node = Node {
         width: px(SKETCH as f32),
@@ -661,7 +794,7 @@ fn land(sheet: &mut ChildSpawnerCommands, setup: &Setup, shown: &Shown, picture:
                 let half = if owner.is_some() { most } else { most * 0.6 };
                 let at = fit.pixel(*at) - half;
                 let color = match owner {
-                    Some(o) => Color::linear_rgb(COLORS[o].x, COLORS[o].y, COLORS[o].z),
+                    Some(o) => shade(o),
                     None => Color::srgba(0.9, 0.9, 0.9, 0.35),
                 };
                 let picked = owner.is_some() && owner == shown.moves;
@@ -694,6 +827,20 @@ fn land(sheet: &mut ChildSpawnerCommands, setup: &Setup, shown: &Shown, picture:
                     mark.with_child(text(format!("{}", owner + 1), most + 1.0, TEXT));
                 }
             }
+            let corner = Node {
+                position_type: PositionType::Absolute,
+                left: px(2),
+                top: px(2),
+                ..default()
+            };
+            image.spawn(corner).with_children(|corner| {
+                let words = if paint.by_team {
+                    "View: team colours"
+                } else {
+                    "View: player colours"
+                };
+                small(corner, Choice::View, words, paint.by_team, 0.0);
+            });
         });
 }
 
@@ -745,6 +892,7 @@ pub fn set_up(
     mut shown: ResMut<Shown>,
     mut coming: ResMut<Coming>,
     mut exit: MessageWriter<AppExit>,
+    mut paint: ResMut<Paint>,
 ) {
     if coming.0.is_some() {
         return;
@@ -818,7 +966,32 @@ pub fn set_up(
                 Some(owner) => plan.0.take(owner, place),
                 None => shown.moves = plan.0.owner_at(place),
             },
-            Choice::Sides(sides) => plan.0.teams = sides.teams(&plan.0),
+            Choice::Sides(sides) => {
+                plan.0.teams = sides.teams(&plan.0);
+                shown.deals += 1;
+                plan.0.arrange(!shown.scattered, shown.deals);
+            }
+            Choice::Scatter(scattered) => {
+                shown.scattered = scattered;
+                shown.deals += 1;
+                plan.0.arrange(!scattered, shown.deals);
+            }
+            Choice::View => paint.by_team ^= true,
+            Choice::Tint(team) => shown.tint = team,
+            Choice::Channel(channel, step) => {
+                // The chosen one, or the first that there is, as it is shown.
+                let used = |t: usize| {
+                    let setup = &plan.0;
+                    setup.owners().any(|o| usize::from(setup.teams[o]) == t + 1)
+                };
+                let team = Some(shown.tint)
+                    .filter(|t| used(*t))
+                    .or_else(|| (0..paint::TEAMS).find(|t| used(*t)));
+                if let Some(team) = team {
+                    paint.teams[team][usize::from(channel)] = step;
+                    paint.by_team = true;
+                }
+            }
             Choice::Level(level) => {
                 let machines = plan.0.seats.iter_mut();
                 machines
@@ -1056,6 +1229,7 @@ pub fn act(
     mut stage: ResMut<NextState<Stage>>,
     mut exit: MessageWriter<AppExit>,
     mut stopped: Local<bool>,
+    mut paint: ResMut<Paint>,
 ) {
     // The menus stop the match, and it goes on afterwards unless the player had stopped it himself.
     let menu = matches!(*over, Over::Menu | Over::Settings);
@@ -1082,6 +1256,7 @@ pub fn act(
             Choice::Slower => runner.faster(false),
             Choice::Faster => runner.faster(true),
             Choice::Resume => *over = Over::Nothing,
+            Choice::View => paint.by_team ^= true,
             Choice::Settings => *over = Over::Settings,
             Choice::Stats => {
                 *over = match *over {
@@ -1173,6 +1348,7 @@ mod tests {
         app.init_resource::<Taps>()
             .init_resource::<Plan>()
             .init_resource::<Shown>()
+            .init_resource::<Paint>()
             .init_resource::<Coming>()
             .init_resource::<ButtonInput<KeyCode>>()
             .add_message::<AppExit>()
@@ -1229,6 +1405,31 @@ mod tests {
                 .all(|s| *s == Seat::Machine(Level::Hard))
         );
         assert!(setup.can_start());
+    }
+
+    #[test]
+    fn teams_begin_together_or_scattered() {
+        let teamed = [
+            (Choice::Everybody, false),
+            (Choice::Sides(Sides::Two), false),
+        ];
+        let (together, _) = pressed(&teamed);
+        let apart = |setup: &Setup| -> f32 {
+            let friends = (0..8).flat_map(|a| (a + 2..8).step_by(2).map(move |b| (a, b)));
+            friends
+                .map(|(a, b)| setup.home(a).distance(setup.home(b)))
+                .sum()
+        };
+        let mut unmoved = together;
+        unmoved.places = Setup::default().places;
+        assert!(apart(&together) <= apart(&unmoved));
+        // Scattered differs, and the land is the same.
+        let mut list = teamed.to_vec();
+        list.push((Choice::Scatter(true), false));
+        let (scattered, _) = pressed(&list);
+        assert_ne!(scattered.places, together.places);
+        assert_eq!(scattered.bases(), together.bases());
+        assert!(apart(&together) < apart(&scattered));
     }
 
     #[test]

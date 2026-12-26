@@ -4,7 +4,7 @@
 use super::camera::Rig;
 use super::select::Pointer;
 use super::{Battle, PLAYER, orbital, ui};
-use crate::render::units::COLORS;
+use crate::render::colors;
 use crate::sim::OWNERS;
 use crate::sim::terrain::Terrain;
 use bevy::asset::RenderAssetUsages;
@@ -317,7 +317,7 @@ fn draw_land(battle: &Battle, map: &mut Minimap) {
 
 /// The colour of an owner, lighter or darker.
 fn shine(owner: usize, glow: f32) -> [u8; 4] {
-    let c = COLORS[owner];
+    let c = colors::of(owner);
     rgb(vec3(c.x.sqrt(), c.y.sqrt(), c.z.sqrt()) * glow + (glow - 1.0) * 0.5)
 }
 
