@@ -244,7 +244,7 @@ pub fn draw(
     if map.part != 0 {
         return;
     }
-    orbital::on_map(state, &space, scale, |p, color| {
+    orbital::on_map(state, &space, (scale, time.elapsed_secs()), |p, color| {
         block(&mut map.paper, fit.pixel(p), Vec2::ZERO, color);
     });
 

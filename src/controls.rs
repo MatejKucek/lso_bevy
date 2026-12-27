@@ -130,7 +130,7 @@ pub fn prepare(sim: &mut Sim) {
     }
     // A launch pad with a satellite, one with the goods for it, and a laser that is away for a while.
     let payload = Payload::Sat(SatKind::Recon);
-    let pads = crate::space::PADS.map(|p| crate::space::pad(sim, BASES[0] + p, payload));
+    let pads = crate::space::PADS.map(|p| crate::space::pad(sim, PLAYER, BASES[0] + p, payload));
     let mut orbit = sim.world.resource_mut::<Orbit>();
     orbit.load(pads[0], PLAYER, payload);
     orbit.deploy(

@@ -29,8 +29,8 @@ models "$from/assets/models/units" Hammer Truck Apc Tank Pickup Tel \
     NavalTurretDepthCharge NavalTurretDroneStrike NavalTurretGatling NavalTurretIcbm NavalTurretLightGun \
     NavalTurretTorpedo \
     QuadDrone TransportHelicopter AttackHelicopter LoiterDrone AttackDrone HeavyPlane AWACS StealthBomber \
-    Air_f5a Air_f16a Air_f15c Air_su47 Air_a7 Air_a10 Air_f111f Air_b52h Air_sr71 \
-    Satellite SpaceRocket Icarus OrbitalMissilePlatform
+    Air_f5a Air_f16a Air_f15c Air_su47 Air_a7 Air_a10 Air_f111f Air_b52h Air_sr71
+# The rocket and the satellites are made here, by tools/space_models.py and tools/space_trim.py.
 models "$from/Content/Characters" LightArmorHuman UnarmoredHuman MediumArmorHuman HeavyArmorHuman StealthHuman
 models "$from/assets/models/buildings" ResearchLab Barracks VehicleFactory Bunker SteelMill Refinery \
     SemiconductorFactory FundraisingCenter HrOffice Storage AirFactory AirFactoryDoorFront AirFactoryDoorBack \
@@ -42,8 +42,8 @@ models "$from/assets/models/civilian" Apartment ApartmentB ApartmentT Rowhouse R
 models "$from/assets/models/nature" Spruce0 Spruce1 Pine0 Pine1 Birch0 Birch1 Oak0 Oak1
 
 # The texture sets these models name through their materials.
-rm -f "$to"/textures/models/*.dds
-for set in $(grep -aohE '"tex_(cut_)?[A-Za-z0-9_]+"' "$to"/models/*.glb | tr -d '"' | sed -E 's/^tex_(cut_)?//' | sort -u); do
+find "$to/textures/models" -name '*.dds' ! -name 'SpaceTrim_*' -delete
+for set in $(grep -aohE '"tex_(cut_)?[A-Za-z0-9_]+"' "$to"/models/*.glb | tr -d '"' | sed -E 's/^tex_(cut_)?//' | sort -u | grep -v '^SpaceTrim$'); do
     cp "$from/assets/textures/models/${set}_c.dds" "$from/assets/textures/models/${set}_n.dds" "$to/textures/models/"
 done
 

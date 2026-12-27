@@ -59,7 +59,7 @@ lso_bevy shot <view> <file.png> [seconds] [units] [minutes before]
     views: base, pit, build, units, army, front, clash, map, works, gate, bridge, borders, sheets,
     strait, harbour, sea, air, raid, drop, arms, sky, ranges, supply, danger, signs, ruins, hangar, crossing, stands,
     research, players, menu, escape, settings, stats, end, command, designs, infantry, ships, planes, designer, soldier, warship, fighter, bomber,
-    pad, laser, space; the interface: hover, hover-order, hover-building, off, poor, queue, mixed, flood, factory,
+    pad, liftoff, release, foe, laser, space; the interface: hover, hover-order, hover-building, off, poor, queue, mixed, flood, factory,
     place, busy, each also on another land: \"busy@frozen crown\"
     anywhere behind it: size:1280x720 for another size, scale:1.25 for larger panels, bare for none
     with +overcast, +rain, +snow or +fog behind it for other weather

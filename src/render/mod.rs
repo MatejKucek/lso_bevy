@@ -10,6 +10,7 @@ pub mod grain;
 pub mod ground;
 pub mod icons;
 pub mod land;
+pub mod launch;
 pub mod looks;
 pub mod mass;
 pub mod models;

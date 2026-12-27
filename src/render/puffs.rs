@@ -146,6 +146,14 @@ impl Puff {
         }
     }
 
+    /// Light of a fire on a surface with this normal, or in the air if that points at the camera. It covers nothing.
+    pub fn glow(at: Vec3, normal: Vec3, size: f32, color: Vec3, strength: f32) -> Self {
+        Self {
+            light: -3.0,
+            ..Self::mark(at, normal, size, color, strength, 0.0)
+        }
+    }
+
     fn is_mark(&self) -> bool {
         self.light < 0.0
     }

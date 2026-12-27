@@ -1,4 +1,4 @@
-//! What `lso_bevy shot` shows of launch pads and satellites: "pad", "laser" and "space".
+//! What `lso_bevy shot` shows of launch pads and satellites: "pad", "liftoff", "release", "foe", "laser" and "space".
 
 use bevy::math::vec2;
 use bevy::prelude::*;
@@ -18,6 +18,10 @@ pub const PADS: [Vec2; 2] = [vec2(-120.0, 200.0), vec2(-60.0, 235.0)];
 pub fn view(view: &str) -> Option<(Scenario, Rig)> {
     let start = match view {
         "pad" => Rig::new(BASES[0] + PADS[0].lerp(PADS[1], 0.5), 210.0, -20.0, 16.0),
+        "liftoff" => Rig::new(BASES[0] + PADS[1], 480.0, -20.0, 27.0),
+        "release" => Rig::new(BASES[0] + PADS[1], 900.0, 160.0, 46.0),
+        // An enemy's rocket, where one sees nothing.
+        "foe" => Rig::new(BASES[1] - PADS[1], 900.0, 20.0, 46.0),
         "laser" => Rig::new(BASES[1], 420.0, 20.0, 34.0),
         "space" => Rig::new(Vec2::splat(2048.0), 4300.0, 0.0, 62.0),
         _ => return None,
@@ -26,8 +30,8 @@ pub fn view(view: &str) -> Option<(Scenario, Rig)> {
 }
 
 /// A finished launch pad with the goods for a satellite.
-pub fn pad(sim: &mut Sim, at: Vec2, payload: Payload) -> Entity {
-    let list = [(BuildingKind::LaunchPad, PLAYER, at)];
+pub fn pad(sim: &mut Sim, owner: u8, at: Vec2, payload: Payload) -> Entity {
+    let list = [(BuildingKind::LaunchPad, owner, at)];
     sim.install(|world| scenario::build(world, &list));
     let mut all = sim.world.query::<(Entity, &mut Building)>();
     let mut all = all.iter_mut(&mut sim.world);
@@ -40,14 +44,21 @@ pub fn prepare(sim: &mut Sim, view: &str) {
     if self::view(view).is_none() {
         return;
     }
+    if view == "foe" {
+        advance(sim, 1, &[Perk::ORBITAL_PROGRAM]);
+        let load = Payload::Sat(SatKind::Laser);
+        let pad = pad(sim, 1, BASES[1] - PADS[1], load);
+        sim.world.resource_mut::<Orbit>().load(pad, 1, load);
+        return;
+    }
     advance(sim, PLAYER, &[Perk::ORBITAL_PROGRAM]);
     let loads = [SatKind::Recon, SatKind::Laser].map(Payload::Sat);
-    let pads = [0, 1].map(|i| pad(sim, BASES[0] + PADS[i], loads[i]));
+    let pads = [0, 1].map(|i| pad(sim, PLAYER, BASES[0] + PADS[i], loads[i]));
     let mut orbit = sim.world.resource_mut::<Orbit>();
     for (pad, payload) in pads.into_iter().zip(loads) {
         orbit.load(pad, PLAYER, payload);
     }
-    if view == "pad" {
+    if matches!(view, "pad" | "liftoff" | "release") {
         return;
     }
     let foe = BASES[1];
@@ -110,7 +121,7 @@ pub fn prepare(sim: &mut Sim, view: &str) {
 pub fn add(app: &mut App, view: &str) {
     match view {
         "space" => app.add_systems(Update, open),
-        "pad" => app.add_systems(Update, launch),
+        "pad" | "liftoff" | "release" | "foe" => app.add_systems(Update, launch),
         _ => app,
     };
 }
@@ -121,18 +132,26 @@ fn open(battle: Res<Battle>, mut space: ResMut<Space>) {
     space.chosen = own.find(|s| s.kind == SatKind::Hunter).map(|s| s.id);
 }
 
-/// One of the rockets starts shortly before the picture is taken.
-fn launch(time: Res<Time<Real>>, runner: Res<Runner>, battle: Res<Battle>, mut sent: Local<bool>) {
+/// One of the rockets starts, and the seconds until the picture are counted from then on.
+fn launch(
+    mut shot: ResMut<crate::Shot>,
+    runner: Res<Runner>,
+    battle: Res<Battle>,
+    mut sent: Local<bool>,
+) {
     let mut pads = battle.snapshot.orbit.pads.iter();
     let Some(pad) = pads.find(|p| p.payload == Payload::Sat(SatKind::Laser)) else {
         return;
     };
-    if time.elapsed_secs() > 5.0 && !std::mem::replace(&mut *sent, true) {
+    if shot.since > 2.0 && !std::mem::replace(&mut *sent, true) {
+        (shot.since, shot.passed) = (0.0, 0);
+        shot.frames.clear();
+        let own = pad.owner as usize;
         runner.send(Command::Orbital(Job::Launch {
-            owner: PLAYER,
+            owner: pad.owner,
             pad: pad.id,
-            from: BASES[0],
-            to: BASES[1],
+            from: BASES[own],
+            to: BASES[1 - own],
         }));
     }
 }

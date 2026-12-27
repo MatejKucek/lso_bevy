@@ -14,6 +14,8 @@ wakes with light green water in them, vehicles tracks that fade after 40 s.
   soot) or be stretched into a streak: tracers, sparks, clods of earth and the fire of barrels and rockets are streaks.
 - The ball of an atomic explosion is a ring that rolls, hottest inside and below. Its puffs boil: fire is seen through
   cracks in the soot, white at first, then orange and dark red, and out after 15 s.
+- A rocket's start (`launch.rs`): fire in three layers with knots of light, its glow on the ground, clouds out of the trench
+  of the pad, dust, ice from the tanks, and a column of smoke that the wind bends for 24 s.
 - Curls of smoke throw shadows on each other. Sparks, earth and water fall in bows.
 - An explosion in the sea throws up a column that falls back and leaves foam for 9 s; so does a ship that is lost.
 

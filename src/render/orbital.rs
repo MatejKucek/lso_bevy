@@ -9,31 +9,62 @@ use super::puffs::Puff;
 use super::units::{Eye, LEVELS, level};
 use crate::game::orbital::is_linked;
 use crate::game::{Battle, PLAYER};
-use crate::sim::orbital::{ALTITUDE, PAD_HEIGHT, SatKind};
-use crate::sim::rounds::RoundView;
-use crate::sim::weapons::Weapon;
+use crate::sim::orbital::{ALTITUDE, PAD_HEIGHT, Sat, SatKind};
 use bevy::math::{Vec3Swizzles, vec3};
 use bevy::prelude::*;
-use std::f32::consts::TAU;
+use std::f32::consts::{FRAC_PI_2, TAU};
 
-/// Models and how much larger than life they are drawn. A hunter looks like a recon satellite.
-pub const MODELS: [(&str, f32); 4] = [
-    ("Satellite", 6.0),
-    ("Icarus", 6.0),
-    ("OrbitalMissilePlatform", 6.0),
-    ("SpaceRocket", 1.0),
+pub struct Figure {
+    pub name: &'static str,
+    /// Half its largest extent in metres.
+    pub half: f32,
+    pub shadow: bool,
+}
+
+const fn figure(name: &'static str, half: f32, shadow: bool) -> Figure {
+    Figure { name, half, shadow }
+}
+
+/// The satellites in the order of `SatKind`, then the rocket and what it falls into. `tools/space_models.py` makes
+/// them.
+pub const MODELS: [Figure; 11] = [
+    figure("Satellite", 6.9, false),
+    figure("Icarus", 11.2, false),
+    figure("OrbitalMissilePlatform", 20.4, false),
+    figure("Hunter", 5.4, false),
+    figure("SpaceRocket", HALF, true),
+    figure("SpaceCore", HALF, true),
+    figure("SpaceBooster", 8.7, true),
+    figure("SpaceStage", 9.4, true),
+    figure("SpaceUpper", 7.8, true),
+    figure("SpaceCarrier", 4.4, false),
+    figure("SpaceFairing", 3.8, false),
 ];
-const ROCKET: usize = 3;
+pub const ROCKET: usize = 4;
+pub const CORE: usize = 5;
+pub const BOOSTER: usize = 6;
+pub const STAGE: usize = 7;
+pub const UPPER: usize = 8;
+pub const CARRIER: usize = 9;
+pub const FAIRING: usize = 10;
 /// Half the length of the rocket in metres.
-const HALF: f32 = 16.4;
+pub const HALF: f32 = 16.4;
+/// How much larger than life a satellite is drawn at its true height.
+const LARGER: f32 = 6.0;
+/// Half the width of a satellite that is shown over its sign, in pixels.
+const SHOWN: f32 = 44.0;
 
-const SIGN_PIXELS: f32 = 46.0;
+pub const SIGN_PIXELS: f32 = 46.0;
 const BEAM: Vec3 = Vec3::new(0.35, 0.9, 1.0);
 
 /// Where the sign of a satellite is over this place on the ground: clearly above it, but still in the picture.
 pub fn sign_place(eye: Vec3, ground: Vec3) -> Vec3 {
     let lift = (eye.y - ground.y) * 0.3;
     ground + Vec3::Y * lift.clamp(0.0, ALTITUDE)
+}
+
+pub fn model_of(kind: SatKind) -> usize {
+    kind as usize
 }
 
 /// Numbers of the models, and that of the streak the laser is made of.
@@ -43,40 +74,13 @@ pub struct Parts<'a> {
 }
 
 impl Parts<'_> {
-    fn upright(&self, foot: Vec3, owner: u8, eye: &Eye, lists: &mut Lists) {
+    fn upright(&self, foot: Vec3, (yaw, owner): (f32, u8), eye: &Eye, lists: &mut Lists) {
         let middle = foot + Vec3::Y * HALF;
         if let Some(pixels) = eye.pixels(middle, HALF) {
-            let size = (3.0 / pixels).clamp(1.0, 5.0);
+            let size = (3.0 / pixels).clamp(1.0, 9.0);
             let tint = Tint::new(colors::of(owner as usize), 0.0);
             let model = self.models[ROCKET][level(pixels)];
-            lists[model].push(Copy::new(foot, 0.0, size, tint));
-        }
-    }
-
-    /// A rocket that climbs; the clouds at the pad are part of it.
-    pub fn climb(
-        &self,
-        round: &RoundView,
-        (share, step): (f32, f32),
-        ground: f32,
-        eye: &Eye,
-        lists: &mut Lists,
-        effects: &mut Effects,
-    ) {
-        let foot = round.last.lerp(round.at, share);
-        self.upright(foot, round.owner, eye, lists);
-        if eye.pixels(foot, HALF).is_none_or(|p| p < 0.3) {
-            return;
-        }
-        effects.trail(
-            foot + Vec3::Y * 9.0,
-            Vec3::Y,
-            Weapon::SpaceRocket,
-            9.0,
-            step,
-        );
-        if foot.y - ground < 160.0 && step > 0.0 {
-            effects.blow_off(foot.with_y(ground + 3.0), step);
+            lists[model].push(Copy::new(foot, yaw, size, tint));
         }
     }
 
@@ -99,7 +103,7 @@ impl Parts<'_> {
             };
             if friends >> pad.owner & 1 != 0 || state.fog.sees(b.at) {
                 let foot = vec3(b.at.x, terrain.top(b.at) + PAD_HEIGHT, b.at.y);
-                self.upright(foot, pad.owner, eye, lists);
+                self.upright(foot, (b.angle, pad.owner), eye, lists);
             }
         }
         if state.orbit.sats.is_empty() {
@@ -128,21 +132,19 @@ impl Parts<'_> {
                 continue;
             }
             let color = colors::of(sat.owner as usize);
-            let which = match sat.kind {
-                SatKind::Recon | SatKind::Hunter => 0,
-                SatKind::Laser => 1,
-                SatKind::Platform => 2,
-            };
-            let half = 12.0 * MODELS[which].1;
-            if let Some(pixels) = eye.pixels(at, half) {
-                let yaw = (sat.line[1] - sat.line[0]).to_angle();
-                let copy = Copy::new(at, yaw, 1.0, Tint::new(color, 0.0));
-                lists[self.models[which][level(pixels)]].push(copy);
-            }
             let ground = vec3(p.x, terrain.top(p), p.y);
             let Some(spot) = eye.spot(sign_place(eye.place(), ground)) else {
                 continue;
             };
+            self.satellite(
+                sat,
+                color,
+                ground,
+                (now, burns.is_some()),
+                eye,
+                lists,
+                effects,
+            );
             let picked = chosen == Some(sat.id);
             let flags = if picked { flag::PICKED } else { 0 }
                 | if burns.is_some() { flag::FIRES } else { 0 };
@@ -160,6 +162,66 @@ impl Parts<'_> {
                 let left = f32::from(sat.ammo) / f32::from(sat.kind.ammo());
                 over.push(Icon::bar(spot + Vec2::Y * SIGN_PIXELS * 0.62, 34.0, left));
             }
+        }
+    }
+
+    /// At its height if the camera is above it; else it hovers over its sign, as large as one can see it well.
+    fn satellite(
+        &self,
+        sat: &Sat,
+        color: Vec3,
+        ground: Vec3,
+        (now, burns): (f32, bool),
+        eye: &Eye,
+        lists: &mut Lists,
+        effects: &mut Effects,
+    ) {
+        let which = model_of(sat.kind);
+        let place = eye.place();
+        let (at, size) = if place.y > ALTITUDE * 1.1 {
+            (ground.with_y(ALTITUDE), LARGER)
+        } else {
+            let sign = sign_place(place, ground);
+            let grain = eye.grain(sign);
+            // Close to the ground there is no room for it.
+            let wide = SHOWN * ((place.y - ground.y - 120.0) / 260.0).clamp(0.0, 1.0);
+            let lift = (SIGN_PIXELS * 0.5 + wide * 0.75) * grain;
+            (sign + eye.up() * lift, wide * grain / MODELS[which].half)
+        };
+        let half = MODELS[which].half * size;
+        let Some(pixels) = eye.pixels(at, half).filter(|p| *p > 1.0) else {
+            return;
+        };
+        // Wings lie across the way, only a hunter flies head first.
+        let across = if sat.kind == SatKind::Hunter {
+            0.0
+        } else {
+            FRAC_PI_2
+        };
+        let yaw = (sat.line[1] - sat.line[0]).to_angle() + across;
+        let copy = Copy::new(at, yaw, size, Tint::new(color, 0.0));
+        lists[self.models[which][level(pixels)]].push(copy);
+        // A lamp that flashes, and the lens while it burns.
+        let beat = (now * 0.8 + sat.id as f32 * 0.37).fract();
+        if beat < 0.12 {
+            let lamp = at + Vec3::Y * half * 0.22;
+            let light = 20.0 * (1.0 - beat / 0.12);
+            let puff = Puff::new(
+                lamp,
+                half * 0.16,
+                color.lerp(Vec3::ONE, 0.5),
+                0.8,
+                light,
+                0.0,
+            );
+            effects.list.push(puff);
+        }
+        if burns {
+            let lens = at - Vec3::Y * half * 0.36;
+            let light = 12.0 + 4.0 * (now * 47.0).sin();
+            effects
+                .list
+                .push(Puff::new(lens, half * 0.3, BEAM, 0.8, light, now * 3.0));
         }
     }
 

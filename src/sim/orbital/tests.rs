@@ -308,6 +308,8 @@ fn a_rocket_takes_a_satellite_up_and_it_passes_on_its_line() {
         panic!("it does not climb");
     };
     assert!(orbit(&sim).pads.is_empty(), "the pad is free again");
+    // Everybody is told once, whether he has an uplink or not.
+    assert_eq!(news(&sim, EVERYBODY), [News::Launch(0)]);
     let mut last = 0.0;
     let mut ticks = 1;
     while let Some(at) = sim.world.resource::<Rounds>().place(number) {
@@ -318,6 +320,7 @@ fn a_rocket_takes_a_satellite_up_and_it_passes_on_its_line() {
     }
     assert!((ticks as f32 / 20.0 - 14.4).abs() < 0.2, "{ticks}");
     assert!(sim.world.resource::<Events>().bursts.is_empty());
+    assert_eq!(news(&sim, 0).last(), Some(&News::InOrbit(SatKind::Recon)));
     let mut away = 0;
     while sat(&sim, id).at(1.0).is_none() {
         sim.step();

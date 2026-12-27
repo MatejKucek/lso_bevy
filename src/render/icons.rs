@@ -165,6 +165,18 @@ pub fn satellite_sign(kind: SatKind) -> u8 {
     38 + kind as u8
 }
 
+/// Number of the picture of a rocket, which comes after those of the satellites.
+pub const ROCKET_SIGN: u8 = 42;
+
+/// A rocket with a round nose, two fins and its fire.
+fn rocket(x: f32, y: f32) -> bool {
+    let x = x.abs();
+    let nose = vec2(x / 0.22, ((y + 0.32) / 0.55).min(0.0)).length() < 1.0 && y < 0.32;
+    let fin = (0.05..0.46).contains(&y) && x > 0.27 && x < 0.27 + (y - 0.05) * 0.8;
+    let fire = (0.40..0.86).contains(&y) && x < 0.17 * (0.86 - y) / 0.46;
+    nose || fin || fire
+}
+
 /// Two solar panels with a body between them, and below it what it is for. From -1 to 1 in both directions.
 fn satellite(kind: usize, x: f32, y: f32) -> bool {
     let (x, down) = (x.abs(), y + 0.25);
@@ -464,6 +476,7 @@ fn glyphs() -> Image {
     for kind in 0..4 {
         paint(&mut data, |x, y| f32::from(u8::from(satellite(kind, x, y))));
     }
+    paint(&mut data, |x, y| f32::from(u8::from(rocket(x, y))));
     for picture in 0..signs::PICTURES {
         paint(&mut data, |x, y| {
             f32::from(u8::from(signs::ink(picture, vec2(x, y))))

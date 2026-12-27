@@ -14,7 +14,7 @@ struct Puff {
     size: f32,
     // colour as square roots, and how much it covers
     color: u32,
-    // how bright it is by itself; below zero it is a mark on the ground, -2 is foam on the sea
+    // how bright it is by itself; below zero it is a mark on the ground, -2 is foam on the sea, -3 light on it
     light: f32,
     turn: f32,
     // x and z of the ground's normal; for others 7 bits how worn it is, 1 whether it burns, 8 how long it is
@@ -64,7 +64,8 @@ fn vertex(vertex_in: Vertex) -> Out {
         let lean = unpack2x16snorm(puff.lean);
         let up = vec3(lean.x, sqrt(max(1.0 - dot(lean, lean), 0.0)), lean.y);
         let x = normalize(vec3(1.0, 0.0, 0.0) - up * up.x);
-        let z = cross(x, up);
+        // The front has to point along the normal, or the graphics card leaves it out.
+        let z = cross(up, x);
         position = puff.position + (x * corner.x + z * corner.y) * puff.size + up * 0.12;
         // A little closer to the eye, so that the ground does not cut through it.
         position += (view.world_position - position) * 0.004;
@@ -179,6 +180,11 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
     }
     if in.boils > 0.0 {
         return boiling(in);
+    }
+    if in.light < -2.5 {
+        // It is only added to what is there.
+        let far = 1.0 - min(length(in.place), 1.0);
+        return vec4(in.color.rgb * in.color.a * far * far * 3.0, 0.0);
     }
     let c = cos(in.turn);
     let s = sin(in.turn);

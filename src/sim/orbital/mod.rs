@@ -429,14 +429,19 @@ pub enum News {
     /// There is a finished launch pad again, or none any more.
     Uplink(bool),
     Ready(Payload),
-    /// Somebody else has launched something.
-    Launch,
+    /// This owner has launched something. It is for `EVERYBODY`: a rocket is seen from anywhere.
+    Launch(u8),
+    /// A satellite of his is in orbit.
+    InOrbit(SatKind),
     /// A satellite of his is gone, or a rocket.
     Lost(SatKind),
     RocketLost,
     Supplied(SatKind),
     Destroyed(SatKind),
 }
+
+/// For whom news are that all owners get.
+pub const EVERYBODY: u8 = u8::MAX;
 
 /// News that are kept.
 const PAPERS: usize = 32;
@@ -544,14 +549,15 @@ impl Orbit {
     }
 }
 
-/// Metres a rocket has climbed after so many seconds.
+/// Metres a rocket has climbed after so many seconds. Its engines come up to full power first, then it leaves the pad
+/// slowly and gets faster and faster: 6 m after the first second, 90 m after the third, in orbit after 14.4 s.
 pub fn climbed(seconds: f32) -> f32 {
-    const START: f32 = 40.0;
-    const PUSH: f32 = 60.0;
-    const MOST: f32 = 600.0;
-    let burns = (MOST - START) / PUSH;
-    let t = seconds.min(burns);
-    START * t + 0.5 * PUSH * t * t + MOST * (seconds - t)
+    const HOLD: f32 = 0.8;
+    const CREEP: f32 = 0.4;
+    const PUSH: f32 = 4.0;
+    const MORE: f32 = 2.09;
+    let t = (seconds - HOLD).max(0.0);
+    CREEP * seconds + PUSH * t * t + MORE * t * t * t
 }
 
 /// A warhead flies so fast at the height of the orbit, and falls for so many seconds.

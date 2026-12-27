@@ -111,6 +111,11 @@ impl Copy {
         self
     }
 
+    /// Folds the wings of a satellite: 0 is wide open, 1 closed.
+    pub fn folded(self, share: f32) -> Self {
+        self.moved(share.clamp(0.0, 0.999) * WAY, None, 0.0)
+    }
+
     /// For models that are added as stretched: another size along each of its axes.
     pub fn sized(mut self, size: Vec3) -> Self {
         self.frames = u32::from(half(size.x)) | u32::from(half(size.z)) << 16;

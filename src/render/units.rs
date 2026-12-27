@@ -4,6 +4,7 @@
 use super::colors;
 use super::effects::{Effects, FIRE, SOOT};
 use super::icons::{self, Heap, Icon, Icons, flag};
+use super::launch::Launches;
 use super::looks::{Look, Looks, is_animated};
 use super::mass::{Builder, Copy, Lists, Mass, MassMaterial, Tint, WAY, Way};
 use super::models::{self, Model};
@@ -20,10 +21,11 @@ use crate::game::{Battle, PLAYER};
 use crate::sim::OWNERS;
 use crate::sim::rounds::RoundView;
 use crate::sim::runner::{ORE, Runner, UnitView};
-use crate::sim::units::{DT, Domain, UnitKind};
+use crate::sim::units::{Domain, UnitKind};
 use crate::sim::weapons::{Flight, SLOTS, Weapon};
 use crate::sim::works::roads;
 use bevy::math::{Vec3Swizzles, vec2, vec3};
+use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use bevy::render::storage::ShaderBuffer;
 use bevy::tasks::ComputeTaskPool;
@@ -291,14 +293,8 @@ pub fn setup(
                 })
             });
         }
-        for (name, scale) in orbital::MODELS {
-            scope.spawn(async move {
-                levels(name, |file| {
-                    let mut model = Model::load(file);
-                    model.fit(scale, Vec3::ZERO);
-                    model
-                })
-            });
+        for model in orbital::MODELS {
+            scope.spawn(async move { levels(model.name, Model::load) });
         }
     });
     let standing = things::load_all();
@@ -306,11 +302,15 @@ pub fn setup(
     let all = all.chain(standing.iter().flat_map(|m| &m.1));
     let pictures = things::pictures(all, &mut images);
     let catalog = things::add(&mut builder, &standing, &pictures);
+    let first = looks.models.len() + ROUNDS.len();
     let mut models: Vec<[usize; LEVELS]> = made
         .iter()
-        .map(|levels| {
+        .enumerate()
+        .map(|(n, levels)| {
+            // What is shown between the camera and the land would throw its shadow on it.
+            let shows = n < first || orbital::MODELS[n - first].shadow;
             std::array::from_fn(|i| {
-                let near = i < 3;
+                let near = i < 3 && shows;
                 builder.add(&levels[i], near, Way::Usual)
             })
         })
@@ -368,6 +368,10 @@ pub struct Traces {
     shots: Vec<Trace>,
     wrecks: Vec<Wreck>,
     effects: Effects,
+    launches: Launches,
+    /// Where each round with a trail was in the last picture, by its number, and how far it had come since its last
+    /// cloud; then the same for this picture.
+    flown: [HashMap<u32, (Vec3, f32)>; 2],
     motion: Motion,
 }
 
@@ -495,9 +499,19 @@ impl Eye {
         Some(radius * self.focal / at.distance(self.at).max(0.5))
     }
 
+    /// Metres that one pixel covers there.
+    pub fn grain(&self, at: Vec3) -> f32 {
+        at.distance(self.at).max(0.5) / self.focal
+    }
+
     /// Of the camera.
     pub fn place(&self) -> Vec3 {
         self.at
+    }
+
+    /// The way that is up in the picture.
+    pub fn up(&self) -> Vec3 {
+        self.clip.row(1).truncate().normalize_or(Vec3::Y)
     }
 
     /// Where it is in the picture, in pixels from the upper left corner.
@@ -773,25 +787,25 @@ pub fn draw(
     }
     let seen = |p: Vec2| battle.snapshot.fog.sees(p);
     let rounds = battle.snapshot.rounds.iter();
-    // An ICBM is seen by everybody.
+    // An ICBM is seen by everybody, and so are rockets, which `launches` draws.
     let shown =
         |r: &&RoundView| friends >> r.owner & 1 != 0 || r.weapon == Weapon::Icbm || seen(r.at.xz());
+    let rounds = rounds.filter(|r| r.weapon != Weapon::SpaceRocket);
     let sky = orbital::Parts {
         models: &shapes.space,
         streak: shapes.streak,
     };
-    let effects = &mut traces.effects;
+    let Traces {
+        effects, launches, ..
+    } = &mut *traces;
     let chosen = space.chosen;
     sky.show(battle, now, chosen, &eye, &mut extra, effects, &mut over);
+    let times = (dt, now);
+    launches.show(battle, &sky, times, &eye, &mut extra, effects, &mut over);
+    traces.flown.swap(0, 1);
+    traces.flown[1].clear();
     for round in rounds.filter(shown) {
-        if round.weapon == Weapon::SpaceRocket {
-            let step = round.last.distance(round.at) * (dt / DT).min(1.0);
-            let ground = terrain.top(round.at.xz());
-            let effects = &mut traces.effects;
-            sky.climb(round, (share, step), ground, &eye, &mut extra, effects);
-            continue;
-        }
-        show_round(round, share, dt, shapes, &eye, &mut traces, &mut extra);
+        show_round(round, share, shapes, &eye, &mut traces, &mut extra);
     }
     let mines = battle.snapshot.arms.mines.iter();
     for mine in mines.filter(|m| m.known & friends != 0) {
@@ -971,7 +985,6 @@ impl Traces {
 fn show_round(
     round: &RoundView,
     share: f32,
-    dt: f32,
     shapes: &Shapes,
     eye: &Eye,
     traces: &mut Traces,
@@ -980,6 +993,13 @@ fn show_round(
     let at = round.last.lerp(round.at, share);
     let k = round_model(round.weapon);
     let half = ROUNDS[k].1;
+    let burns = matches!(
+        round.weapon.def().flight,
+        Flight::Missile | Flight::Ballistic
+    ) || matches!(k, 1 | 7);
+    if burns {
+        traces.flown[1].insert(round.number, (at, 0.0));
+    }
     let Some(pixels) = eye.pixels(at, half) else {
         return;
     };
@@ -992,13 +1012,14 @@ fn show_round(
     let glow = if level == BOX { 0.35 } else { 0.0 };
     let tint = Tint::new(colors::of(round.owner as usize), glow);
     lists[shapes.rounds[k][level]].push(Copy::new(at, flat.to_angle(), size, tint).leaning(up));
-    let burns = matches!(
-        round.weapon.def().flight,
-        Flight::Missile | Flight::Ballistic
-    ) || matches!(k, 1 | 7);
     if burns && pixels > 0.25 {
-        let step = round.last.distance(round.at) * (dt / DT).min(1.0);
-        traces.effects.trail(at, way, round.weapon, half, step);
+        // Several ticks may have passed since then. A number of an earlier match is far off.
+        let most = round.last.distance(round.at) * 20.0;
+        let from = traces.flown[0].get(&round.number).copied();
+        let from = from.filter(|from| from.0.distance(at) <= most);
+        let from = from.unwrap_or((round.last, 0.0));
+        let since = traces.effects.trail(at, from, way, round.weapon, half);
+        traces.flown[1].insert(round.number, (at, since));
     }
 }
 

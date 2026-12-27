@@ -20,27 +20,33 @@ const SCREEN: Vec3 = Vec3::new(0.60, 0.61, 0.62);
 /// Water that is thrown up.
 const SPRAY: Vec3 = Vec3::new(0.72, 0.78, 0.80);
 const EARTH: Vec3 = Vec3::new(0.13, 0.10, 0.07);
+/// Smoke in the light of a rocket's fire.
+const GLOWING: Vec3 = Vec3::new(1.0, 0.50, 0.17);
 const SPARK: Vec3 = Vec3::new(0.25, 0.55, 1.0);
 
 /// Something that moves, grows and fades.
 #[derive(Default)]
-struct Bit {
-    at: Vec3,
-    velocity: Vec3,
-    age: f32,
-    lasts: f32,
+pub(super) struct Bit {
+    pub at: Vec3,
+    pub velocity: Vec3,
+    /// What the wind and its own heat do to it all the time; the air does not stop this.
+    pub drift: Vec3,
+    pub age: f32,
+    pub lasts: f32,
     /// Radius at the beginning and at the end.
-    size: (f32, f32),
-    color: Vec3,
-    cover: f32,
-    light: f32,
-    turn: f32,
-    /// How fast it falls faster, in m/s²; what has none is held by the air.
-    weight: f32,
+    pub size: (f32, f32),
+    pub color: Vec3,
+    pub cover: f32,
+    pub light: f32,
+    /// Seconds for which it shines in the fire it comes from.
+    pub warm: f32,
+    pub turn: f32,
+    /// How fast it falls faster, in m/sÂ²; what has none is held by the air.
+    pub weight: f32,
     /// Drawn as a streak, as long as its way in this many seconds.
-    streak: f32,
+    pub streak: f32,
     /// Height below which it does not fall.
-    floor: Option<f32>,
+    pub floor: Option<f32>,
 }
 
 struct Mark {
@@ -79,17 +85,17 @@ const FOAM_STAYS: f32 = 9.0;
 const MUSHROOM: f32 = 24.0;
 
 impl Effects {
-    fn roll(&mut self) -> f32 {
+    pub(super) fn roll(&mut self) -> f32 {
         self.dice = self.dice.wrapping_mul(1664525).wrapping_add(1013904223);
         (self.dice >> 8) as f32 / (1 << 24) as f32
     }
 
     /// From -1 to 1 in each direction.
-    fn any_way(&mut self) -> Vec3 {
+    pub(super) fn any_way(&mut self) -> Vec3 {
         vec3(self.roll(), self.roll(), self.roll()) * 2.0 - 1.0
     }
 
-    fn add(&mut self, bit: Bit) {
+    pub(super) fn add(&mut self, bit: Bit) {
         if self.bits.len() < MOST_BITS {
             self.bits.push(bit);
         }
@@ -240,28 +246,6 @@ impl Effects {
         });
     }
 
-    /// Clouds that the exhaust of a rocket drives over the ground.
-    pub fn blow_off(&mut self, at: Vec3, step: f32) {
-        let count = (step * 0.8).ceil().min(6.0) as usize;
-        for _ in 0..count {
-            let away = Vec2::from_angle(self.roll() * TAU);
-            let (turn, lasts) = (self.roll() * TAU, 3.5 + self.roll() * 3.0);
-            let speed = 25.0 + self.roll() * 45.0;
-            self.add(Bit {
-                at,
-                velocity: vec3(away.x, 0.12, away.y) * speed,
-                age: 0.0,
-                lasts,
-                size: (6.0, 24.0),
-                color: VAPOUR,
-                cover: 0.6,
-                light: 0.0,
-                turn,
-                ..default()
-            });
-        }
-    }
-
     fn mark(&mut self, terrain: &Terrain, at: Vec2, size: f32) {
         let turn = self.roll() * TAU;
         self.leave(Mark {
@@ -368,7 +352,9 @@ impl Effects {
         eye: &Eye,
     ) {
         for burst in happened.bursts.drain(..) {
-            let high = matches!(burst.weapon, Weapon::Icbm) || burst.at.y > 5000.0;
+            // Rockets are seen by everybody, and so is their end.
+            let high =
+                matches!(burst.weapon, Weapon::Icbm | Weapon::SpaceRocket) || burst.at.y > 5000.0;
             if high || state.fog.sees(burst.at.xz()) {
                 self.burst(&burst, terrain, eye);
             }
@@ -411,20 +397,36 @@ impl Effects {
         }
     }
 
-    /// The trail behind a rocket or missile. `step` is how far it has come since the last frame.
-    pub fn trail(&mut self, at: Vec3, way: Vec3, weapon: Weapon, half: f32, step: f32) {
+    /// The trail behind a rocket or missile that was at `from` in the last picture, `since` metres after its last
+    /// cloud. Gives back how many it is now, so that clouds are equally far from each other at any frame rate.
+    pub fn trail(
+        &mut self,
+        at: Vec3,
+        (from, since): (Vec3, f32),
+        way: Vec3,
+        weapon: Weapon,
+        half: f32,
+    ) -> f32 {
+        let step = at.distance(from);
+        let places = |gap: f32| {
+            let count = ((since + step) / gap).min(200.0) as usize;
+            let place = move |i: usize| {
+                let part = ((i + 1) as f32 * gap - since) / step.max(1e-3);
+                from.lerp(at, part) - way * half
+            };
+            (count, place, (since + step) % gap)
+        };
         let flight = weapon.def().flight;
         if matches!(flight, Flight::Torpedo | Flight::DepthCharge) {
             if at.y > 1.0 {
-                return;
+                return 0.0;
             }
             // Bubbles where it passes below.
-            let count = (step / (half * 1.5)).ceil().min(8.0) as usize;
+            let (count, place, left) = places(half * 0.35);
             for i in 0..count {
-                let back = half + step * i as f32 / count as f32;
                 let turn = self.roll() * TAU;
                 self.add(Bit {
-                    at: (at - way * back).with_y(at.y.max(0.15)),
+                    at: place(i).with_y(at.y.max(0.15)),
                     velocity: Vec3::ZERO,
                     age: 0.0,
                     lasts: 3.0,
@@ -436,7 +438,7 @@ impl Effects {
                     ..default()
                 });
             }
-            return;
+            return left;
         }
         let icbm = flight == Flight::Ballistic;
         let (lasts, wide) = if icbm {
@@ -452,14 +454,15 @@ impl Effects {
         let flame = Puff::streak(tail, at - way * half * 0.8, half * 0.38, FIRE, 0.9, light);
         self.list.push(flame);
         // One cloud for so many metres, whatever the frame rate is.
-        let count = (step / (wide * 0.9)).ceil().min(20.0) as usize;
+        let gap = wide * 0.5;
+        let (count, place, left) = places(gap);
         for i in 0..count {
-            let back = half + step * (i as f32 + self.roll()) / count as f32;
+            let place = place(i) - way * gap * self.roll() * 0.8;
             // No two are the same, and the wind pulls them apart.
             let (drift, wide) = (self.any_way() * wide, wide * (0.75 + self.roll() * 0.5));
             let (turn, lasts) = (self.roll() * TAU, lasts * (0.7 + self.roll() * 0.5));
             self.add(Bit {
-                at: at - way * back,
+                at: place,
                 velocity: drift * if icbm { 0.3 } else { 0.9 },
                 age: 0.0,
                 lasts,
@@ -471,6 +474,7 @@ impl Effects {
                 ..default()
             });
         }
+        left
     }
 
     /// Lists everything that is to be seen now.
@@ -482,7 +486,7 @@ impl Effects {
             if part >= 1.0 {
                 return false;
             }
-            b.at += b.velocity * dt;
+            b.at += (b.velocity + b.drift) * dt;
             // The air stops everything soon, except what falls.
             if b.weight > 0.0 {
                 b.velocity *= 1.0 - (0.7 * dt).min(0.5);
@@ -508,7 +512,10 @@ impl Effects {
                 let light = b.light * left * left;
                 let cover = b.cover * left.powf(0.8) * (part * 12.0 + 0.3).min(1.0);
                 let turn = b.turn + part * 0.5;
-                let puff = Puff::new(b.at, size, b.color, cover, light, turn).worn(part * part);
+                let shine = (1.0 - b.age / b.warm.max(1e-3)).max(0.0).powi(2);
+                let color = b.color.lerp(GLOWING, shine);
+                let light = light + 5.0 * shine;
+                let puff = Puff::new(b.at, size, color, cover, light, turn).worn(part * part);
                 list.push(if b.color == FIRE {
                     puff.burning()
                 } else {
@@ -682,6 +689,36 @@ impl Mushroom {
                 0.0,
                 i as f32 + t * 0.1,
             ));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A trail has as many clouds, equally close to each other, whether pictures come fast or slowly.
+    #[test]
+    fn trails_are_the_same_at_any_frame_rate() {
+        for (weapon, half) in [(Weapon::Torpedo, 3.4), (Weapon::AntiShip, 3.6)] {
+            let counts = [0.4, 7.0, 45.0].map(|step| {
+                let mut effects = Effects::default();
+                let mut last = (Vec3::ZERO, 0.0);
+                while last.0.x < 900.0 {
+                    let at = last.0 + Vec3::X * step;
+                    last = (at, effects.trail(at, last, Vec3::X, weapon, half));
+                }
+                let mut all: Vec<f32> = effects.bits.iter().map(|b| b.at.x).collect();
+                all.sort_by(f32::total_cmp);
+                let gap = all.windows(2).map(|w| w[1] - w[0]).fold(0.0, f32::max);
+                assert!(gap < half, "{gap} m without a cloud");
+                all.iter().filter(|x| **x < 850.0).count() as i32
+            });
+            assert!(counts[0] > 300);
+            assert!(
+                counts.iter().all(|c| (c - counts[0]).abs() < 4),
+                "{counts:?}"
+            );
         }
     }
 }

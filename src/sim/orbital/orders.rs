@@ -186,12 +186,7 @@ impl Orbit {
             by: None,
             owner,
         });
-        // Only those who can follow it learn of it.
-        for other in (0..OWNERS as u8).filter(|o| *o != owner) {
-            if self.is_linked(other) {
-                self.tell(other, News::Launch, Some(at));
-            }
-        }
+        self.tell(EVERYBODY, News::Launch(owner), Some(at));
         desk.rounds.lift_off(from, owner, pad)
     }
 }

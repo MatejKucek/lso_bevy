@@ -750,6 +750,7 @@ fn blow_up(
 /// A round as the picture needs it.
 #[derive(Clone, Copy)]
 pub struct RoundView {
+    pub number: u32,
     pub last: Vec3,
     pub at: Vec3,
     pub weapon: Weapon,
@@ -762,6 +763,7 @@ pub struct RoundView {
 impl From<&Round> for RoundView {
     fn from(r: &Round) -> Self {
         Self {
+            number: r.number,
             last: r.last,
             at: r.at,
             weapon: r.weapon,

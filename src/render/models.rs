@@ -312,14 +312,14 @@ impl Model {
         }
         for paint in &mut self.paint {
             let shift = match paint.part {
-                1 | 7 => Vec2::new(shift.x, shift.y),
+                1 | 7 | 8 => Vec2::new(shift.x, shift.y),
                 4 => Vec2::new(shift.x, shift.z),
                 5 | 6 => Vec2::new(shift.y, shift.z),
                 _ => continue,
             };
             paint.pivot = (paint.pivot + shift) * by;
             // These paces are lengths, the others turns per second.
-            if matches!(paint.part, 1 | 7) {
+            if matches!(paint.part, 1 | 7 | 8) {
                 paint.pace *= by;
             }
         }

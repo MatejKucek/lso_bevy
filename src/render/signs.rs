@@ -26,8 +26,8 @@ const RANK: Vec3 = vec3(1.0, 0.6, 0.08);
 
 /// Pictures made here: chevrons for the three ranks, then the others.
 pub const PICTURES: u8 = 6;
-/// They come after those of units and buildings.
-pub const FIRST: u8 = 42;
+/// They come after those of units, buildings, satellites and the rocket.
+pub const FIRST: u8 = 43;
 
 /// Whether a picture is white at this place; both numbers go from -1 to 1, the second one down.
 pub fn ink(picture: u8, p: Vec2) -> bool {

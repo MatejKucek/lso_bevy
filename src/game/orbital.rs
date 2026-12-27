@@ -9,11 +9,12 @@ use super::ui::{
 };
 use super::{Battle, PLAYER};
 use crate::render::colors;
+use crate::render::launch::Launches;
 use crate::render::orbital::sign_place;
 use crate::sim::buildings::BuildingKind;
 use crate::sim::orbital::{
-    AWAY, Job, News, PASS, Pad, Payload, Phase, SHORTEST, SPOT, Sat, SatKind, Task, line, seconds,
-    suits, uplinks,
+    AWAY, EVERYBODY, Job, News, PASS, Pad, Payload, Phase, SHORTEST, SPOT, Sat, SatKind, Task,
+    line, seconds, suits, uplinks,
 };
 use crate::sim::orders::Command;
 use crate::sim::runner::{Runner, Snapshot};
@@ -545,14 +546,33 @@ pub fn show(
 }
 
 /// Satellites on the map in the corner: `dot` paints one pixel.
-pub fn on_map(state: &Snapshot, space: &Space, scale: f32, mut dot: impl FnMut(Vec2, [u8; 4])) {
+pub fn on_map(
+    state: &Snapshot,
+    space: &Space,
+    (scale, now): (f32, f32),
+    mut dot: impl FnMut(Vec2, [u8; 4]),
+) {
+    // Everybody sees a rocket: a ring runs out from its pad again and again.
+    for (at, owner) in Launches::seen(state) {
+        let color = shine(owner);
+        for part in 0..2 {
+            let share = (now * 0.9 + part as f32 * 0.5).fract();
+            let reach = (3.0 + 17.0 * share) / scale;
+            let count = (reach * scale * TAU).max(12.0) as usize;
+            for i in 0..count {
+                let angle = i as f32 * TAU / count as f32;
+                dot(at + Vec2::from_angle(angle) * reach, color);
+            }
+        }
+        for (x, y) in (-1..=1).flat_map(|y: i32| (-1..=1).map(move |x: i32| (x, y))) {
+            dot(at + Vec2::new(x as f32, y as f32) / scale, [255; 4]);
+        }
+    }
     if state.orbit.sats.is_empty() || !is_linked(state) {
         return;
     }
     for sat in &state.orbit.sats {
-        let c = (colors::of(sat.owner as usize) * 1.6 + 0.12).clamp(Vec3::ZERO, Vec3::ONE);
-        let c = (vec3(c.x.sqrt(), c.y.sqrt(), c.z.sqrt()) * 255.0).as_u8vec3();
-        let color = [c.x, c.y, c.z, 255];
+        let color = shine(sat.owner);
         if sat.owner == PLAYER && (space.open || space.chosen == Some(sat.id)) {
             let [from, to] = sat.next.unwrap_or(sat.line);
             let count = (from.distance(to) * scale) as usize;
@@ -573,6 +593,13 @@ pub fn on_map(state: &Snapshot, space: &Space, scale: f32, mut dot: impl FnMut(V
             }
         }
     }
+}
+
+/// Bright colour of an owner on the map.
+fn shine(owner: u8) -> [u8; 4] {
+    let c = (colors::of(owner as usize) * 1.6 + 0.12).clamp(Vec3::ZERO, Vec3::ONE);
+    let c = (vec3(c.x.sqrt(), c.y.sqrt(), c.z.sqrt()) * 255.0).as_u8vec3();
+    [c.x, c.y, c.z, 255]
 }
 
 /// What the pad with this number does, for the line about the chosen building.
@@ -995,13 +1022,17 @@ pub fn tell(battle: Res<Battle>, mut alerts: ResMut<Alerts>, mut told: Local<(u3
     let mut own = state.buildings.iter().filter(|b| b.1.owner == PLAYER);
     let home = own.clone().find(|b| b.1.kind == BuildingKind::LaunchPad);
     let home = home.or_else(|| own.next()).map_or(Vec2::ZERO, |b| b.1.at);
-    for (_, _, news, at) in fresh.filter(|n| n.1 == PLAYER) {
+    let friends = state.relations.friends[PLAYER as usize];
+    for (_, _, news, at) in fresh.filter(|n| n.1 == PLAYER || n.1 == EVERYBODY) {
         let (words, bad) = match *news {
             News::Refused(no) => (no.words().into(), true),
             News::Uplink(true) => ("Satellite uplink restored".into(), false),
             News::Uplink(false) => ("Satellite uplink lost".into(), true),
             News::Ready(what) => (format!("{} ready for launch", what.price().name), false),
-            News::Launch => ("Rocket launch detected".into(), true),
+            News::Launch(PLAYER) => continue,
+            News::Launch(by) if friends >> by & 1 != 0 => ("Allied rocket launched".into(), false),
+            News::Launch(_) => ("Enemy rocket launch detected".into(), true),
+            News::InOrbit(kind) => (format!("{} satellite in orbit", kind.name()), false),
             News::Lost(kind) => (format!("{} satellite lost", kind.name()), true),
             News::RocketLost => ("Rocket shot down".into(), true),
             News::Supplied(kind) => (format!("{} satellite supplied", kind.name()), false),

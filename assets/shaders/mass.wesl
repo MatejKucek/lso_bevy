@@ -154,6 +154,23 @@ fn moved(p: Point, skin: Skin, copy: Copy, shift: ptr<function, vec2<f32>>) -> P
         let phase = copy.position.x * 0.41 + copy.position.z * 0.23;
         out.position.z += skin.pace * (1.0 - exp(-0.8 * reach))
             * (0.7 * sin(time * 6.9 - reach * 1.7 + phase) + 0.3 * sin(time * 16.3 - reach * 3.1 + phase * 1.7));
+    } else if part == 8u {
+        // The wings of a satellite, folded like a fan. Here the way driven says how far: all of it is quite closed.
+        let fold = way / WAY * 1.5;
+        if fold > 0.0 {
+            let side = sign(pivot.x);
+            let far = (p.position.x - pivot.x) * side / skin.pace;
+            let panel = floor(far);
+            let back = (u32(max(panel, 0.0)) & 1u) == 1u;
+            let c = cos(fold);
+            let rise = select(sin(fold), -sin(fold), back);
+            let high = select(far - panel, 1.0 - far + panel, back) * sin(fold);
+            let above = p.position.y - pivot.y;
+            out.position.x = pivot.x + side * (far * c * skin.pace - rise * above);
+            out.position.y = pivot.y + high * skin.pace + c * above;
+            let across = p.normal.x * side;
+            out.normal = vec3((across * c - rise * p.normal.y) * side, across * rise + c * p.normal.y, p.normal.z);
+        }
     } else {
         // Propellers run with the clock of all, barrels of rotary guns as long as they fire.
         let turns = select(spin, time * min(spin, 1.0), part == 5u) * skin.pace;

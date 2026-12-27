@@ -115,7 +115,10 @@ impl Orbit {
             Phase::Climbs(number) => match space.rounds.place(number) {
                 Some(at) if at.y >= ALTITUDE => {
                     space.rounds.take(number);
-                    Phase::Away(AWAY - FIRST)
+                    sat.phase = Phase::Away(AWAY - FIRST);
+                    let kind = sat.kind;
+                    self.tell(owner, News::InOrbit(kind), Some(at.xz()));
+                    return;
                 }
                 Some(_) => return,
                 None => {
