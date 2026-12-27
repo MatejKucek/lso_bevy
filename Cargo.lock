@@ -3636,6 +3636,7 @@ dependencies = [
  "bytemuck",
  "gltf",
  "rayon",
+ "wgpu",
 ]
 
 [[package]]

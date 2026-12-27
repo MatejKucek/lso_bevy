@@ -59,6 +59,7 @@ impl Weather {
             wet: 0.0,
             snow: 0.0,
             drops: 0.0,
+            beams: 1.0,
         };
         let dull = Look {
             clouds: 1.5,
@@ -66,6 +67,7 @@ impl Weather {
             cover: 0.45,
             shade: 0.16,
             haze: 1.8e-4,
+            beams: 0.0,
             ..clear
         };
         match self {
@@ -114,6 +116,8 @@ struct Look {
     snow: f32,
     /// 1 for rain, 2 for snow.
     drops: f32,
+    /// How much of the sun's own light hangs in the haze before it; none where clouds hide it.
+    beams: f32,
 }
 
 /// Air with a layer of clouds in it.
@@ -256,6 +260,7 @@ pub fn blow(
     let seconds = time.elapsed_secs();
     let wind = Vec2::new(11.0, 4.0) * seconds;
     let numbers = [
+        look.beams,
         seconds,
         battle.terrain.size().x,
         wind.x,

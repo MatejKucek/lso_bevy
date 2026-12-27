@@ -11,6 +11,8 @@ use super::ui::{
 };
 use super::{Battle, PLAYER, Stage};
 use crate::render::colors;
+use crate::render::film::Look;
+use crate::render::rays::{Able, Rays};
 use crate::render::weather::Weather;
 use crate::sim::earth;
 use crate::sim::maps;
@@ -24,7 +26,6 @@ use crate::sim::units::TICKS;
 use crate::sim::{Scenario, Settings, Sim};
 use bevy::app::AppExit;
 use bevy::asset::RenderAssetUsages;
-use bevy::post_process::bloom::Bloom;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::window::{PresentMode, PrimaryWindow};
@@ -79,8 +80,10 @@ pub enum Choice {
     Settings,
     Stats,
     Shadows,
+    Rays,
     Smooth,
     Glow,
+    Look,
     Sync,
     Scale,
     Weather,
@@ -116,9 +119,11 @@ pub struct Options {
     pub shadows: bool,
     pub smooth: bool,
     pub glow: bool,
+    pub look: Look,
     pub sync: bool,
     pub scale: f32,
     pub weather: Weather,
+    pub rays: Rays,
 }
 
 impl Default for Options {
@@ -127,9 +132,11 @@ impl Default for Options {
             shadows: true,
             smooth: true,
             glow: true,
+            look: default(),
             sync: true,
             scale: 1.0,
             weather: default(),
+            rays: default(),
         }
     }
 }
@@ -1133,6 +1140,7 @@ pub fn show(
     battle: Res<Battle>,
     over: Res<Over>,
     options: Res<Options>,
+    able: Res<Able>,
     mut images: ResMut<Assets<Image>>,
     old: Query<Entity, With<Screen>>,
     mut noted: Local<usize>,
@@ -1168,6 +1176,12 @@ pub fn show(
                         choice(list, press, format!("{name}: {}", words(on)), on);
                     };
                     line(Choice::Shadows, "Shadows", o.shadows);
+                    let rays = if able.0 { o.rays.name() } else { "not here" };
+                    let on = o.rays != Rays::Off;
+                    choice(list, Choice::Rays, format!("Ray tracing: {rays}"), on);
+                    let mut line = |press, name: &str, on: bool| {
+                        choice(list, press, format!("{name}: {}", words(on)), on);
+                    };
                     line(Choice::Smooth, "Smooth edges", o.smooth);
                     line(Choice::Glow, "Glow", o.glow);
                     line(Choice::Sync, "Wait for the screen (V-sync)", o.sync);
@@ -1175,6 +1189,8 @@ pub fn show(
                     choice(list, Choice::Scale, size, false);
                     let sky = format!("Weather: {}", o.weather.name());
                     choice(list, Choice::Weather, sky, false);
+                    let look = format!("Picture: {}", o.look.name());
+                    choice(list, Choice::Look, look, false);
                     choice(list, Choice::Escape, "Back", true);
                 });
             });
@@ -1277,8 +1293,11 @@ pub fn act(
                 exit.write(AppExit::Success);
             }
             Choice::Shadows => options.shadows ^= true,
+            // `rays::switch` takes it back if the graphics card cannot do it.
+            Choice::Rays => options.rays = next(&Rays::ALL, options.rays, tap.right),
             Choice::Smooth => options.smooth ^= true,
             Choice::Glow => options.glow ^= true,
+            Choice::Look => options.look = next(&Look::ALL, options.look, tap.right),
             Choice::Sync => options.sync ^= true,
             Choice::Scale => options.scale = next(&SCALES, options.scale, tap.right),
             Choice::Weather => {
@@ -1324,9 +1343,11 @@ pub fn apply(
     if !options.is_changed() && !fresh {
         return;
     }
+    // What rays find out takes the place of what is in the shadow maps, so there must be some.
+    let shadows = options.shadows || options.rays != Rays::Off;
     for mut sun in &mut suns {
-        if sun.shadow_maps_enabled != options.shadows {
-            sun.shadow_maps_enabled = options.shadows;
+        if sun.shadow_maps_enabled != shadows {
+            sun.shadow_maps_enabled = shadows;
         }
     }
     // Both cameras draw into the same picture and must agree on this.
@@ -1337,12 +1358,9 @@ pub fn apply(
             Msaa::Off
         });
     }
-    let mut land = commands.entity(*land);
-    if options.glow {
-        land.insert(Bloom::NATURAL);
-    } else {
-        land.remove::<Bloom>();
-    }
+    options
+        .look
+        .put_on(&mut commands.entity(*land), options.glow);
     if let Some(mut window) = window {
         let mode = if options.sync {
             PresentMode::AutoVsync

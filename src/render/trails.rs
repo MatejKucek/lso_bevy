@@ -1,6 +1,7 @@
 //! Wakes behind ships and tracks behind vehicles (`WaterWakeSystem.cs`). A strip is written once into a buffer on
 //! the graphics card, which makes it grow and fade by itself; the oldest strips are written over.
 
+use super::rays;
 use super::upload::Uploads;
 use super::veil::Veil;
 use crate::game::camera::Rig;
@@ -30,6 +31,11 @@ pub struct TrailExtension {
     strips: Handle<ShaderBuffer>,
     #[storage(120, read_only)]
     air: Handle<ShaderBuffer>,
+    /// `rays::LIT` and `rays::WATER_SUN`.
+    #[texture(125)]
+    lit: Handle<Image>,
+    #[texture(126, filterable = false)]
+    sun: Handle<Image>,
 }
 
 const SHADER: &str = "shaders/trail.wesl";
@@ -158,6 +164,8 @@ pub fn setup(
             extension: TrailExtension {
                 strips: buffer.clone(),
                 air: veil.buffer.clone(),
+                lit: rays::LIT,
+                sun: rays::WATER_SUN,
             },
         })),
         NoFrustumCulling,

@@ -10,6 +10,7 @@ import bevy_pbr::render::mesh_view_bindings::specular_environment_maps;
 import bevy_pbr::render::mesh_view_bindings::specular_environment_map;
 import super::veil::{veil, veiled};
 
+const BEAMS: u32 = 3u;
 const TIME: u32 = 4u;
 const MAP: u32 = 5u;
 const WIND: u32 = 6u;
@@ -19,6 +20,10 @@ const HAZE: u32 = 10u;
 const WET: u32 = 13u;
 const SNOW: u32 = 14u;
 const DROPS: u32 = 15u;
+
+// Where the sun of `render/ground.rs` stands, and its light as the camera is exposed.
+const SUN: vec3<f32> = vec3(0.537, 0.616, 0.577);
+const SUNLIGHT: vec3<f32> = vec3(2.3, 2.1, 1.8);
 
 fn air(at: u32) -> f32 {
     return bitcast<f32>(veil[at]);
@@ -83,6 +88,37 @@ fn haze_at(position: vec3<f32>) -> f32 {
     return 1.0 - exp(-pow(depth, air(HAZE + 2u)));
 }
 
+// How much of the light goes on at an angle: forward for a large `k`, everywhere for 0.
+fn lobe(cosine: f32, k: f32) -> f32 {
+    let d = 1.0 + k * k - 2.0 * k * cosine;
+    return (1.0 - k * k) / (12.566 * d * sqrt(d));
+}
+
+// Sunlight that the haze before a place sends to the eye: most where one looks towards the sun, and less where clouds
+// throw their shadows through the air.
+fn sunbeams(way: vec3<f32>, position: vec3<f32>, much: f32) -> vec3<f32> {
+    let clear = air(BEAMS);
+    if clear <= 0.0 {
+        return vec3(0.0);
+    }
+    let toward = dot(way, SUN);
+    let turn = 0.7 * lobe(toward, 0.74) + 0.3 * lobe(toward, 0.25);
+    // Hardly anything near by or with the sun behind one: not worth looking for clouds.
+    if turn * much < 0.0008 {
+        return vec3(0.0);
+    }
+    var open = 0.0;
+    for (var i = 0; i < 3; i++) {
+        let place = mix(position.xz, view.world_position.xz, (f32(i) + 0.5) * 0.25);
+        open += cloud_light(place);
+    }
+    // From "all in shadow" to "all in the sun".
+    let shade = max(air(SHADE), 0.01);
+    let lit = clamp((open / 3.0 - 1.0 + shade) / shade, 0.0, 1.0);
+    // Where nothing but haze is left it has the colour of the sky, which has this glow already.
+    return SUNLIGHT * (clear * turn * (0.35 + 1.1 * lit) * much * (1.0 - 0.8 * much) * 3.14159);
+}
+
 // Haze has the colour of the sky at the horizon behind it, so that far away sea and sky become one.
 fn hazy(color: vec3<f32>, position: vec3<f32>) -> vec3<f32> {
     let much = haze_at(position);
@@ -90,7 +126,8 @@ fn hazy(color: vec3<f32>, position: vec3<f32>) -> vec3<f32> {
         return color;
     }
     let way = position - view.world_position;
-    return mix(color, sky(normalize(vec3(way.x, length(way.xz) * 0.03, way.z)), 1.0), much);
+    let haze = sky(normalize(vec3(way.x, length(way.xz) * 0.03, way.z)), 1.0);
+    return mix(color, haze, much) + sunbeams(normalize(way), position, much);
 }
 
 // The picture of something lit at that place of land or water.

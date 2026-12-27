@@ -2,7 +2,7 @@
 //! the camera. All of it is drawn by `Mass` like the units.
 
 use super::colors;
-use super::mass::{Builder, Copy, Lists, Pictures, Tint, Way};
+use super::mass::{Builder, Copy, Lists, Mass, Pictures, Tint, Way};
 use super::models::{self, FOLDER, Model};
 use super::units::Eye;
 use bevy::asset::RenderAssetUsages;
@@ -292,9 +292,9 @@ pub enum Place {
     Trench(u32),
 }
 
-/// All groups that there are now.
+/// All groups that there are now, and while rays are followed the trees that are not drawn one by one.
 #[derive(Resource, Default)]
-pub struct Scenery(pub HashMap<Place, Group>);
+pub struct Scenery(pub HashMap<Place, Group>, pub HashMap<IVec2, Group>);
 
 /// The level of something with a radius of this many pixels.
 fn level(shape: &Shape, pixels: f32) -> usize {
@@ -321,6 +321,42 @@ impl Group {
             }
         }
     }
+}
+
+/// Trees that are drawn many at once, each for itself, so that rays hit them: by model.
+pub fn unseen(
+    scenery: &Scenery,
+    catalog: &Catalog,
+    eye: &Eye,
+    mass: &Mass,
+) -> Vec<(usize, Vec<Copy>)> {
+    if scenery.1.is_empty() {
+        return Vec::new();
+    }
+    let groups: Vec<&Group> = scenery.1.values().collect();
+    let found = ComputeTaskPool::get().scope(|scope| {
+        for chunk in groups.chunks(12) {
+            scope.spawn(async move {
+                let mut lists = mass.lists();
+                for group in chunk {
+                    if eye.pixels(group.middle, group.radius).is_none() {
+                        continue;
+                    }
+                    for tree in &group.list {
+                        if eye.pixels(tree.middle, tree.radius).is_some() {
+                            let model = catalog.shapes[tree.model].levels[LEVELS - 1];
+                            lists[model].push(tree.copy);
+                        }
+                    }
+                }
+                lists
+            });
+        }
+    });
+    let all = found
+        .into_iter()
+        .flat_map(|lists| lists.into_iter().enumerate());
+    all.filter(|(_, list)| !list.is_empty()).collect()
 }
 
 /// Shows a thing that may move: a building that rises or falls, a door, a leaf of a gate.

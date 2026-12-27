@@ -6,6 +6,7 @@ import bevy_pbr::render::{
     pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing},
 };
 import super::air::{seen, weathered};
+import super::lit::lit_at;
 
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
@@ -13,6 +14,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let color = alpha_discard(
         pbr_input.material.flags, pbr_input.material.alpha_cutoff, pbr_input.material.base_color);
     pbr_input.material.base_color = vec4(weathered(color.rgb, pbr_input.N.y, 0.9), color.a);
+    let lit = lit_at(in.position, in.world_position.xyz, pbr_input.world_normal);
+    pbr_input.directional_shadow_factor = lit.sun;
+    pbr_input.diffuse_occlusion *= lit.sky;
+    pbr_input.specular_occlusion *= lit.sky;
     var out: FragmentOutput;
     out.color = apply_pbr_lighting(pbr_input);
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);

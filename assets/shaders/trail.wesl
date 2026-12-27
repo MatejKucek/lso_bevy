@@ -9,6 +9,7 @@ import bevy_pbr::render::{
     view_transformations::position_world_to_clip,
 };
 import super::air::{air, noise, seen, weathered, SNOW, TIME};
+import super::lit::lit_at;
 
 struct Strip {
     a: vec3<f32>,
@@ -25,6 +26,7 @@ struct Strip {
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<storage, read> strips: array<Strip>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(126) var water_sun: texture_2d<f32>;
 
 const WAKE: f32 = 26.0;
 const TRACK: f32 = 40.0;
@@ -109,6 +111,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     }
     pbr_input.material.base_color = vec4(color, 1.0);
     pbr_input.material.perceptual_roughness = 1.0;
+    if in.color.x > 0.0 {
+        if textureDimensions(water_sun).x >= 8u {
+            pbr_input.directional_shadow_factor = textureLoad(water_sun, vec2<i32>(in.position.xy), 0).r;
+        }
+    } else {
+        pbr_input.directional_shadow_factor = lit_at(in.position, p, vec3(0.0, 1.0, 0.0)).sun;
+    }
     var out: FragmentOutput;
     out.color = apply_pbr_lighting(pbr_input);
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);

@@ -4,6 +4,31 @@
 - Clear, overcast, rain, snow, fog. Light, haze, colour of the sky, wet or white ground and waves go with it.
 - Haze takes the colour of the sky behind it. Shadows of clouds move over land and water.
 - Beyond the edge of the map land and sea go on.
+- On clear days haze glows towards the sun, and shadows of clouds fall through it (`air.wesl`, `sunbeams`).
+
+**Film** (`src/render/film.rs`, `assets/shaders/film.wesl`; Menu, Settings, Picture)
+- The picture is measured on the graphics card. Its exposure is corrected within narrow limits, hardly upwards, so that
+  land under the veil stays dark. Then it gets contrast about middle grey, a soft tone curve, a little more colour
+  and slightly darker corners. Signs and panels are drawn later and do not change.
+- Four looks: plain (nothing of this, as it was before), soft, film (at the start) and dark.
+
+**Light of fires** (`src/render/fires.rs`)
+- Everything that burns in a frame is gathered into up to 32 lamps, fires close together into one. They light land, water
+  and units as lights of Bevy without shadows, and smoke and dust in `puff.wesl`.
+- With the film they cost about 0.5 ms of the graphics card in a battle of 20 000 units, 0.2 ms at a quiet base.
+
+**Ray tracing** (`src/render/rays`, `assets/shaders/rays.wesl`, `rays_place.wesl`, `lit.wesl`; Menu, Settings; off at the
+start)
+- Three steps: shadows of the sun; also shade from the sky, which darkens corners and the ground under things; also
+  reflections in water. What rays find out takes the place of the shadow maps, which then stay empty.
+- The graphics card writes the list of everything rays can hit from the same copies that are drawn, and builds the search
+  structure from it in every frame. Four rays go to the sun and four to the sky for each pixel, and the result is
+  softened over 4 × 4 pixels. Nothing is carried over from earlier frames, so nothing drags behind.
+- It needs Vulkan and a graphics card with ray queries; without them the setting reads "not here".
+- RTX 5070 Ti, 2560 × 1440, everything on: 1.2 to 1.6 ms of the graphics card, 4.1 ms in woods; shadows alone 0.7 to 1.0 and
+  2.2 ms. 250 MB of its memory. The first time it is switched on the picture stops for 0.2 to 0.5 s.
+- Missing: reflections in anything but water; shadows of trees further than 900 m; what stands well outside the picture;
+  shadows and haze on what is seen in a reflection. Radars and wheels throw the shadow of their resting pose.
 
 **Water**: waves in four sizes, rough and smooth patches of wind, colour by depth with bright sand and threads of
 sunlight in the shallows, foam as a net of threads at the shore, in breakers and on white caps, the sky in it. Ships leave
@@ -64,7 +89,9 @@ ammunition, holds its fire, hidden (ambush, or a submarine under water), in repa
   pictures behind that.
 
 **Pictures**: `shot sky|harbour|ranges|supply|danger|stats|signs|ruins|hangar|crossing|stands <file>`, any view with `+overcast`, `+rain`,
-`+snow` or `+fog` behind it.
+`+snow` or `+fog` behind it. `yaw:220` and `pitch:15` turn the camera, `look:plain` takes another look.
+`rays:shadows|sky|all` follows rays, and `compare:3` stops the match and measures without and with them in turns: a picture
+of each beside `<file>`, and all times in a `.tsv`. `compare:3:live` lets the match go on.
 
 ## Frame time
 

@@ -128,6 +128,7 @@ pub fn shape(
                 MeshMaterial3d(pieces.material.clone()),
                 around,
                 NoAutoAabb,
+                super::rays::Solid,
                 DespawnOnExit(Stage::Match),
             ))
             .id();

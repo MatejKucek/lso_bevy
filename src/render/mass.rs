@@ -3,6 +3,7 @@
 //! fog are Bevy's own.
 
 use super::models::Model;
+use super::rays;
 use super::upload::Uploads;
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::NoFrustumCulling;
@@ -11,10 +12,12 @@ use bevy::mesh::{Indices, MeshTag, PrimitiveTopology};
 use bevy::pbr::{ExtendedMaterial, MaterialExtension};
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
-use bevy::render::render_resource::AsBindGroup;
+use bevy::render::render_resource::{AsBindGroup, BufferUsages};
 use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
 use bytemuck::{Pod, Zeroable};
+use std::ops::Range;
+use std::sync::Arc;
 
 pub type MassMaterial = ExtendedMaterial<StandardMaterial, MassExtension>;
 
@@ -36,6 +39,9 @@ pub struct MassExtension {
     surface: Option<Handle<Image>>,
     #[storage(120, read_only)]
     air: Handle<ShaderBuffer>,
+    /// What rays have found out about the light.
+    #[texture(125)]
+    lit: Handle<Image>,
 }
 
 const SHADER: &str = "shaders/mass.wesl";
@@ -228,6 +234,10 @@ struct Kind {
     /// Place in the list of materials.
     material: usize,
     shadow: bool,
+    /// Whether rays hit it.
+    traced: bool,
+    frames: u32,
+    high: f32,
     indices: Vec<u32>,
     /// The mesh with many copies and the one with few, for the rest. Made when they are first needed: all of them
     /// together would take a gigabyte.
@@ -241,6 +251,34 @@ const SIZES: [usize; 2] = [90_000, 9_000];
 /// Copies in one frame, of all models together.
 const MOST_COPIES: usize = 400_000;
 const MOST_BATCHES: usize = 4096;
+
+/// The models as rays see them (`rays/scene.rs`).
+pub struct Solids {
+    pub points: Handle<ShaderBuffer>,
+    pub paint: Handle<ShaderBuffer>,
+    pub copies: Handle<ShaderBuffer>,
+    /// Corners of all triangles, one model after the other.
+    pub indices: Handle<ShaderBuffer>,
+    /// Colour pictures of all materials.
+    pub pictures: Vec<Handle<Image>>,
+    pub list: Vec<Solid>,
+}
+
+pub struct Solid {
+    pub points: u32,
+    pub paint: u32,
+    pub vertices: u32,
+    pub indices: Range<u32>,
+    pub frames: u32,
+    pub flags: u32,
+    pub picture: u32,
+    pub high: f32,
+    pub traced: bool,
+    pub cutout: bool,
+}
+
+/// Copies that stand still although their model sways with the wind.
+const STILL: u32 = 1 << 31;
 
 #[derive(Default)]
 pub struct Builder {
@@ -282,6 +320,9 @@ impl Builder {
             flags,
             material,
             shadow,
+            traced: shadow,
+            frames: model.frames.len() as u32,
+            high: model.frames[0].iter().map(|p| p.0.y).fold(0.0, f32::max),
             indices: model.indices.clone(),
             meshes: SIZES.map(|s| (None, (s / vertices).max(1) as u32)),
             pool: default(),
@@ -319,19 +360,64 @@ impl Builder {
         self.kinds.len() - 1
     }
 
+    /// Lets rays hit a model that throws no shadow otherwise, since it is only seen from far away.
+    pub fn trace(&mut self, model: usize) {
+        self.kinds[model].traced = true;
+    }
+
+    /// With `rays` the models are also laid out so that rays can hit them.
     pub fn finish(
         self,
         buffers: &mut Assets<ShaderBuffer>,
         materials: &mut Assets<MassMaterial>,
         pictures: &Pictures,
         air: Handle<ShaderBuffer>,
+        rays: bool,
     ) -> Mass {
         let room =
             |bytes: usize| ShaderBuffer::with_size(bytes as u64, RenderAssetUsages::RENDER_WORLD);
         let copies = buffers.add(room(MOST_COPIES * size_of::<Copy>()));
         let batches = buffers.add(room(MOST_BATCHES * size_of::<Batch>()));
-        let points = buffers.add(ShaderBuffer::from(self.points));
+        let mut points = ShaderBuffer::from(self.points);
+        if rays {
+            points.buffer_usage |= BufferUsages::BLAS_INPUT;
+        }
+        let points = buffers.add(points);
         let paint = buffers.add(ShaderBuffer::from(self.paint));
+        let solids = rays.then(|| {
+            let mut indices: Vec<u32> = Vec::new();
+            let list = self.kinds.iter().map(|k| {
+                let first = indices.len() as u32;
+                indices.extend(&k.indices);
+                Solid {
+                    points: k.points,
+                    paint: k.paint,
+                    vertices: k.vertices,
+                    indices: first..indices.len() as u32,
+                    frames: k.frames,
+                    flags: k.flags,
+                    picture: k.material as u32,
+                    high: k.high,
+                    traced: k.traced,
+                    cutout: k.flags & flag::CUTOUT != 0,
+                }
+            });
+            let list = list.collect();
+            let mut indices = ShaderBuffer::from(indices);
+            indices.buffer_usage |= BufferUsages::BLAS_INPUT;
+            let looks = self.looks.iter().map(|(set, _)| {
+                let set = set.as_ref().and_then(|s| pictures.get(s));
+                set.map(|s| s[0].clone()).unwrap_or_default()
+            });
+            Arc::new(Solids {
+                points: points.clone(),
+                paint: paint.clone(),
+                copies: copies.clone(),
+                indices: buffers.add(indices),
+                pictures: looks.collect(),
+                list,
+            })
+        });
         let looks = self.looks.into_iter().map(|(set, cutout)| {
             let [color, surface] = match set.and_then(|s| pictures.get(&s)) {
                 Some([color, surface]) => [Some(color.clone()), Some(surface.clone())],
@@ -357,6 +443,7 @@ impl Builder {
                     color,
                     surface,
                     air: air.clone(),
+                    lit: rays::LIT,
                 },
             })
         });
@@ -371,6 +458,9 @@ impl Builder {
             shown: Vec::new(),
             drawn: 0,
             took: 0.0,
+            solids,
+            stretches: Vec::new(),
+            copied: 0,
         }
     }
 }
@@ -403,6 +493,12 @@ pub struct Mass {
     pub drawn: usize,
     /// Milliseconds it took to find out what to draw.
     pub took: f32,
+    /// If the graphics card can follow rays.
+    pub solids: Option<Arc<Solids>>,
+    /// The first copy of each run of copies of one model, and which model that is.
+    pub stretches: Vec<[u32; 2]>,
+    /// All copies of this frame, also those that only rays see.
+    pub copied: u32,
 }
 
 /// Copies to draw, by model.
@@ -413,10 +509,12 @@ impl Mass {
         vec![Vec::new(); self.kinds.len()]
     }
 
-    /// Shows exactly these copies in the next picture. The lists of several threads simply add up.
+    /// Shows exactly these copies in the next picture. The lists of several threads simply add up. Those in `unseen`
+    /// are only there for rays, in place of something that is drawn in another way.
     pub fn show(
         &mut self,
         parts: &[Lists],
+        unseen: &[(usize, Vec<Copy>)],
         commands: &mut Commands,
         meshes: &mut Assets<Mesh>,
         uploads: &mut Uploads,
@@ -426,6 +524,7 @@ impl Mass {
             batch.count = 0;
         }
         let mut order: Vec<&[Copy]> = Vec::new();
+        self.stretches.clear();
         let mut first = 0u32;
         for k in 0..self.kinds.len() {
             let start = first;
@@ -438,6 +537,9 @@ impl Mass {
                 }
             }
             let mut left = first - start;
+            if left > 0 {
+                self.stretches.push([start, k as u32]);
+            }
             let mut used = [0usize; 2];
             while left > 0 {
                 let big = self.kinds[k].meshes[0].1;
@@ -461,6 +563,15 @@ impl Mass {
             }
         }
         self.drawn = first as usize;
+        for (k, list) in unseen {
+            let list = &list[..list.len().min(MOST_COPIES - first as usize)];
+            if !list.is_empty() {
+                self.stretches.push([first, *k as u32 | STILL]);
+                order.push(list);
+                first += list.len() as u32;
+            }
+        }
+        self.copied = first;
         for (i, batch) in self.table.iter().enumerate() {
             let show = batch.count > 0;
             if self.shown[i] != show

@@ -1,11 +1,13 @@
 //! Draws fire, smoke and dust as soft pictures that face the camera, all of them with one draw call.
 
+use super::fires::{Fires, LAMPS};
+use super::units::Eye;
 use super::upload::Uploads;
 use super::veil::Veil;
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
-use bevy::math::{Vec3Swizzles, vec2};
+use bevy::math::{Vec3Swizzles, vec2, vec3};
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::render::render_resource::AsBindGroup;
@@ -17,6 +19,8 @@ use bytemuck::{Pod, Zeroable};
 pub struct PuffMaterial {
     #[storage(0, read_only)]
     puffs: Handle<ShaderBuffer>,
+    #[storage(1, read_only)]
+    lamps: Handle<ShaderBuffer>,
     #[storage(120, read_only)]
     air: Handle<ShaderBuffer>,
 }
@@ -62,6 +66,30 @@ pub struct Puff {
     /// Slope of the ground for marks; for others how worn they are, whether they burn or boil, and how they are
     /// stretched.
     lean: u32,
+}
+
+/// A fire that shines on others; the layout is that of `puff.wesl`.
+#[derive(Clone, Copy, Pod, Zeroable)]
+#[repr(C)]
+pub struct Lamp {
+    pub at: Vec3,
+    /// How far its light can be seen; without one the lamp is off.
+    pub range: f32,
+    /// Brightness as the camera is exposed, times the square of its radius.
+    pub light: Vec3,
+    /// Radius of the fire itself.
+    size: f32,
+}
+
+impl Lamp {
+    pub fn new(at: Vec3, range: f32, light: Vec3, size: f32) -> Self {
+        Self {
+            at,
+            range,
+            light,
+            size,
+        }
+    }
 }
 
 fn pack(color: Vec3, cover: f32) -> u32 {
@@ -157,6 +185,22 @@ impl Puff {
     fn is_mark(&self) -> bool {
         self.light < 0.0
     }
+
+    /// How bright it is by itself, in each colour. Streaks are too thin to light anything.
+    pub fn shine(&self) -> Vec3 {
+        let long = self.lean >> 8 & 255 != 0;
+        if self.light <= 0.0 || long {
+            return Vec3::ZERO;
+        }
+        if self.lean >> 24 != 0 {
+            // It boils, and `light` is how hot it is: dark red, orange, yellow (`blaze` in the shader). Only the cracks
+            // are hot.
+            let hot = self.light.min(1.45).powi(2);
+            return vec3(7.0, 0.75 + 2.1 * hot, 0.3 * hot.powi(3)) * hot * 0.3;
+        }
+        let part = |shift: u32| ((self.color >> shift & 255) as f32 / 255.0).powi(2);
+        vec3(part(0), part(8), part(16)) * self.light * (self.color >> 24) as f32 / 255.0
+    }
 }
 
 /// Puffs of the three meshes; the smallest that is large enough is shown.
@@ -165,6 +209,9 @@ const SIZES: [usize; 3] = [512, 4096, 24_576];
 #[derive(Resource)]
 pub struct Puffs {
     buffer: Handle<ShaderBuffer>,
+    lamps: Handle<ShaderBuffer>,
+    /// What burns among them.
+    pub fires: Fires,
     meshes: [Entity; 3],
     /// For each one how near it is, and below that its number in the list.
     order: Vec<u64>,
@@ -199,8 +246,13 @@ pub fn setup(
         bytes,
         RenderAssetUsages::RENDER_WORLD,
     ));
+    let lamps = buffers.add(ShaderBuffer::new(
+        vec![Lamp::zeroed(); LAMPS],
+        RenderAssetUsages::RENDER_WORLD,
+    ));
     let material = materials.add(PuffMaterial {
         puffs: buffer.clone(),
+        lamps: lamps.clone(),
         air: veil.buffer.clone(),
     });
     let meshes = SIZES.map(|count| {
@@ -216,6 +268,8 @@ pub fn setup(
     });
     commands.insert_resource(Puffs {
         buffer,
+        lamps,
+        fires: default(),
         meshes,
         order: Vec::new(),
         sorted: Vec::new(),
@@ -227,10 +281,15 @@ impl Puffs {
     pub fn show(
         &mut self,
         list: &[Puff],
-        eye: Vec3,
+        eye: &Eye,
         uploads: &mut Uploads,
         visibility: &mut Query<&mut Visibility>,
     ) {
+        self.fires.find(list, eye);
+        let mut lamps = [Lamp::zeroed(); LAMPS];
+        lamps[..self.fires.lamps.len()].copy_from_slice(&self.fires.lamps);
+        uploads.write(&self.lamps, [&lamps[..]]);
+        let eye = eye.place();
         self.order.clear();
         self.order.extend(list.iter().zip(0..).map(|(p, i)| {
             // Marks lie below everything.

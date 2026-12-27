@@ -9,7 +9,6 @@ use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseSc
 use bevy::light::AtmosphereEnvironmentMapLight;
 use bevy::math::vec3;
 use bevy::pbr::AtmosphereSettings;
-use bevy::post_process::bloom::Bloom;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 
@@ -102,8 +101,7 @@ pub fn setup(mut commands: Commands, mut lines: ResMut<GizmoConfigStore>) {
             ..default()
         },
         Exposure { ev100: 13.6 },
-        Tonemapping::AcesFitted,
-        Bloom::NATURAL,
+        // Tone curve and bloom come with the look (`menu::apply`).
         Msaa::Sample4,
         RenderLayers::layer(0).union(&ON_LAND),
     ));

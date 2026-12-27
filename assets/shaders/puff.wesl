@@ -7,7 +7,7 @@ import bevy_pbr::render::{
     view_transformations::position_world_to_clip,
 };
 
-import super::air::{cloud_light, hazy};
+import super::air::{cloud_light, hazy, SUN, SUNLIGHT};
 
 struct Puff {
     position: vec3<f32>,
@@ -24,6 +24,18 @@ struct Puff {
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<storage, read> puffs: array<Puff>;
 
+// A fire that shines on others (`render/fires.rs`).
+struct Lamp {
+    at: vec3<f32>,
+    // none if it is off
+    range: f32,
+    // brightness times the square of its radius
+    light: vec3<f32>,
+    size: f32,
+}
+
+@group(constants::MATERIAL_BIND_GROUP) @binding(1) var<storage, read> lamps: array<Lamp>;
+
 struct Out {
     @builtin(position) position: vec4<f32>,
     @location(0) place: vec2<f32>,
@@ -35,6 +47,29 @@ struct Out {
     @location(5) @interpolate(flat) kind: vec3<f32>,
     // Zero, or the number of its pattern if it is a part of a boiling ball of fire.
     @location(6) @interpolate(flat) boils: f32,
+    // Light of the fires around it.
+    @location(7) fires: vec3<f32>,
+}
+
+// What the fires around throw on a corner of a puff of this size.
+fn firelight(position: vec3<f32>, size: f32) -> vec3<f32> {
+    var sum = vec3(0.0);
+    for (var i = 0u; i < arrayLength(&lamps); i++) {
+        let lamp = lamps[i];
+        if lamp.range <= 0.0 {
+            break;
+        }
+        let to = lamp.at - position;
+        let far = dot(to, to);
+        let part = far / (lamp.range * lamp.range);
+        if part >= 1.0 {
+            continue;
+        }
+        // Nobody gets nearer to a fire than its own edge.
+        let least = lamp.size + size * 0.5;
+        sum += lamp.light * ((1.0 - part) * (1.0 - part) / max(far, least * least));
+    }
+    return sum;
 }
 
 @vertex
@@ -89,6 +124,10 @@ fn vertex(vertex_in: Vertex) -> Out {
         position = puff.position + (right * corner.x + up * corner.y) * puff.size + normalize(away) * near;
     }
     out.world = position;
+    // Marks lie on the ground, which Bevy's lights shine on, and streaks shine themselves.
+    if puff.light >= 0.0 && long == 0u {
+        out.fires = firelight(position, puff.size);
+    }
     out.position = position_world_to_clip(position);
     return out;
 }
@@ -111,9 +150,7 @@ fn noise(p: vec2<f32>) -> f32 {
     );
 }
 
-// Where the sun of `render/ground.rs` stands, and the light of sun and sky as the camera is exposed.
-const SUN: vec3<f32> = vec3(0.537, 0.616, 0.577);
-const SUNLIGHT: vec3<f32> = vec3(2.3, 2.1, 1.8);
+// Light of the sky as the camera is exposed.
 const SKYLIGHT: vec3<f32> = vec3(0.50, 0.60, 0.75);
 
 // Colour of something that glows: white hot, then its own, then dark red.
@@ -224,6 +261,8 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
     let own = mix(in.color.rgb, vec3(0.05, 0.045, 0.042), in.kind.y);
     var color = own * (SUNLIGHT * lit + SKYLIGHT * (0.6 + 0.4 * normal.y)) * (0.75 + 0.5 * curls);
     color *= cloud_light(in.world.xz);
+    // Light goes far into smoke and comes out again: even soot is not black in it.
+    color += (own * 0.3 + 0.04) * in.fires * (0.6 + 0.8 * curls);
     // Fire is hottest in the middle, and goes out first where the curls are thin.
     let heat = clamp(thick * thick * (1.25 - 0.8 * curls) * (1.0 - 0.6 * worn), 0.0, 1.0);
     color += mix(in.color.rgb, glow(in.color.rgb, heat), in.kind.y) * in.light * (0.12 + heat * 1.35);

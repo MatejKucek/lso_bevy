@@ -18,7 +18,7 @@ const ONCE: u8 = 130;
 const NOW: u8 = 255;
 /// Most cells of a map.
 const MOST: i32 = 1024 * 1024;
-/// Words in front of the cells: three about the veil, the others about the weather.
+/// Words in front of the cells: three about the veil, the other 13 about the weather.
 const HEAD: usize = 16;
 
 pub type VeiledMaterial = ExtendedMaterial<StandardMaterial, VeilExtension>;
@@ -27,6 +27,9 @@ pub type VeiledMaterial = ExtendedMaterial<StandardMaterial, VeilExtension>;
 pub struct VeilExtension {
     #[storage(120, read_only)]
     pub veil: Handle<ShaderBuffer>,
+    /// `rays::LIT`.
+    #[texture(125)]
+    pub lit: Handle<Image>,
 }
 
 impl MaterialExtension for VeilExtension {
@@ -68,8 +71,8 @@ impl FromWorld for Veil {
 
 impl Veil {
     /// Tells the shaders about the weather; `air.wesl` names the numbers.
-    pub fn weather(&mut self, numbers: &[f32; 12], uploads: &mut Uploads) {
-        for (word, number) in self.head[4..].iter_mut().zip(numbers) {
+    pub fn weather(&mut self, numbers: &[f32; 13], uploads: &mut Uploads) {
+        for (word, number) in self.head[3..].iter_mut().zip(numbers) {
             *word = number.to_bits();
         }
         uploads.write(&self.buffer, [&self.head[..]]);

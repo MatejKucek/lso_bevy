@@ -5,7 +5,8 @@ import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
     mesh_view_bindings::view,
     pbr_fragment::pbr_input_from_standard_material,
-    pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
+    pbr_functions::{apply_pbr_lighting, calculate_F0_dielectric, main_pass_post_lighting_processing},
+    pbr_lighting::F_AB,
 };
 import super::air::{air, noise, seen, MAP, TIME, WET};
 
@@ -15,6 +16,9 @@ import super::air::{air, noise, seen, MAP, TIME, WET};
 // Slope of the waves in x and z, and their height, as a picture that repeats.
 @group(constants::MATERIAL_BIND_GROUP) @binding(102) var waves: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(103) var repeating: sampler;
+// What rays have found, pixel by pixel (`rays.wesl`); one texel if none are followed.
+@group(constants::MATERIAL_BIND_GROUP) @binding(125) var mirror: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(126) var water_sun: texture_2d<f32>;
 
 struct Waves {
     slope: vec2<f32>,
@@ -113,8 +117,27 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // Waves too small for a pixel make the mirror dull instead.
     pbr_input.material.perceptual_roughness = mix(mix(0.13, 0.32, smoothstep(0.1, 6.0, far)), 0.9, foam);
 
+    var mirrored = vec4(0.0);
+    let pixel = vec2<i32>(in.position.xy);
+    if textureDimensions(mirror).x >= 8u {
+        pbr_input.directional_shadow_factor = textureLoad(water_sun, pixel, 0).r;
+        // Small waves stir what is mirrored; so a mean of the pixels around does no harm.
+        for (var i = 0; i < 9; i++) {
+            let at = clamp(pixel + vec2(i % 3, i / 3) - 1, vec2(0), vec2<i32>(textureDimensions(mirror)) - 1);
+            let one = textureLoad(mirror, at, 0);
+            mirrored += vec4(one.rgb * one.a, one.a) / 9.0;
+        }
+        // There one sees the thing instead of the sky behind it.
+        pbr_input.specular_occlusion = 1.0 - mirrored.a;
+    }
+
     var out: FragmentOutput;
     out.color = apply_pbr_lighting(pbr_input);
+    if mirrored.a > 0.0 {
+        let much = F_AB(pbr_input.material.perceptual_roughness, max(dot(n, v), 0.0001));
+        let shine = calculate_F0_dielectric(pbr_input.material.reflectance) * much.x + much.y;
+        out.color = vec4(out.color.rgb + mirrored.rgb * shine, out.color.a);
+    }
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     // A mirror covers what is under it.
     let glance = pow(1.0 - clamp(v.y, 0.0, 1.0), 5.0);

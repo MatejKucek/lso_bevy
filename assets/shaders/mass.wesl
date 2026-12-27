@@ -18,6 +18,8 @@ import bevy_pbr::render::{
 };
 @if(!PREPASS_PIPELINE)
 import super::air::{air, cloud_light, hazy, seen, weathered, WET};
+@if(!PREPASS_PIPELINE)
+import super::lit::lit_at;
 
 struct Copy {
     position: vec3<f32>,
@@ -363,8 +365,10 @@ fn fragment(in: Shown, @builtin(front_facing) is_front: bool) -> FragmentOutput 
     pbr_input.material.base_color = vec4(color, 1.0);
     pbr_input.material.perceptual_roughness = clamp(mix(rough, rough * 0.5, air(WET)), 0.09, 1.0);
     pbr_input.material.metallic = metal;
-    pbr_input.diffuse_occlusion = vec3(open);
-    pbr_input.specular_occlusion = open;
+    let lit = lit_at(in.position, in.world_position.xyz, pbr_input.world_normal);
+    pbr_input.directional_shadow_factor = lit.sun;
+    pbr_input.diffuse_occlusion = vec3(min(open, lit.sky));
+    pbr_input.specular_occlusion = min(open, lit.sky);
 
     var out: FragmentOutput;
     let glows = in.color.a > 0.0 && !burnt;

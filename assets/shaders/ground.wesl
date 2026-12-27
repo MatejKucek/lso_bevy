@@ -7,6 +7,7 @@ import bevy_pbr::render::{
     mesh_view_bindings::view,
 };
 import super::air::{air, seen, weathered, SNOW, WET};
+import super::lit::lit_at;
 import super::paving::{paving, Spot};
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var textures: texture_2d_array<f32>;
@@ -130,6 +131,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // Snow and a film of water hide the grain.
     let grain = paved.slope * cover_paved * (1.0 - 0.6 * max(air(WET), air(SNOW) * cover));
     pbr_input.N = normalize(pbr_input.N + vec3(grain.x, 0.0, grain.y));
+    let lit = lit_at(in.position, p, n);
+    pbr_input.directional_shadow_factor = lit.sun;
+    pbr_input.diffuse_occlusion *= lit.sky;
+    pbr_input.specular_occlusion *= lit.sky;
     var out: FragmentOutput;
     out.color = apply_pbr_lighting(pbr_input);
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);

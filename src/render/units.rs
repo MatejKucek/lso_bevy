@@ -10,6 +10,7 @@ use super::mass::{Builder, Copy, Lists, Mass, MassMaterial, Tint, WAY, Way};
 use super::models::{self, Model};
 use super::orbital;
 use super::puffs::{Puff, Puffs};
+use super::rays::Able;
 use super::rotors;
 use super::signs::{self, Engineers};
 use super::things::{self, Catalog, Scenery, Thing};
@@ -265,6 +266,7 @@ pub fn setup(
     mut materials: ResMut<Assets<MassMaterial>>,
     mut images: ResMut<Assets<Image>>,
     veil: Res<Veil>,
+    rays: Res<Able>,
 ) {
     let mut builder = Builder::default();
     let looks = Looks::new();
@@ -311,7 +313,11 @@ pub fn setup(
             let shows = n < first || orbital::MODELS[n - first].shadow;
             std::array::from_fn(|i| {
                 let near = i < 3 && shows;
-                builder.add(&levels[i], near, Way::Usual)
+                let model = builder.add(&levels[i], near, Way::Usual);
+                if shows {
+                    builder.trace(model);
+                }
+                model
             })
         })
         .collect();
@@ -330,7 +336,8 @@ pub fn setup(
     let crate_ = Model::block(Vec3::ONE, Vec3::ZERO, Vec3::ONE, true);
     let cargo = builder.add(&crate_, true, Way::Usual);
     let air = veil.buffer.clone();
-    commands.insert_resource(builder.finish(&mut buffers, &mut materials, &pictures, air));
+    let mass = builder.finish(&mut buffers, &mut materials, &pictures, air, rays.0);
+    commands.insert_resource(mass);
     commands.insert_resource(catalog);
     commands.insert_resource(Shapes {
         names: looks.models,
@@ -488,6 +495,17 @@ pub struct Eye {
 }
 
 impl Eye {
+    /// One that looks at nothing, for tests.
+    #[cfg(test)]
+    pub fn above(at: Vec3) -> Self {
+        Self {
+            at,
+            clip: Mat4::IDENTITY,
+            focal: 1000.0,
+            size: Vec2::splat(1000.0),
+        }
+    }
+
     /// Pixels a ball of this radius covers from its middle to its edge, if it is in the picture or close to it.
     pub fn pixels(&self, at: Vec3, radius: f32) -> Option<f32> {
         let p = self.clip * at.extend(1.0);
@@ -820,10 +838,12 @@ pub fn draw(
         .effects
         .show(dt, now, &battle.snapshot, terrain, &eye);
     show_traces(&mut traces, dt, &eye);
-    puffs.show(&traces.effects.list, eye.at, &mut uploads, &mut visibility);
+    puffs.show(&traces.effects.list, &eye, &mut uploads, &mut visibility);
     parts.push(extra);
+    let unseen = things::unseen(&scenery, catalog, &eye, &mass);
     mass.show(
         &parts,
+        &unseen,
         &mut commands,
         &mut meshes,
         &mut uploads,

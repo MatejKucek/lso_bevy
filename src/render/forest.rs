@@ -4,9 +4,10 @@
 
 use super::land::spread;
 use super::mass::{Copy, Tint};
+use super::rays::Rays;
 use super::things::{Catalog, FIRS, Group, LEAFY, Place, Placed, Scenery};
 use super::veil::{Veil, VeilExtension, VeiledMaterial};
-use crate::game::{Battle, camera::Rig};
+use crate::game::{Battle, camera::Rig, menu::Options};
 use crate::sim::frame::Frame;
 use crate::sim::runner::Snapshot;
 use crate::sim::scenario::Dice;
@@ -44,6 +45,8 @@ struct Wood {
     detail: Detail,
     /// What stood here when it was made; if it is something else now, trees have to go.
     built: u32,
+    /// Rays can hit its trees.
+    traced: bool,
 }
 
 #[derive(Resource, Default)]
@@ -54,6 +57,7 @@ pub struct Forest {
     houses: usize,
     roads: usize,
     busy: bool,
+    rays: bool,
 }
 
 impl Forest {
@@ -78,6 +82,7 @@ pub fn grow(
     catalog: Res<Catalog>,
     mut scenery: ResMut<Scenery>,
     camera: Single<&Transform, With<Rig>>,
+    options: Res<Options>,
 ) {
     let terrain = &*battle.terrain;
     if terrain.cover.forest.is_empty() {
@@ -89,10 +94,13 @@ pub fn grow(
     let (houses, roads) = (state.buildings.len(), state.works.roads.len());
     let same = houses == forest.houses && roads == forest.roads;
     let dug = !battle.happened.dug.is_empty();
+    let rays = options.rays != Rays::Off;
+    let same = same && rays == forest.rays;
     if same && !dug && !forest.busy && eye.distance_squared(forest.eye) < 400.0 {
         return;
     }
     (forest.eye, forest.houses, forest.roads) = (eye, houses, roads);
+    forest.rays = rays;
     if forest.material == Handle::default() {
         forest.material = materials.add(VeiledMaterial {
             base: StandardMaterial {
@@ -106,6 +114,7 @@ pub fn grow(
             },
             extension: VeilExtension {
                 veil: veil.buffer.clone(),
+                lit: super::rays::LIT,
             },
         });
     }
@@ -120,6 +129,7 @@ pub fn grow(
         let stays = away(*at) < FAR * 1.1;
         if !stays {
             scenery.0.remove(&Place::Tree(*at));
+            scenery.1.remove(at);
             if let Some(entity) = wood.entity {
                 commands.entity(entity).despawn();
             }
@@ -153,7 +163,8 @@ pub fn grow(
                 Detail::Coarse
             };
             let built = built(&near, terrain, at);
-            if old.is_none_or(|w| w.detail != detail || w.built != built) {
+            let traced = rays && detail == Detail::Fine;
+            if old.is_none_or(|w| w.detail != detail || w.built != built || w.traced != traced) {
                 list.push((far, at, detail, built));
             }
         }
@@ -168,16 +179,27 @@ pub fn grow(
         if trees.is_empty() {
             (None, None)
         } else if detail == Detail::Models {
-            (Some(models(&trees, at, catalog)), None)
+            (Some(models(&trees, at, catalog, false)), None)
         } else {
-            (None, Some(cards(&trees, catalog)))
+            let traced = rays && detail == Detail::Fine;
+            (
+                traced.then(|| models(&trees, at, catalog, true)),
+                Some(cards(&trees, catalog)),
+            )
         }
     });
     for ((_, at, detail, built), (group, mesh)) in list.into_iter().zip(made) {
+        scenery.0.remove(&Place::Tree(at));
+        scenery.1.remove(&at);
         match group {
-            Some(group) => scenery.0.insert(Place::Tree(at), group),
-            None => scenery.0.remove(&Place::Tree(at)),
-        };
+            Some(group) if mesh.is_none() => {
+                scenery.0.insert(Place::Tree(at), group);
+            }
+            Some(group) => {
+                scenery.1.insert(at, group);
+            }
+            None => {}
+        }
         let entity = mesh.map(|mesh| {
             let mut wood = commands.spawn((
                 Mesh3d(meshes.add(mesh)),
@@ -193,6 +215,7 @@ pub fn grow(
             entity,
             detail,
             built,
+            traced: rays && detail == Detail::Fine,
         };
         if let Some(Wood {
             entity: Some(old), ..
@@ -321,8 +344,8 @@ struct Tree {
     shade: f32,
 }
 
-/// Trees right in front of the camera.
-fn models(trees: &[Tree], at: IVec2, catalog: &Catalog) -> Group {
+/// Trees right in front of the camera; or, as high as those of `cards`, for rays.
+fn models(trees: &[Tree], at: IVec2, catalog: &Catalog, as_cards: bool) -> Group {
     let corner = (at.as_vec2() * SIDE).extend(0.0).xzy();
     let numbers: Vec<usize> = FIRS
         .iter()
@@ -331,7 +354,12 @@ fn models(trees: &[Tree], at: IVec2, catalog: &Catalog) -> Group {
         .collect();
     let list = trees.iter().map(|tree| {
         let model = numbers[tree.model];
-        let size = tree.tall / catalog.shapes[model].hi.y;
+        let high = if as_cards {
+            catalog.cards[tree.model].extent().1.y * 2.0
+        } else {
+            catalog.shapes[model].hi.y
+        };
+        let size = tree.tall / high;
         let at = corner + tree.at;
         let tint = Tint::new(Vec3::splat(tree.shade), 0.0);
         Placed {

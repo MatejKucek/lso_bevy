@@ -4,7 +4,7 @@ use super::land::Pieces;
 use super::models::FOLDER;
 use super::things::{Catalog, Thing};
 use super::veil::Veil;
-use super::{doors, grain, paving, ruins};
+use super::{doors, grain, paving, rays, ruins};
 use crate::game::Stage;
 use crate::game::{Battle, PLAYER};
 use crate::sim::Building;
@@ -18,7 +18,7 @@ use bevy::image::{
 };
 use bevy::light::atmosphere::ScatteringMedium;
 use bevy::light::light_consts::lux;
-use bevy::light::{Atmosphere, CascadeShadowConfigBuilder, SunDisk};
+use bevy::light::{Atmosphere, CascadeShadowConfig, CascadeShadowConfigBuilder, SunDisk};
 use bevy::math::Vec3Swizzles;
 use bevy::pbr::{ExtendedMaterial, MaterialExtension};
 use bevy::platform::collections::HashMap;
@@ -44,6 +44,8 @@ pub struct GroundExtension {
     #[texture(123, dimension = "2d_array")]
     #[sampler(124)]
     grains: Handle<Image>,
+    #[texture(125)]
+    lit: Handle<Image>,
 }
 
 impl MaterialExtension for GroundExtension {
@@ -83,6 +85,7 @@ pub fn setup(
             shapes,
             cells,
             grains,
+            lit: rays::LIT,
         },
     });
     commands.insert_resource(Pieces::new(ground));
@@ -107,15 +110,20 @@ pub fn setup(
         },
         SunDisk::EARTH,
         Transform::from_rotation(sun),
-        CascadeShadowConfigBuilder {
-            num_cascades: 3,
-            minimum_distance: 1.0,
-            first_cascade_far_bound: 160.0,
-            maximum_distance: 1800.0,
-            ..default()
-        }
-        .build(),
+        cascades(),
     ));
+}
+
+/// How the shadow maps of the sun are spread over what the camera sees.
+pub fn cascades() -> CascadeShadowConfig {
+    CascadeShadowConfigBuilder {
+        num_cascades: 3,
+        minimum_distance: 1.0,
+        first_cascade_far_bound: 160.0,
+        maximum_distance: 1800.0,
+        ..default()
+    }
+    .build()
 }
 
 /// Pictures of the same size as layers of one texture, with all smaller sizes.

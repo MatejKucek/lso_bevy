@@ -5,6 +5,8 @@ pub mod colors;
 pub mod contour;
 pub mod doors;
 pub mod effects;
+pub mod film;
+pub mod fires;
 pub mod forest;
 pub mod grain;
 pub mod ground;
@@ -20,6 +22,7 @@ pub mod pace;
 pub mod paving;
 pub mod portrait;
 pub mod puffs;
+pub mod rays;
 pub mod rotors;
 pub mod ruins;
 pub mod signs;
@@ -45,6 +48,8 @@ impl Plugin for PicturePlugin {
         pace::one_by_one(app);
         app.add_plugins((
             upload::UploadPlugin,
+            film::FilmPlugin,
+            rays::RaysPlugin,
             MaterialPlugin::<mass::MassMaterial>::default(),
             MaterialPlugin::<ground::GroundMaterial>::default(),
             MaterialPlugin::<puffs::PuffMaterial>::default(),
@@ -75,7 +80,13 @@ impl Plugin for PicturePlugin {
         )
         .add_systems(
             OnEnter(Stage::Match),
-            (ground::setup, water::setup, weather::setup, trails::setup),
+            (
+                ground::setup,
+                water::setup,
+                weather::setup,
+                trails::setup,
+                fires::setup,
+            ),
         )
         .add_systems(OnExit(Stage::Match), (forget, overlays::clear))
         .add_systems(
@@ -90,7 +101,7 @@ impl Plugin for PicturePlugin {
                 (works::earthworks, works::gates, works::borders),
                 trails::leave,
                 (overlays::survey, overlays::draw).chain(),
-                (units::learn, units::draw).chain(),
+                (units::learn, units::draw, fires::shine).chain(),
             )
                 .chain()
                 .after(crate::game::Controls)
@@ -113,6 +124,7 @@ fn forget(
 ) {
     *traces = default();
     scenery.0.clear();
+    scenery.1.clear();
     shown.clear(&mut commands);
     forest.clear(&mut commands);
     *town = default();

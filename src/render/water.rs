@@ -1,6 +1,7 @@
 //! The sea and the lakes: one flat sheet whose shader makes waves, foam at the shore and the colour of the depth
 //! (`WaterRenderSystem.cs`, `Water.fx`).
 
+use super::rays;
 use super::veil::Veil;
 use crate::game::{Battle, Stage};
 use crate::sim::terrain::Terrain;
@@ -28,6 +29,18 @@ pub struct WaterExtension {
     waves: Handle<Image>,
     #[storage(120, read_only)]
     air: Handle<ShaderBuffer>,
+    /// What rays have found: things that are mirrored, and how much of the sun is seen.
+    #[texture(125)]
+    mirror: Handle<Image>,
+    #[texture(126, filterable = false)]
+    sun: Handle<Image>,
+}
+
+/// The pictures the water is made from, for the rays that it mirrors.
+#[derive(Resource, Clone)]
+pub struct Sea {
+    pub depths: Handle<Image>,
+    pub waves: Handle<Image>,
 }
 
 impl MaterialExtension for WaterExtension {
@@ -49,6 +62,11 @@ pub fn setup(
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<WaterMaterial>>,
 ) {
+    let sea = Sea {
+        depths: images.add(depths(&battle.terrain)),
+        waves: images.add(waves()),
+    };
+    commands.insert_resource(sea.clone());
     commands.spawn((
         Mesh3d(meshes.add(super::land::water(&battle.terrain))),
         MeshMaterial3d(materials.add(WaterMaterial {
@@ -58,9 +76,11 @@ pub fn setup(
                 ..default()
             },
             extension: WaterExtension {
-                depths: images.add(depths(&battle.terrain)),
-                waves: images.add(waves()),
+                depths: sea.depths,
+                waves: sea.waves,
                 air: veil.buffer.clone(),
+                mirror: rays::MIRROR,
+                sun: rays::WATER_SUN,
             },
         })),
         NotShadowCaster,

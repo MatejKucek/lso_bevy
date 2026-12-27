@@ -3,6 +3,7 @@
 use super::colors;
 use super::land::Pieces;
 use super::mass::{Copy, Tint};
+use super::rays;
 use super::things::{Catalog, Group, Place, Placed, Scenery, Thing};
 use super::veil::{Veil, VeilExtension, VeiledMaterial};
 use crate::game::camera::ON_LAND;
@@ -223,6 +224,7 @@ pub fn earthworks(
             },
             extension: VeilExtension {
                 veil: veil.buffer.clone(),
+                lit: rays::LIT,
             },
         });
     }
@@ -236,10 +238,12 @@ pub fn earthworks(
             let below = (
                 Mesh3d(meshes.add(solid.mesh())),
                 MeshMaterial3d(shown.material.clone()),
+                rays::Solid,
             );
             let top = (
                 Mesh3d(meshes.add(top)),
                 MeshMaterial3d(land.material.clone()),
+                rays::Solid,
             );
             shown.decks.push(commands.spawn(below).id());
             shown.decks.push(commands.spawn(top).id());
@@ -266,6 +270,7 @@ pub fn earthworks(
             .spawn((
                 Mesh3d(meshes.add(mesh)),
                 MeshMaterial3d(shown.material.clone()),
+                rays::Solid,
             ))
             .id();
         shown.count += 1;

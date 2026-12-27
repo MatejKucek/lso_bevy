@@ -19,7 +19,9 @@ use lso_bevy::game::panel::Grid;
 use lso_bevy::game::presets;
 use lso_bevy::game::select::{Pointer, Selection};
 use lso_bevy::game::{Battle, GamePlugin, PLAYER, Stage};
-use lso_bevy::render::{PicturePlugin, mass::Mass, models::FOLDER, plugin, weather::Weather};
+use lso_bevy::render::{
+    PicturePlugin, film::Look, mass::Mass, models::FOLDER, plugin, rays::Rays, weather::Weather,
+};
 use lso_bevy::sim::base::Rules;
 use lso_bevy::sim::buildings::BuildingKind;
 use lso_bevy::sim::designs::{self, Design, Module};
@@ -34,6 +36,7 @@ use lso_bevy::sim::weapons::Weapon;
 use lso_bevy::sim::{Command, Scenario, Settings, Sim, groups, operations, range};
 use std::time::Duration;
 
+mod compare;
 mod controls;
 mod drill;
 mod exhibit;
@@ -61,7 +64,11 @@ lso_bevy shot <view> <file.png> [seconds] [units] [minutes before]
     research, players, menu, escape, settings, stats, end, command, designs, infantry, ships, planes, designer, soldier, warship, fighter, bomber,
     pad, liftoff, release, foe, laser, space; the interface: hover, hover-order, hover-building, off, poor, queue, mixed, flood, factory,
     place, busy, each also on another land: \"busy@frozen crown\"
-    anywhere behind it: size:1280x720 for another size, scale:1.25 for larger panels, bare for none
+    anywhere behind it: size:1280x720 for another size, scale:1.25 for larger panels, bare for none,
+        yaw:220 and pitch:15 to look another way (degrees), away:200 for the metres to what is looked at,
+        look:plain, soft, film or dark, edges:rough for none that are smooth,
+        rays:shadows, sky or all to follow rays, compare:2 to stop the match and take turns twice with and without,
+        compare:2:live to let it go on
     with +overcast, +rain, +snow or +fog behind it for other weather
 lso_bevy shot <far|near|low>:<name>[:km[:number]] <file.png> [seconds] [units]   a map from above
 lso_bevy shot menu:<map|slots|players>:<name>[:km[:number[:players]]] <file.png>       a page of the first screen";
@@ -415,6 +422,16 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
             return;
         }
     };
+    let mut start = start;
+    for (name, angle) in [("yaw:", &mut start.yaw), ("pitch:", &mut start.pitch)] {
+        if let Some(degrees) = flag(name).and_then(|n| n.parse::<f32>().ok()) {
+            *angle = degrees.to_radians();
+        }
+    }
+    if let Some(metres) = flag("away:").and_then(|n| n.parse::<f32>().ok()) {
+        (start.distance, start.wanted) = (metres, metres);
+    }
+    let look = flag("look:").and_then(|name| Look::ALL.into_iter().find(|l| l.name() == name));
     let mut app = App::new();
     let controls = view.starts_with("controls");
     // A window that is never opened, only there to have a mouse pointer.
@@ -459,8 +476,12 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
     app.add_plugins((GamePlugin, PicturePlugin))
         .add_systems(Last, quit);
     let mut options = app.world_mut().resource_mut::<Options>();
+    let rays = flag("rays:").and_then(Rays::find);
+    options.rays = rays.unwrap_or_default();
     options.weather = weather.unwrap_or_default();
     options.scale = larger.unwrap_or(options.scale);
+    options.look = look.unwrap_or_default();
+    options.smooth = flag("edges:") != Some("rough");
     if let Some((setup, page, slots)) = plan {
         app.insert_resource(Plan(setup)).insert_resource(Shown {
             page,
@@ -513,6 +534,8 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
     app.add_systems(PostStartup, aim_at_image);
     if controls {
         controls::add(&mut app, view.ends_with("sea"));
+    } else if let Some(turns) = flag("compare:") {
+        compare::add(&mut app, turns, number(0, 6.0));
     } else {
         app.add_systems(Last, take);
     }
