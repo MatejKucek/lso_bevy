@@ -1,6 +1,9 @@
-//! `shot ... compare:N`: the same moment with and without rays. The kinds of light take turns, so that a graphics card
-//! that gets warm or slows down is not held against one of them; each gets a picture, and all numbers go into a file.
-//! With 0 turns there are only pictures.
+//! `shot ... compare:N`: the same moment with and without rays, or with `compare:N:dlss` with and without DLSS. They
+//! take turns, so that a graphics card that gets warm or slows down is not held against one of them; each gets a
+//! picture, and all numbers go into a file. With 0 turns there are only pictures.
+//!
+//! `pan:M` lets the camera swing from side to side meanwhile, M metres in each frame. All pictures are taken at the same
+//! place of its way: what pictures leave behind in the next one is only to be seen while something moves.
 
 use super::Shot;
 use bevy::app::AppExit;
@@ -11,8 +14,11 @@ use bevy::render::render_resource::PollType;
 use bevy::render::renderer::{RenderDevice, RenderQueue};
 use bevy::render::view::window::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
 use bevy::render::{Render, RenderApp, RenderSystems};
+use bevy::transform::TransformSystems;
 use lso_bevy::game::Battle;
+use lso_bevy::game::camera::Rig;
 use lso_bevy::game::menu::Options;
+use lso_bevy::render::dlss::Dlss;
 use lso_bevy::render::mass::Mass;
 use lso_bevy::render::rays::Rays;
 use lso_bevy::sim::runner::Runner;
@@ -22,6 +28,36 @@ use std::time::Instant;
 /// Seconds after a change that are not measured: textures are made anew, and shapes for the rays.
 const SETTLES: f32 = 0.7;
 const MEASURES: f32 = 1.3;
+/// Frames for which the camera swings to one side.
+const SWING: u32 = 48;
+/// How many frames in a row have to come within how many milliseconds before a picture is taken of something that moves.
+/// After a long one everything has leapt, and DLSS has nothing to go by.
+const CALM: (u32, f32) = (24, 40.0);
+/// Seconds after which it is taken all the same.
+const PATIENCE: f32 = 6.0;
+
+/// What is compared: one of the two changes from turn to turn.
+#[derive(Clone, Copy)]
+enum Kind {
+    Rays(Rays),
+    Dlss(Dlss),
+}
+
+impl Kind {
+    fn choose(self, options: &mut Options) {
+        match self {
+            Kind::Rays(rays) => options.rays = rays,
+            Kind::Dlss(dlss) => options.dlss = dlss,
+        }
+    }
+
+    fn word(self) -> &'static str {
+        match self {
+            Kind::Rays(rays) => rays.word(),
+            Kind::Dlss(dlss) => dlss.word(),
+        }
+    }
+}
 
 #[derive(Resource)]
 struct Turns {
@@ -30,12 +66,16 @@ struct Turns {
     /// Seconds before the first one, and for which each is measured.
     warm: f32,
     measures: f32,
-    list: Vec<Rays>,
+    list: Vec<Kind>,
+    /// How many of them make up a turn.
+    kinds: usize,
     now: usize,
     since: f32,
     frames: Vec<f32>,
     /// The longest frame right after a change.
     hitch: f32,
+    /// Frames since the last long one.
+    calm: u32,
     /// For each pass when it was last heard of, and how long it took.
     passes: HashMap<String, (Option<Instant>, Vec<f32>)>,
     stage: Step,
@@ -47,36 +87,82 @@ enum Step {
     Warm,
     Settle,
     Measure,
+    /// Waits until the camera is where the picture is to be taken.
+    Pose,
     /// Waits for the picture.
     Picture,
     Next,
 }
 
-pub fn add(app: &mut App, turns: &str, warm: f32) {
-    let (count, live) = match turns.split_once(':') {
-        Some((count, "live")) => (count, true),
-        _ => (turns, false),
+/// The way of the camera.
+#[derive(Resource)]
+struct Pan {
+    metres: f32,
+    start: Option<Rig>,
+    frame: u32,
+}
+
+impl Pan {
+    /// Whether it is in the middle of its way, on the way to the right.
+    fn is_there(&self) -> bool {
+        self.metres == 0.0 || self.frame % (2 * SWING) == SWING / 2
+    }
+}
+
+fn swing(
+    mut pan: ResMut<Pan>,
+    battle: Option<Res<Battle>>,
+    rig: Single<(&mut Rig, &mut Transform)>,
+) {
+    let Some(battle) = battle.filter(|_| pan.metres != 0.0) else {
+        return;
     };
-    let count: usize = count.parse().unwrap_or(1);
+    let (mut rig, mut place) = rig.into_inner();
+    let start = *pan.start.get_or_insert(*rig);
+    pan.frame += 1;
+    let far = pan.frame % (2 * SWING);
+    let far = far.min(2 * SWING - far) as f32 - SWING as f32 * 0.5;
+    *rig = start;
+    rig.focus += Vec2::from_angle(-start.yaw) * far * pan.metres;
+    *place = rig.place(|p| battle.terrain.top(p));
+}
+
+pub fn add(app: &mut App, turns: &str, pan: f32, warm: f32) {
+    let words: Vec<&str> = turns.split(':').collect();
+    let live = words.contains(&"live");
+    let count: usize = words[0].parse().unwrap_or(1);
+    let kinds: Vec<Kind> = if words.contains(&"dlss") {
+        Dlss::ALL.map(Kind::Dlss).to_vec()
+    } else {
+        Rays::ALL.map(Kind::Rays).to_vec()
+    };
     let list = (0..count.max(1)).flat_map(|turn| {
-        let mut all = Rays::ALL;
+        let mut all = kinds.clone();
         if turn % 2 == 1 {
             all.reverse();
         }
         all
     });
+    app.insert_resource(Pan {
+        metres: pan,
+        start: None,
+        frame: 0,
+    })
+    .add_systems(PostUpdate, swing.before(TransformSystems::Propagate));
     app.insert_resource(Turns {
         live,
         warm,
         measures: if count == 0 { 0.1 } else { MEASURES },
         list: list.collect(),
+        kinds: kinds.len(),
         now: 0,
         since: 0.0,
         frames: Vec::new(),
         hitch: 0.0,
+        calm: 0,
         passes: HashMap::default(),
         stage: Step::Warm,
-        report: "turn\trays\tframes\tp50\tp95\tp99\thitch\tgpu\tpasses\n".into(),
+        report: "turn\tkind\tframes\tp50\tp95\tp99\thitch\tgpu\tpasses\n".into(),
     })
     .add_systems(Last, go);
     if let Some(render) = app.get_sub_app_mut(RenderApp) {
@@ -114,7 +200,7 @@ fn go(
     (battle, runner): (Option<Res<Battle>>, Option<Res<Runner>>),
     mass: Option<Res<Mass>>,
     passes: Res<DiagnosticsStore>,
-    shot: Res<Shot>,
+    (shot, pan): (Res<Shot>, Res<Pan>),
     mut options: ResMut<Options>,
     mut turns: ResMut<Turns>,
     mut exit: MessageWriter<AppExit>,
@@ -124,6 +210,11 @@ fn go(
         return;
     };
     turns.since += real.delta_secs();
+    turns.calm = if real.delta_secs() * 1000.0 < CALM.1 {
+        turns.calm + 1
+    } else {
+        0
+    };
     match turns.stage {
         Step::Warm => {
             if turns.since < turns.warm {
@@ -133,7 +224,7 @@ fn go(
                 runner.pause(true);
                 game.pause();
             }
-            options.rays = turns.list[0];
+            turns.list[0].choose(&mut options);
             (turns.stage, turns.since) = (Step::Settle, 0.0);
         }
         Step::Settle => {
@@ -166,7 +257,7 @@ fn go(
             if turns.since < turns.measures {
                 return;
             }
-            let rays = turns.list[turns.now];
+            let kind = turns.list[turns.now];
             let mut list: Vec<(f32, String)> = turns
                 .passes
                 .iter_mut()
@@ -184,11 +275,11 @@ fn go(
             let frames = &mut turns.frames;
             let count = frames.len();
             let [p50, p95, p99] = [0.5, 0.95, 0.99].map(|s| at(frames, s));
-            let turn = turns.now / Rays::ALL.len();
+            let turn = turns.now / turns.kinds;
             write!(
                 turns.report,
                 "{turn}\t{}\t{count}\t{p50:.3}\t{p95:.3}\t{p99:.3}\t{:.1}\t{all:.3}\t",
-                rays.word(),
+                kind.word(),
                 std::mem::take(&mut turns.hitch)
             )
             .ok();
@@ -198,12 +289,20 @@ fn go(
             turns.report.push('\n');
             turns.since = 0.0;
             // The last turn is the one that is shown.
-            if turns.now + Rays::ALL.len() < turns.list.len() {
-                turns.stage = Step::Next;
+            let last = turns.now + turns.kinds >= turns.list.len();
+            turns.stage = if last { Step::Pose } else { Step::Next };
+        }
+        Step::Pose => {
+            let calm = turns.calm >= CALM.0 || turns.since > PATIENCE;
+            if !pan.is_there() || !calm {
                 return;
             }
+            if turns.calm < CALM.0 {
+                println!("{}: frames never got calm", turns.list[turns.now].word());
+            }
             turns.stage = Step::Picture;
-            let file = shot.file.replace(".png", &format!("_{}.png", rays.word()));
+            let word = turns.list[turns.now].word();
+            let file = shot.file.replace(".png", &format!("_{word}.png"));
             commands
                 .spawn(Screenshot::image(shot.target.clone()))
                 .observe(save_to_disk(file))
@@ -215,8 +314,8 @@ fn go(
         Step::Next => {
             turns.now += 1;
             turns.since = 0.0;
-            if let Some(rays) = turns.list.get(turns.now) {
-                options.rays = *rays;
+            if let Some(kind) = turns.list.get(turns.now) {
+                kind.choose(&mut options);
                 turns.stage = Step::Settle;
                 return;
             }

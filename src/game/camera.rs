@@ -42,7 +42,7 @@ impl Rig {
         }
     }
 
-    fn place(&self, height: impl Fn(Vec2) -> f32) -> Transform {
+    pub fn place(&self, height: impl Fn(Vec2) -> f32) -> Transform {
         let ground = vec3(self.focus.x, height(self.focus), self.focus.y);
         let (s, c) = self.pitch.sin_cos();
         let back = vec3(self.yaw.sin() * c, s, self.yaw.cos() * c);

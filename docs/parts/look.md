@@ -30,6 +30,18 @@ start)
 - Missing: reflections in anything but water; shadows of trees further than 900 m; what stands well outside the picture;
   shadows and haze on what is seen in a reflection. Radars and wheels throw the shadow of their resting pose.
 
+**DLSS** (`src/render/dlss.rs`; Menu, Settings; off at the start; only in builds with the feature `dlss`)
+- NVIDIA's library makes one large and smooth picture of a smaller one and of those before. DLAA paints as large as the
+  screen, quality 67 % of its width, balanced 58 %, performance 50 %. It takes the place of the smooth edges.
+- To build it on Windows: read NVIDIA's license, `python tools/get_dlss.py --accept-nvidia-license`, then
+  `cargo run --release --features dlss`. The files go into `sdk`, which git ignores. `nvngx_dlss.dll` has to lie beside
+  the program; the build puts it there. Whoever gives the game away with it owes NVIDIA the notices of its guide.
+- When the game starts, the library looks for a newer version of itself, which may go to NVIDIA over the internet.
+- It has to know how far everything has moved since the last picture. Units, rounds, rockets, satellites, wrecks and
+  trees say so (`Lists::moving`). Legs, wheels, smoke, fire, tracers and rain do not. Whatever is new and moves needs it.
+- It costs 0.8 to 1.0 ms at 2560 × 1440 (RTX 5070 Ti) and pays off where painting is dear: woods 3.5 to 2.5 ms, a battle
+  3.9 to 2.8 ms; in a plain base it costs as much as it saves. With ray tracing it saves about half.
+
 **Water**: waves in four sizes, rough and smooth patches of wind, colour by depth with bright sand and threads of
 sunlight in the shallows, foam as a net of threads at the shore, in breakers and on white caps, the sky in it. Ships leave
 wakes with light green water in them, vehicles tracks that fade after 40 s.
@@ -91,7 +103,8 @@ ammunition, holds its fire, hidden (ambush, or a submarine under water), in repa
 **Pictures**: `shot sky|harbour|ranges|supply|danger|stats|signs|ruins|hangar|crossing|stands <file>`, any view with `+overcast`, `+rain`,
 `+snow` or `+fog` behind it. `yaw:220` and `pitch:15` turn the camera, `look:plain` takes another look.
 `rays:shadows|sky|all` follows rays, and `compare:3` stops the match and measures without and with them in turns: a picture
-of each beside `<file>`, and all times in a `.tsv`. `compare:3:live` lets the match go on.
+of each beside `<file>`, and all times in a `.tsv`. `compare:3:live` lets the match go on. `dlss:dlaa|quality|balanced|performance`
+switches DLSS on, `compare:3:dlss` compares its steps, and `pan:0.5` swings the camera meanwhile, metres per frame.
 
 ## Frame time
 

@@ -47,7 +47,7 @@ fn vertex(vertex_in: Vertex) -> Out {
     out.place = corner;
     let clip = position_world_to_clip(position);
     let away = clip.w;
-    let pixel = 2.0 * max(away, 0.1) / (view.clip_from_view[1][1] * view.viewport.w);
+    let pixel = 2.0 * max(away, 0.1) / (view.clip_from_view[1][1] * view.main_pass_viewport.w);
     // They come and go at the sides of the box, and none is right in front of the eye.
     let side = min(min(q.x, 1.0 - q.x), min(q.z, 1.0 - q.z));
     out.cover = clamp(side * 10.0, 0.0, 1.0) * clamp((1.0 - q.y) * 10.0, 0.0, 1.0) * clamp((away - 3.0) / 8.0, 0.0, 1.0);

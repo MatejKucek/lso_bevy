@@ -4,6 +4,11 @@ version = "0.1.0"
 edition = "2024"
 default-run = "lso_bevy"
 
+[features]
+# DLSS of NVIDIA, on graphics cards that have it. Needs what `tools/get_dlss.py` fetches. If `bindgen` no longer
+# compiles after `cargo update`: `cargo update -p prettyplease --precise 0.2.37`.
+dlss = ["bevy/dlss"]
+
 [dependencies]
 bevy = { version = "0.20.1", features = ["jpeg"] }
 # Already part of Bevy; used directly to bake models and to fill GPU buffers.

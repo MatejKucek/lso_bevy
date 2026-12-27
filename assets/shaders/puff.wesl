@@ -49,6 +49,8 @@ struct Out {
     @location(6) @interpolate(flat) boils: f32,
     // Light of the fires around it.
     @location(7) fires: vec3<f32>,
+    // For streaks: which part of the drawn width is their own, and how narrow they may be painted.
+    @location(8) @interpolate(flat) width: vec2<f32>,
 }
 
 // What the fires around throw on a corner of a puff of this size.
@@ -95,6 +97,7 @@ fn vertex(vertex_in: Vertex) -> Out {
         return out;
     }
     var position: vec3<f32>;
+    out.width = vec2(1.0, 0.01);
     if puff.light < 0.0 {
         let lean = unpack2x16snorm(puff.lean);
         let up = vec3(lean.x, sqrt(max(1.0 - dot(lean, lean), 0.0)), lean.y);
@@ -114,7 +117,16 @@ fn vertex(vertex_in: Vertex) -> Out {
         axis = normalize(axis);
         let side = normalize(cross(view.world_position - puff.position, axis) + vec3(0.0, 1e-5, 0.0));
         let half_length = puff.size * exp2(f32(long - 1u) / 25.5);
-        position = puff.position + axis * corner.x * half_length + side * corner.y * puff.size;
+        position = puff.position + axis * corner.x * half_length;
+        var half_width = puff.size;
+        if view.mip_bias < 0.0 {
+            // DLSS has one sample for each pixel and tears up what is narrower than that.
+            let away = -(view.view_from_world * vec4(position, 1.0)).z;
+            let pixel = 2.0 * max(away, 0.1) / (view.clip_from_view[1][1] * view.main_pass_viewport.w);
+            half_width = max(half_width, pixel * 1.5);
+            out.width = vec2(puff.size / half_width, max(pixel * 1.2 / half_width, 0.01));
+        }
+        position += side * corner.y * half_width;
     } else {
         let right = view.world_from_view[0].xyz;
         let up = view.world_from_view[1].xyz;
@@ -207,8 +219,12 @@ fn fragment(in: Out) -> @location(0) vec4<f32> {
         // A streak: thick and hot at its head, thin and faint at its tail.
         let x = in.place.x * 0.5 + 0.5;
         let wide = mix(0.25, 1.0, x) * sqrt(max(1.0 - pow(max(x - 0.85, 0.0) / 0.15, 2.0), 0.0));
-        let core = 1.0 - smoothstep(0.0, max(wide, 0.01), abs(in.place.y));
-        let cover = core * smoothstep(0.0, 0.7, x) * in.color.a;
+        let own = wide * in.width.x;
+        let painted = max(own, in.width.y);
+        let core = 1.0 - smoothstep(0.0, painted, abs(in.place.y));
+        // What is painted wider than it is has to be fainter.
+        let faint = select(1.0, own / painted, in.width.y > 0.01);
+        let cover = core * smoothstep(0.0, 0.7, x) * in.color.a * faint;
         if cover < 0.004 {
             discard;
         }

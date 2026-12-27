@@ -29,6 +29,13 @@ fn air(at: u32) -> f32 {
     return bitcast<f32>(veil[at]);
 }
 
+// Where a pixel would be if the picture were painted as large as it is shown. With DLSS it is smaller, but Bevy looks
+// up which lamps shine on a pixel as if it were not.
+fn full_size(pixel: vec4<f32>) -> vec4<f32> {
+    let corner = view.viewport.xy;
+    return vec4(corner + (pixel.xy - corner) * view.viewport.zw / view.main_pass_viewport.zw, pixel.zw);
+}
+
 fn hash(p: vec2<f32>) -> f32 {
     let q = vec2<u32>(vec2<i32>(p));
     var h = (q.x * 0x9E3779B1u) ^ (q.y * 0x85EBCA77u);

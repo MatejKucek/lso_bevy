@@ -1,0 +1,5 @@
+# Where the feature `dlss` finds what `tools/get_dlss.py` has fetched. Without that feature nothing looks there.
+[env]
+DLSS_SDK = { value = "sdk/dlss", relative = true }
+VULKAN_SDK = { value = "sdk/vulkan", relative = true }
+LIBCLANG_PATH = { value = "sdk/clang", relative = true }

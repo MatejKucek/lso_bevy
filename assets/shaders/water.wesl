@@ -8,7 +8,7 @@ import bevy_pbr::render::{
     pbr_functions::{apply_pbr_lighting, calculate_F0_dielectric, main_pass_post_lighting_processing},
     pbr_lighting::F_AB,
 };
-import super::air::{air, noise, seen, MAP, TIME, WET};
+import super::air::{air, full_size, noise, seen, MAP, TIME, WET};
 
 // Depth of the water in metres, one texel for each corner of the land.
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var depths: texture_2d<f32>;
@@ -48,6 +48,7 @@ fn lace(p: vec2<f32>, much: f32, far: f32) -> f32 {
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     var pbr_input = pbr_input_from_standard_material(in, is_front);
+    pbr_input.frag_coord = full_size(in.position);
     let p = in.world_position.xyz;
     let inside = vec2<f32>(textureDimensions(depths)) - 1.0;
     // Only the width is given; the picture has as many texels to the metre both ways.
@@ -121,9 +122,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let pixel = vec2<i32>(in.position.xy);
     if textureDimensions(mirror).x >= 8u {
         pbr_input.directional_shadow_factor = textureLoad(water_sun, pixel, 0).r;
+        let last = min(vec2<i32>(textureDimensions(mirror)), vec2<i32>(view.main_pass_viewport.zw)) - 1;
         // Small waves stir what is mirrored; so a mean of the pixels around does no harm.
         for (var i = 0; i < 9; i++) {
-            let at = clamp(pixel + vec2(i % 3, i / 3) - 1, vec2(0), vec2<i32>(textureDimensions(mirror)) - 1);
+            let at = clamp(pixel + vec2(i % 3, i / 3) - 1, vec2(0), last);
             let one = textureLoad(mirror, at, 0);
             mirrored += vec4(one.rgb * one.a, one.a) / 9.0;
         }

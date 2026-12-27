@@ -8,8 +8,13 @@ import bevy_pbr::render::{
 };
 import super::veil::veil;
 
+import bevy_pbr::render::mesh_view_bindings::view;
 @if(PREPASS_PIPELINE)
 import bevy_pbr::prepass::io::{Vertex, UncompressedVertex, decompress_vertex};
+@if(PREPASS_PIPELINE && MOTION_VECTOR_PREPASS)
+import bevy_pbr::prepass::bindings::previous_view_uniforms;
+@if(PREPASS_PIPELINE && MOTION_VECTOR_PREPASS)
+import bevy_render::globals::Globals;
 @if(!PREPASS_PIPELINE)
 import bevy_pbr::render::{
     forward_io::{Vertex, UncompressedVertex, VertexOutput, decompress_vertex, FragmentOutput},
@@ -17,7 +22,7 @@ import bevy_pbr::render::{
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
 @if(!PREPASS_PIPELINE)
-import super::air::{air, cloud_light, hazy, seen, weathered, WET};
+import super::air::{air, cloud_light, full_size, hazy, seen, weathered, WET};
 @if(!PREPASS_PIPELINE)
 import super::lit::lit_at;
 
@@ -80,6 +85,11 @@ const SPIN: f32 = 60.0;
 @group(constants::MATERIAL_BIND_GROUP) @binding(104) var color_picture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(105) var surface_picture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(106) var picture_sampler: sampler;
+// How far each copy has come since the last picture (`Step`).
+@if(PREPASS_PIPELINE && MOTION_VECTOR_PREPASS)
+@group(constants::MATERIAL_BIND_GROUP) @binding(107) var<storage, read> steps: array<vec2<u32>>;
+@if(PREPASS_PIPELINE && MOTION_VECTOR_PREPASS)
+@group(0) @binding(1) var<uniform> globals: Globals;
 
 struct Point {
     position: vec3<f32>,
@@ -96,6 +106,11 @@ struct Shown {
     @location(0) uv: vec2<f32>,
     @if(PREPASS_PIPELINE && UNCLIPPED_DEPTH_ORTHO_EMULATION)
     @location(1) unclipped_depth: f32,
+    // Where it is and where it was in the last picture.
+    @if(PREPASS_PIPELINE && MOTION_VECTOR_PREPASS)
+    @location(2) now: vec3<f32>,
+    @if(PREPASS_PIPELINE && MOTION_VECTOR_PREPASS)
+    @location(3) before: vec3<f32>,
     @if(!PREPASS_PIPELINE)
     @location(1) world_position: vec4<f32>,
     @if(!PREPASS_PIPELINE)
@@ -182,6 +197,13 @@ fn moved(p: Point, skin: Skin, copy: Copy, shift: ptr<function, vec2<f32>>) -> P
     return out;
 }
 
+// Trees sway, their tops most of all.
+fn swaying(high: f32, at: vec3<f32>, time: f32) -> vec3<f32> {
+    let much = high * high * 0.0009;
+    let phase = dot(at.xz, vec2(0.071, 0.053));
+    return vec3(0.94, 0.0, 0.34) * much * (sin(time * 1.7 + phase) + 0.35 * sin(time * 3.9 + phase * 1.3));
+}
+
 @vertex
 fn vertex(vertex_in: Vertex) -> Shown {
     var out: Shown;
@@ -192,6 +214,7 @@ fn vertex(vertex_in: Vertex) -> Shown {
     let number = u32(v.position.y + 0.5);
 
     var position = vec3(0.0);
+    var before = vec3(0.0);
     var normal = vec3(0.0, 1.0, 0.0);
     var color = vec4(0.0);
     var owner = vec3(0.0);
@@ -241,13 +264,25 @@ fn vertex(vertex_in: Vertex) -> Shown {
             }
         }
         let z_axis = cross(x_axis, y_axis);
-        position = copy.position + x_axis * local.x + y_axis * local.y + z_axis * local.z;
-        if (batch.kind & CUTOUT) != 0u {
-            // Trees sway, their tops most of all.
-            let time = bitcast<f32>(veil[4]);
-            let much = local.y * local.y * 0.0009;
-            let phase = dot(copy.position.xz, vec2(0.071, 0.053));
-            position += vec3(0.94, 0.0, 0.34) * much * (sin(time * 1.7 + phase) + 0.35 * sin(time * 3.9 + phase * 1.3));
+        let off = x_axis * local.x + y_axis * local.y + z_axis * local.z;
+        position = copy.position + off;
+        let time = bitcast<f32>(veil[4]);
+        let sways = (batch.kind & CUTOUT) != 0u;
+        if sways {
+            position += swaying(local.y, copy.position, time);
+        }
+        @if(PREPASS_PIPELINE && MOTION_VECTOR_PREPASS) {
+            // Turned back, and back where it came from. What wheels and legs did meanwhile is left out.
+            let step = steps[batch.first + number];
+            let along = unpack2x16float(step.x);
+            let up_and_turn = unpack2x16float(step.y);
+            let c = cos(up_and_turn.y);
+            let s = sin(up_and_turn.y);
+            before = copy.position - vec3(along.x, up_and_turn.x, along.y)
+                + vec3(off.x * c + off.z * s, off.y, off.z * c - off.x * s);
+            if sways {
+                before += swaying(local.y, copy.position, time - globals.delta_time);
+            }
         }
         normal = normalize(x_axis * local_normal.x + y_axis * local_normal.y + z_axis * local_normal.z);
         let tint = unpack4x8unorm(copy.tint);
@@ -266,6 +301,10 @@ fn vertex(vertex_in: Vertex) -> Shown {
         out.unclipped_depth = out.position.z;
         out.position.z = min(out.position.z, 1.0);
     }
+    @if(PREPASS_PIPELINE && MOTION_VECTOR_PREPASS) {
+        out.now = position;
+        out.before = before;
+    }
     @if(!PREPASS_PIPELINE) {
         out.world_position = vec4(position, 1.0);
         out.world_normal = normal;
@@ -278,21 +317,38 @@ fn vertex(vertex_in: Vertex) -> Shown {
     return out;
 }
 
+@if(PREPASS_PIPELINE && MAY_DISCARD)
+fn hole(uv: vec2<f32>) -> bool {
+    return textureSampleBias(color_picture, picture_sampler, uv, view.mip_bias).a < 0.5;
+}
+
 // Only what has holes needs this, for its shadow.
 @if(PREPASS_PIPELINE && PREPASS_FRAGMENT && UNCLIPPED_DEPTH_ORTHO_EMULATION)
 @fragment
 fn fragment(in: Shown) -> @builtin(frag_depth) f32 {
     @if(MAY_DISCARD)
-    if textureSample(color_picture, picture_sampler, in.uv).a < 0.5 {
+    if hole(in.uv) {
         discard;
     }
     return in.unclipped_depth;
 }
-@if(PREPASS_PIPELINE && !(PREPASS_FRAGMENT && UNCLIPPED_DEPTH_ORTHO_EMULATION))
+// How far a pixel has moved in the picture, for DLSS; as in Bevy's `prepass.wesl`.
+@if(PREPASS_PIPELINE && MOTION_VECTOR_PREPASS && !UNCLIPPED_DEPTH_ORTHO_EMULATION)
+@fragment
+fn fragment(in: Shown) -> @location(1) vec2<f32> {
+    @if(MAY_DISCARD)
+    if hole(in.uv) {
+        discard;
+    }
+    let now = view.unjittered_clip_from_world * vec4(in.now, 1.0);
+    let before = previous_view_uniforms.unjittered_clip_from_world * vec4(in.before, 1.0);
+    return (now.xy / now.w - before.xy / before.w) * vec2(0.5, -0.5);
+}
+@if(PREPASS_PIPELINE && !MOTION_VECTOR_PREPASS && !(PREPASS_FRAGMENT && UNCLIPPED_DEPTH_ORTHO_EMULATION))
 @fragment
 fn fragment(in: Shown) {
     @if(MAY_DISCARD)
-    if textureSample(color_picture, picture_sampler, in.uv).a < 0.5 {
+    if hole(in.uv) {
         discard;
     }
 }
@@ -325,10 +381,11 @@ fn fragment(in: Shown, @builtin(front_facing) is_front: bool) -> FragmentOutput 
     @if(VERTEX_OUTPUT_INSTANCE_INDEX)
     plain.instance_index = in.instance_index;
     var pbr_input = pbr_input_from_standard_material(plain, is_front);
+    pbr_input.frag_coord = full_size(in.position);
 
     // Without pictures these are white, and nothing is made of them.
-    let picture = textureSample(color_picture, picture_sampler, in.uv);
-    let map = textureSample(surface_picture, picture_sampler, in.uv);
+    let picture = textureSampleBias(color_picture, picture_sampler, in.uv, view.mip_bias);
+    let map = textureSampleBias(surface_picture, picture_sampler, in.uv, view.mip_bias);
     let bent = sloped(pbr_input.N, in.world_position.xyz, in.uv, map.ag * 2.0 - 1.0);
 
     var color = in.color.rgb;

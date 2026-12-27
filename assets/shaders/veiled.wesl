@@ -5,12 +5,13 @@ import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::{alpha_discard, apply_pbr_lighting, main_pass_post_lighting_processing},
 };
-import super::air::{seen, weathered};
+import super::air::{full_size, seen, weathered};
 import super::lit::lit_at;
 
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     var pbr_input = pbr_input_from_standard_material(in, is_front);
+    pbr_input.frag_coord = full_size(in.position);
     let color = alpha_discard(
         pbr_input.material.flags, pbr_input.material.alpha_cutoff, pbr_input.material.base_color);
     pbr_input.material.base_color = vec4(weathered(color.rgb, pbr_input.N.y, 0.9), color.a);

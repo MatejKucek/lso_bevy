@@ -4,13 +4,14 @@
 use super::colors;
 use super::effects::Effects;
 use super::icons::{self, Icon, Shape, flag};
-use super::mass::{Copy, Lists, Tint};
+use super::mass::{Copy, Lists, Step, Tint};
 use super::puffs::Puff;
 use super::units::{Eye, LEVELS, level};
 use crate::game::orbital::is_linked;
 use crate::game::{Battle, PLAYER};
 use crate::sim::orbital::{ALTITUDE, PAD_HEIGHT, Sat, SatKind};
 use bevy::math::{Vec3Swizzles, vec3};
+use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use std::f32::consts::{FRAC_PI_2, TAU};
 
@@ -88,7 +89,7 @@ impl Parts<'_> {
         &self,
         battle: &Battle,
         now: f32,
-        chosen: Option<u32>,
+        (chosen, placed): (Option<u32>, &mut HashMap<u32, Vec3>),
         eye: &Eye,
         lists: &mut Lists,
         effects: &mut Effects,
@@ -106,6 +107,8 @@ impl Parts<'_> {
                 self.upright(foot, (b.angle, pad.owner), eye, lists);
             }
         }
+        // One that was not drawn in the last picture has no place there.
+        let before = std::mem::take(placed);
         if state.orbit.sats.is_empty() {
             return;
         }
@@ -141,7 +144,7 @@ impl Parts<'_> {
                 color,
                 ground,
                 (now, burns.is_some()),
-                eye,
+                (eye, &before, placed),
                 lists,
                 effects,
             );
@@ -172,7 +175,7 @@ impl Parts<'_> {
         color: Vec3,
         ground: Vec3,
         (now, burns): (f32, bool),
-        eye: &Eye,
+        (eye, before, placed): (&Eye, &HashMap<u32, Vec3>, &mut HashMap<u32, Vec3>),
         lists: &mut Lists,
         effects: &mut Effects,
     ) {
@@ -200,7 +203,10 @@ impl Parts<'_> {
         };
         let yaw = (sat.line[1] - sat.line[0]).to_angle() + across;
         let copy = Copy::new(at, yaw, size, Tint::new(color, 0.0));
-        lists[self.models[which][level(pixels)]].push(copy);
+        // Over its sign it goes along with the camera.
+        placed.insert(sat.id, at);
+        let step = Step::new(at - *before.get(&sat.id).unwrap_or(&at), 0.0);
+        lists.moving(self.models[which][level(pixels)], copy, step);
         // A lamp that flashes, and the lens while it burns.
         let beat = (now * 0.8 + sat.id as f32 * 0.37).fract();
         if beat < 0.12 {

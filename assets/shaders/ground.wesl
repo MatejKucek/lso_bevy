@@ -6,7 +6,7 @@ import bevy_pbr::render::{
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
     mesh_view_bindings::view,
 };
-import super::air::{air, seen, weathered, SNOW, WET};
+import super::air::{air, full_size, seen, weathered, SNOW, WET};
 import super::lit::lit_at;
 import super::paving::{paving, Spot};
 
@@ -42,20 +42,25 @@ fn layers(p: vec2<f32>) -> f32 {
 
 // Two sizes of the same picture hide that it repeats.
 fn ground(uv: vec2<f32>, layer: i32) -> vec3<f32> {
-    let near = textureSample(textures, repeating, uv / 23.0, layer).rgb;
-    let far = textureSample(textures, repeating, uv.yx / 141.0 + 0.37, layer).rgb;
+    let near = textureSampleBias(textures, repeating, uv / 23.0, layer, view.mip_bias).rgb;
+    let far = textureSampleBias(textures, repeating, uv.yx / 141.0 + 0.37, layer, view.mip_bias).rgb;
     return sqrt(near * far);
 }
 
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     var pbr_input = pbr_input_from_standard_material(in, is_front);
+    pbr_input.frag_coord = full_size(in.position);
     let p = in.world_position.xyz;
     let n = normalize(in.world_normal);
-    let dx = dpdx(p.xz);
-    let dy = dpdy(p.xz);
+    // If the picture is made larger afterwards, it gets the lines and the grain it will have room for.
+    let share = view.main_pass_viewport.w / view.viewport.w;
+    let dx = dpdx(p.xz) * share;
+    let dy = dpdy(p.xz) * share;
+    let sharper = exp2(view.mip_bias) / share;
     // The middle between how wide and how deep the pixel is, since seen flatly it is much deeper.
-    let spot = Spot(p.xz, dx, dy, sqrt(max(length(dx), length(dy)) * max(min(length(dx), length(dy)), 1e-4)));
+    let wide_and_deep = max(length(dx), length(dy)) * max(min(length(dx), length(dy)), 1e-4);
+    let spot = Spot(p.xz, dx * sharper, dy * sharper, sqrt(wide_and_deep));
     let wide = layers(p.xz / 210.0);
     let fine = layers(p.xz / 19.0);
 

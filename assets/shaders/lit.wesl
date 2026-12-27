@@ -18,16 +18,18 @@ fn lit_at(pixel: vec4<f32>, position: vec3<f32>, normal: vec3<f32>) -> Lit {
     if size.x < 8 {
         return Lit(1.0, 1.0);
     }
+    // Only this part of it is painted.
+    let last = min(size, vec2<i32>(view.main_pass_viewport.zw)) - 1;
     // How far away it is, and how much it faces the sun: enough to tell a roof from the wall below it.
     let own = vec2(distance(position, view.world_position), dot(normalize(normal), SUN));
     let scale = vec2(1.0 / (own.x * 0.004 + 0.05), 4.0);
-    let middle = clamp(vec2<i32>(pixel.xy), vec2(0), size - 1);
+    let middle = clamp(vec2<i32>(pixel.xy), vec2(0), last);
     var best = textureLoad(lit, middle, 0);
     var gap = length((best.zw - own) * scale);
     // At edges several things share a pixel, but only one of them was looked at. The others find theirs beside it.
     if gap > 1.0 {
         for (var i = 0; i < 9; i++) {
-            let other = textureLoad(lit, clamp(middle + vec2(i % 3, i / 3) - 1, vec2(0), size - 1), 0);
+            let other = textureLoad(lit, clamp(middle + vec2(i % 3, i / 3) - 1, vec2(0), last), 0);
             let other_gap = length((other.zw - own) * scale);
             if other_gap < gap {
                 best = other;

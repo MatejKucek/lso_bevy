@@ -16,7 +16,7 @@ use bevy::render::render_resource::{AsBindGroup, BufferUsages};
 use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
 use bytemuck::{Pod, Zeroable};
-use std::ops::Range;
+use std::ops::{Index, IndexMut, Range};
 use std::sync::Arc;
 
 pub type MassMaterial = ExtendedMaterial<StandardMaterial, MassExtension>;
@@ -37,6 +37,8 @@ pub struct MassExtension {
     color: Option<Handle<Image>>,
     #[texture(105)]
     surface: Option<Handle<Image>>,
+    #[storage(107, read_only)]
+    steps: Handle<ShaderBuffer>,
     #[storage(120, read_only)]
     air: Handle<ShaderBuffer>,
     /// What rays have found out about the light.
@@ -135,6 +137,22 @@ impl Copy {
         self
     }
 }
+
+/// How far a copy has come since the last picture: metres along x, y and z, and how far it has turned, as 16 bit
+/// floats. Only what puts several pictures together asks for it (`dlss.rs`).
+#[derive(Clone, Copy, Pod, Zeroable, Default)]
+#[repr(C)]
+pub struct Step([u32; 2]);
+
+impl Step {
+    pub fn new(way: Vec3, turn: f32) -> Self {
+        let pair = |a: f32, b: f32| u32::from(half(a)) | u32::from(half(b)) << 16;
+        Self([pair(way.x, way.z), pair(way.y, turn)])
+    }
+}
+
+/// For copies that stand still.
+static STAND: [Step; 4096] = [Step([0; 2]); 4096];
 
 /// Where the numbers of `Copy::moved` begin again; `mass.wesl` knows them too.
 pub const WAY: f32 = 256.0;
@@ -378,6 +396,7 @@ impl Builder {
             |bytes: usize| ShaderBuffer::with_size(bytes as u64, RenderAssetUsages::RENDER_WORLD);
         let copies = buffers.add(room(MOST_COPIES * size_of::<Copy>()));
         let batches = buffers.add(room(MOST_BATCHES * size_of::<Batch>()));
+        let steps = buffers.add(room(MOST_COPIES * size_of::<Step>()));
         let mut points = ShaderBuffer::from(self.points);
         if rays {
             points.buffer_usage |= BufferUsages::BLAS_INPUT;
@@ -442,6 +461,7 @@ impl Builder {
                     batches: batches.clone(),
                     color,
                     surface,
+                    steps: steps.clone(),
                     air: air.clone(),
                     lit: rays::LIT,
                 },
@@ -453,6 +473,8 @@ impl Builder {
             materials,
             copies,
             batches,
+            steps,
+            follows: false,
             table: Vec::new(),
             entities: Vec::new(),
             shown: Vec::new(),
@@ -487,6 +509,9 @@ pub struct Mass {
     materials: Vec<Handle<MassMaterial>>,
     copies: Handle<ShaderBuffer>,
     batches: Handle<ShaderBuffer>,
+    steps: Handle<ShaderBuffer>,
+    /// Whether anybody wants to know how far each copy has come since the last picture.
+    pub follows: bool,
     table: Vec<Batch>,
     entities: Vec<Entity>,
     shown: Vec<bool>,
@@ -502,11 +527,52 @@ pub struct Mass {
 }
 
 /// Copies to draw, by model.
-pub type Lists = Vec<Vec<Copy>>;
+#[derive(Clone, Default)]
+pub struct Lists {
+    copies: Vec<Vec<Copy>>,
+    /// How far each has come. A list may end before that of the copies: the others stand still.
+    steps: Vec<Vec<Step>>,
+    follows: bool,
+}
+
+impl Lists {
+    /// Adds a copy that has moved since the last picture.
+    pub fn moving(&mut self, model: usize, copy: Copy, step: Step) {
+        if self.follows {
+            let steps = &mut self.steps[model];
+            steps.resize(self.copies[model].len(), Step::default());
+            steps.push(step);
+        }
+        self.copies[model].push(copy);
+    }
+
+    /// The copies of each model.
+    pub fn into_copies(self) -> Vec<Vec<Copy>> {
+        self.copies
+    }
+}
+
+impl Index<usize> for Lists {
+    type Output = Vec<Copy>;
+
+    fn index(&self, model: usize) -> &Vec<Copy> {
+        &self.copies[model]
+    }
+}
+
+impl IndexMut<usize> for Lists {
+    fn index_mut(&mut self, model: usize) -> &mut Vec<Copy> {
+        &mut self.copies[model]
+    }
+}
 
 impl Mass {
     pub fn lists(&self) -> Lists {
-        vec![Vec::new(); self.kinds.len()]
+        Lists {
+            copies: vec![Vec::new(); self.kinds.len()],
+            steps: vec![Vec::new(); if self.follows { self.kinds.len() } else { 0 }],
+            follows: self.follows,
+        }
     }
 
     /// Shows exactly these copies in the next picture. The lists of several threads simply add up. Those in `unseen`
@@ -524,6 +590,7 @@ impl Mass {
             batch.count = 0;
         }
         let mut order: Vec<&[Copy]> = Vec::new();
+        let mut steps: Vec<&[Step]> = Vec::new();
         self.stretches.clear();
         let mut first = 0u32;
         for k in 0..self.kinds.len() {
@@ -531,9 +598,21 @@ impl Mass {
             for part in parts {
                 let room = MOST_COPIES - first as usize;
                 let list = &part[k][..part[k].len().min(room)];
-                if !list.is_empty() {
-                    order.push(list);
-                    first += list.len() as u32;
+                if list.is_empty() {
+                    continue;
+                }
+                order.push(list);
+                first += list.len() as u32;
+                if self.follows {
+                    let some = part.steps.get(k).map_or(&[][..], |s| s);
+                    let some = &some[..some.len().min(list.len())];
+                    steps.push(some);
+                    let mut rest = list.len() - some.len();
+                    while rest > 0 {
+                        let stand = &STAND[..rest.min(STAND.len())];
+                        steps.push(stand);
+                        rest -= stand.len();
+                    }
                 }
             }
             let mut left = first - start;
@@ -586,6 +665,9 @@ impl Mass {
             }
         }
         uploads.write(&self.copies, order);
+        if self.follows {
+            uploads.write(&self.steps, steps);
+        }
         uploads.write(&self.batches, [&self.table[..]]);
     }
 
@@ -624,5 +706,44 @@ impl Mass {
         self.shown.push(true);
         self.table.push(Batch::default());
         Some(number as u32)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lists(follows: bool) -> Lists {
+        Lists {
+            copies: vec![Vec::new(); 2],
+            steps: vec![Vec::new(); if follows { 2 } else { 0 }],
+            follows,
+        }
+    }
+
+    /// Steps have to lie at the same place as their copies, whatever stood still before them.
+    #[test]
+    fn steps_belong_to_their_copies() {
+        let copy = Copy::new(Vec3::ZERO, 0.0, 1.0, Tint::BURNT);
+        let step = Step::new(Vec3::new(1.0, 2.0, -0.5), 0.25);
+        let mut all = lists(true);
+        all[1].push(copy);
+        all[1].push(copy);
+        all.moving(1, copy, step);
+        all[1].push(copy);
+        assert_eq!(all.steps[1].len(), 3);
+        assert_eq!(all.steps[1][1].0, [0; 2]);
+        assert_eq!(all.steps[1][2].0, step.0);
+        let mut none = lists(false);
+        none.moving(1, copy, step);
+        assert_eq!((none.copies[1].len(), none.steps.len()), (1, 0));
+    }
+
+    /// 16 bit floats, in the order in which `mass.wesl` takes them apart.
+    #[test]
+    fn steps_are_packed() {
+        let Step([flat, rest]) = Step::new(Vec3::new(1.0, 2.0, -0.5), 0.25);
+        assert_eq!((flat & 0xffff, flat >> 16), (0x3c00, 0xb800));
+        assert_eq!((rest & 0xffff, rest >> 16), (0x4000, 0x3400));
     }
 }

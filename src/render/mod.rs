@@ -3,6 +3,7 @@
 pub mod city;
 pub mod colors;
 pub mod contour;
+pub mod dlss;
 pub mod doors;
 pub mod effects;
 pub mod film;
@@ -50,6 +51,7 @@ impl Plugin for PicturePlugin {
             upload::UploadPlugin,
             film::FilmPlugin,
             rays::RaysPlugin,
+            dlss::DlssPlugin,
             MaterialPlugin::<mass::MassMaterial>::default(),
             MaterialPlugin::<ground::GroundMaterial>::default(),
             MaterialPlugin::<puffs::PuffMaterial>::default(),

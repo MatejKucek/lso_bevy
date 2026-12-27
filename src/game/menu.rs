@@ -11,6 +11,7 @@ use super::ui::{
 };
 use super::{Battle, PLAYER, Stage};
 use crate::render::colors;
+use crate::render::dlss::{self, Dlss};
 use crate::render::film::Look;
 use crate::render::rays::{Able, Rays};
 use crate::render::weather::Weather;
@@ -81,6 +82,7 @@ pub enum Choice {
     Stats,
     Shadows,
     Rays,
+    Dlss,
     Smooth,
     Glow,
     Look,
@@ -124,6 +126,7 @@ pub struct Options {
     pub scale: f32,
     pub weather: Weather,
     pub rays: Rays,
+    pub dlss: Dlss,
 }
 
 impl Default for Options {
@@ -137,6 +140,7 @@ impl Default for Options {
             scale: 1.0,
             weather: default(),
             rays: default(),
+            dlss: default(),
         }
     }
 }
@@ -1140,7 +1144,7 @@ pub fn show(
     battle: Res<Battle>,
     over: Res<Over>,
     options: Res<Options>,
-    able: Res<Able>,
+    (able, able_dlss): (Res<Able>, Res<dlss::Able>),
     mut images: ResMut<Assets<Image>>,
     old: Query<Entity, With<Screen>>,
     mut noted: Local<usize>,
@@ -1179,10 +1183,19 @@ pub fn show(
                     let rays = if able.0 { o.rays.name() } else { "not here" };
                     let on = o.rays != Rays::Off;
                     choice(list, Choice::Rays, format!("Ray tracing: {rays}"), on);
+                    let large = if able_dlss.0 {
+                        o.dlss.name()
+                    } else {
+                        "not here"
+                    };
+                    let on = o.dlss != Dlss::Off;
+                    choice(list, Choice::Dlss, format!("DLSS: {large}"), on);
+                    let edges = if on { "with DLSS" } else { words(o.smooth) };
+                    let edges = format!("Smooth edges: {edges}");
+                    choice(list, Choice::Smooth, edges, on || o.smooth);
                     let mut line = |press, name: &str, on: bool| {
                         choice(list, press, format!("{name}: {}", words(on)), on);
                     };
-                    line(Choice::Smooth, "Smooth edges", o.smooth);
                     line(Choice::Glow, "Glow", o.glow);
                     line(Choice::Sync, "Wait for the screen (V-sync)", o.sync);
                     let size = format!("Size of texts and buttons: {:.0} %", o.scale * 100.0);
@@ -1295,6 +1308,8 @@ pub fn act(
             Choice::Shadows => options.shadows ^= true,
             // `rays::switch` takes it back if the graphics card cannot do it.
             Choice::Rays => options.rays = next(&Rays::ALL, options.rays, tap.right),
+            // The same with `dlss::switch`.
+            Choice::Dlss => options.dlss = next(&Dlss::ALL, options.dlss, tap.right),
             Choice::Smooth => options.smooth ^= true,
             Choice::Glow => options.glow ^= true,
             Choice::Look => options.look = next(&Look::ALL, options.look, tap.right),
@@ -1350,13 +1365,12 @@ pub fn apply(
             sun.shadow_maps_enabled = shadows;
         }
     }
-    // Both cameras draw into the same picture and must agree on this.
+    // Both cameras draw into the same picture and must agree on this. DLSS makes edges smooth by itself.
+    let several = options.smooth && options.dlss == Dlss::Off;
     for camera in &cameras {
-        commands.entity(camera).insert(if options.smooth {
-            Msaa::Sample4
-        } else {
-            Msaa::Off
-        });
+        commands
+            .entity(camera)
+            .insert(if several { Msaa::Sample4 } else { Msaa::Off });
     }
     options
         .look

@@ -5,7 +5,7 @@
 use super::colors;
 use super::effects::{Bit, Effects, FIRE};
 use super::icons::{self, Icon, Shape, flag};
-use super::mass::{Copy, Lists, Tint};
+use super::mass::{Copy, Lists, Step, Tint};
 use super::orbital::{
     BOOSTER, CARRIER, CORE, FAIRING, HALF, MODELS, Parts, ROCKET, SIGN_PIXELS, STAGE, UPPER,
     model_of, sign_place,
@@ -91,6 +91,9 @@ struct Release {
     owner: u8,
     sat: Option<(SatKind, Line)>,
     age: f32,
+    /// Where its parts were in the last picture: the stage, both halves of the nose and the satellite. They go along
+    /// with the camera.
+    placed: [Option<Vec3>; 4],
 }
 
 #[derive(Default)]
@@ -110,13 +113,16 @@ struct Brush<'a> {
     over: &'a mut Vec<Icon>,
     dt: f32,
     now: f32,
+    /// How far what is drawn next has come since the last picture.
+    step: Step,
 }
 
 impl Brush<'_> {
     /// `size` is that of the model, whose half height is `half`.
     fn model(&mut self, which: usize, half: f32, copy: Copy, at: Vec3) {
         if let Some(pixels) = self.eye.pixels(at, half) {
-            self.lists[self.parts.models[which][level(pixels)]].push(copy);
+            let model = self.parts.models[which][level(pixels)];
+            self.lists.moving(model, copy, self.step);
         }
     }
 
@@ -234,6 +240,7 @@ impl Launches {
             over,
             dt,
             now,
+            step: Step::default(),
         };
         self.flights.values_mut().for_each(|f| f.flies = false);
         let rockets = state.rounds.iter();
@@ -244,9 +251,10 @@ impl Launches {
                 .or_insert_with(|| Flight::new(battle, round));
             flight.flies = true;
             // As far as it has come since the last picture, however long ago that was.
-            let before = flight.at.y;
+            let before = flight.at;
             flight.at = round.last.lerp(round.at, battle.share);
-            let step = (flight.at.y - before).max(0.0);
+            brush.step = Step::new(flight.at - before, 0.0);
+            let step = (flight.at.y - before.y).max(0.0);
             flight.age += dt;
             let aboard = |phase: Phase| phase == Phase::Climbs(round.number);
             if let Some(sat) = state.orbit.sats.iter().find(|s| aboard(s.phase)) {
@@ -265,12 +273,14 @@ impl Launches {
                     owner: flight.owner,
                     sat: flight.sat.map(|s| (s.1, s.2)),
                     age: 0.0,
+                    placed: [None; 4],
                 });
             } else {
                 flight.breaks(&mut self.pieces);
             }
         }
         self.pieces.retain_mut(|piece| piece.fall(brush));
+        brush.step = Step::default();
         if !self.releases.is_empty() {
             let friends = state.relations.friends[PLAYER as usize];
             let linked = is_linked(state);
@@ -565,6 +575,7 @@ impl Piece {
         self.velocity.y -= 34.0 * dt;
         self.at += self.velocity * dt;
         self.yaw += 0.5 * dt;
+        brush.step = Step::new(self.velocity * dt, 0.5 * dt);
         let grain = brush.eye.grain(self.at);
         let size = (LEAST[1] * 0.5 * grain / 8.0).clamp(1.0, 7.0);
         if self.age > self.lasts {
@@ -607,6 +618,12 @@ impl Piece {
 }
 
 impl Release {
+    /// How far this part has come since the last picture.
+    fn step(&mut self, part: usize, place: Vec3) -> Step {
+        let before = self.placed[part].replace(place).unwrap_or(place);
+        Step::new(place - before, 0.0)
+    }
+
     /// The nose of the rocket opens, the satellite comes out, spreads its wings and leaves along its line. Orbits are
     /// far above the camera, so it is shown between the camera and the pad, where the signs of satellites are. False
     /// when it is over.
@@ -652,8 +669,9 @@ impl Release {
         if size > 0.02 * grain {
             let foot = at - up * px(40.0 + 90.0 * sinks);
             let copy = Copy::new(foot, 0.6, size, tint);
+            brush.step = self.step(0, foot);
             brush.model(CARRIER, px(31.0), copy, foot);
-            for side in [0.0, TAU / 2.0] {
+            for (part, side) in [(1, 0.0), (2, TAU / 2.0)] {
                 let yaw = 0.6 + side;
                 let out = Vec2::from_angle(yaw);
                 let open = smooth(0.15, 2.6, t);
@@ -664,6 +682,7 @@ impl Release {
                     + out.extend(0.0).xzy() * px(105.0) * open;
                 let copy = Copy::new(place, yaw, size, tint);
                 let tip = vec3(lean.x, 0.0, lean.y);
+                brush.step = self.step(part, place);
                 brush.model(FAIRING, px(31.0), copy.leaning(tip), place);
             }
         }
@@ -690,6 +709,7 @@ impl Release {
                 let yaw = way.to_angle() + across + turns * 1.9;
                 let closed = 1.0 - smooth(OPENS[0], OPENS[1], t);
                 let copy = Copy::new(place, yaw, size, tint).folded(closed);
+                brush.step = self.step(3, place);
                 brush.model(which, wide, copy, place);
             }
             if !known && t > LEAVES && left > 0.0 {

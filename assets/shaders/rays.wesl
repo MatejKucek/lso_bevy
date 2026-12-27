@@ -61,15 +61,21 @@ const SAMPLE: vec2<f32> = vec2(0.375, 0.125);
 @if(!SEVERAL)
 const SAMPLE: vec2<f32> = vec2(0.5, 0.5);
 
+// As many pixels are painted. With DLSS that is only a part of the textures.
+fn painted() -> vec2<i32> {
+    return vec2<i32>(view.main_pass_viewport.zw);
+}
+
 fn depth_at(pixel: vec2<i32>) -> f32 {
-    let inside = clamp(pixel, vec2(0), vec2<i32>(textureDimensions(depths)) - 1);
+    let inside = clamp(pixel, vec2(0), min(painted(), vec2<i32>(textureDimensions(depths))) - 1);
     return textureLoad(depths, inside, 0);
 }
 
 // Where one looks through this place of the picture. As long as it takes to get one metre deeper into it.
 fn sight(at: vec2<f32>) -> vec3<f32> {
-    let share = (at - view.viewport.xy) / view.viewport.zw;
-    let clip = vec2(share.x * 2.0 - 1.0, 1.0 - share.y * 2.0);
+    let share = (at - view.main_pass_viewport.xy) / view.main_pass_viewport.zw;
+    // With DLSS each picture is a little shifted.
+    let clip = vec2(share.x * 2.0 - 1.0, 1.0 - share.y * 2.0) + view.clip_from_view[2].xy;
     let way = vec3(clip.x / view.clip_from_view[0][0], clip.y / view.clip_from_view[1][1], -1.0);
     return (view.world_from_view * vec4(way, 0.0)).xyz;
 }
@@ -165,7 +171,7 @@ fn follow(start: vec3<f32>, way: vec3<f32>, most: f32, any: bool) -> RayIntersec
 @compute @workgroup_size(8, 8)
 fn trace(@builtin(global_invocation_id) id: vec3<u32>) {
     let pixel = vec2<i32>(id.xy);
-    if any(id.xy >= textureDimensions(rough_out)) {
+    if any(pixel >= painted()) {
         return;
     }
     if depth_at(pixel) <= 0.0 {
@@ -227,7 +233,7 @@ fn trace(@builtin(global_invocation_id) id: vec3<u32>) {
 @compute @workgroup_size(8, 8)
 fn soften(@builtin(global_invocation_id) id: vec3<u32>) {
     let pixel = vec2<i32>(id.xy);
-    let size = vec2<i32>(textureDimensions(rough));
+    let size = painted();
     if any(pixel >= size) {
         return;
     }
@@ -239,7 +245,7 @@ fn soften(@builtin(global_invocation_id) id: vec3<u32>) {
     let middle = seen_at(pixel);
     let n = facing(pixel, middle);
     // Metres that a pixel covers.
-    let grain = own.w * 2.0 / (view.clip_from_view[1][1] * view.viewport.w);
+    let grain = own.w * 2.0 / (view.clip_from_view[1][1] * view.main_pass_viewport.w);
     let flat = grain * 1.5 + 0.03;
 
     var texels: array<vec4<f32>, 16>;
@@ -329,7 +335,7 @@ fn waves_at(p: vec2<f32>, size: f32, turn: vec2<f32>, speed: f32, much: f32, gra
 @compute @workgroup_size(8, 8)
 fn mirror(@builtin(global_invocation_id) id: vec3<u32>) {
     let pixel = vec2<i32>(id.xy);
-    if any(id.xy >= textureDimensions(mirror_out)) {
+    if any(pixel >= painted()) {
         return;
     }
     textureStore(mirror_out, pixel, vec4(0.0));
@@ -360,7 +366,8 @@ fn mirror(@builtin(global_invocation_id) id: vec3<u32>) {
     }
 
     let v = normalize(way);
-    let grain = deep * length(way) * 2.0 / (view.clip_from_view[1][1] * view.viewport.w) / sqrt(max(-v.y, 0.05));
+    let grain = deep * length(way) * 2.0 / (view.clip_from_view[1][1] * view.main_pass_viewport.w)
+        / sqrt(max(-v.y, 0.05));
     let big = waves_at(p.xz, 173.0, vec2(0.86, 0.51), 4.2, 0.10, grain);
     let middle = waves_at(p.xz, 47.0, vec2(0.55, -0.83), 2.6, 0.14, grain);
     let small = waves_at(p.xz, 13.0, vec2(-0.28, 0.96), 1.5, 0.13, grain);

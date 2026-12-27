@@ -10,6 +10,7 @@
 pub mod build;
 pub mod scene;
 
+use super::dlss::Dlss;
 use super::ground::{self, GroundMaterial};
 use super::mass::{Mass, MassMaterial, Solids};
 use super::trails::TrailMaterial;
@@ -19,6 +20,7 @@ use crate::game::camera::{ON_LAND, Rig};
 use crate::game::menu::Options;
 use crate::game::{Battle, Stage};
 use bevy::asset::{RenderAssetUsages, uuid_handle};
+use bevy::camera::MainPassResolutionOverride;
 use bevy::camera::visibility::RenderLayers;
 use bevy::core_pipeline::prepass::{DepthPrepass, ViewPrepassTextures};
 use bevy::core_pipeline::{Core3d, Core3dSystems};
@@ -193,26 +195,28 @@ fn screen(size: UVec2, format: TextureFormat) -> Image {
 
 /// Makes the choice of the player true: the camera needs the depths of the picture beforehand, and the shadow maps
 /// of the sun have nothing in them.
-fn switch(
+pub(super) fn switch(
     mut commands: Commands,
     mut options: ResMut<Options>,
     able: Res<Able>,
     camera: Single<Entity, With<Rig>>,
     mut suns: Query<(Entity, &mut CascadeShadowConfig), With<DirectionalLight>>,
     fresh: Query<(), Added<DirectionalLight>>,
-    mut had: Local<Option<bool>>,
+    mut had: Local<Option<[bool; 2]>>,
 ) {
     if !able.0 && options.rays != Rays::Off {
         warn!("this graphics card cannot follow rays the way it is done here");
         options.rays = Rays::Off;
     }
     let on = options.rays != Rays::Off;
-    if *had == Some(on) && fresh.is_empty() {
+    // DLSS needs them as well.
+    let depths = on || options.dlss != Dlss::Off;
+    if *had == Some([on, depths]) && fresh.is_empty() {
         return;
     }
-    *had = Some(on);
+    *had = Some([on, depths]);
     let mut camera = commands.entity(*camera);
-    if on {
+    if depths {
         camera.insert(DepthPrepass);
     } else {
         camera.remove::<DepthPrepass>();
@@ -502,7 +506,12 @@ fn things(
 
 /// Builds what rays search, and follows them.
 fn follow(
-    view: ViewQuery<(&ViewUniformOffset, &ViewPrepassTextures, &Msaa)>,
+    view: ViewQuery<(
+        &ViewUniformOffset,
+        &ViewPrepassTextures,
+        &Msaa,
+        Option<&MainPassResolutionOverride>,
+    )>,
     mut scene: ResMut<Scene>,
     mut gpu: ResMut<Gpu>,
     frame: Res<Frame>,
@@ -516,7 +525,7 @@ fn follow(
     assets: Res<AssetServer>,
     mut ctx: RenderContext,
 ) {
-    let (offset, depths, msaa) = view.into_inner();
+    let (offset, depths, msaa, smaller) = view.into_inner();
     if !frame.on() || !scene.ready() {
         return;
     }
@@ -632,7 +641,9 @@ fn follow(
             ),
         ));
     }
+    // With DLSS only a part of the textures is used.
     let size = lit.texture_descriptor.size;
+    let size = smaller.map_or(UVec2::new(size.width, size.height), |s| s.0);
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     for (pipeline, name, group) in jobs {
@@ -647,7 +658,7 @@ fn follow(
         pass.set_bind_group(0, &eye, &[offset.offset]);
         pass.set_bind_group(1, things, &[]);
         pass.set_bind_group(2, &group, &[]);
-        pass.dispatch_workgroups(size.width.div_ceil(8), size.height.div_ceil(8), 1);
+        pass.dispatch_workgroups(size.x.div_ceil(8), size.y.div_ceil(8), 1);
         span.end(&mut pass);
     }
 }

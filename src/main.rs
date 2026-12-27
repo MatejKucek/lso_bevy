@@ -19,6 +19,7 @@ use lso_bevy::game::panel::Grid;
 use lso_bevy::game::presets;
 use lso_bevy::game::select::{Pointer, Selection};
 use lso_bevy::game::{Battle, GamePlugin, PLAYER, Stage};
+use lso_bevy::render::dlss::{self, Dlss};
 use lso_bevy::render::{
     PicturePlugin, film::Look, mass::Mass, models::FOLDER, plugin, rays::Rays, weather::Weather,
 };
@@ -67,8 +68,9 @@ lso_bevy shot <view> <file.png> [seconds] [units] [minutes before]
     anywhere behind it: size:1280x720 for another size, scale:1.25 for larger panels, bare for none,
         yaw:220 and pitch:15 to look another way (degrees), away:200 for the metres to what is looked at,
         look:plain, soft, film or dark, edges:rough for none that are smooth,
-        rays:shadows, sky or all to follow rays, compare:2 to stop the match and take turns twice with and without,
-        compare:2:live to let it go on
+        rays:shadows, sky or all to follow rays, dlss:dlaa, quality, balanced or performance for a picture that is
+        painted smaller, compare:2 to stop the match and take turns twice with and without rays, compare:2:dlss with
+        and without DLSS, compare:2:live to let it go on, pan:0.5 to swing the camera meanwhile (metres per frame)
     with +overcast, +rain, +snow or +fog behind it for other weather
 lso_bevy shot <far|near|low>:<name>[:km[:number]] <file.png> [seconds] [units]   a map from above
 lso_bevy shot menu:<map|slots|players>:<name>[:km[:number[:players]]] <file.png>       a page of the first screen";
@@ -171,6 +173,7 @@ fn play(scenario: Option<Scenario>) {
         present_mode: PresentMode::AutoVsync,
         ..default()
     };
+    dlss::announce(&mut app);
     app.add_plugins(
         DefaultPlugins
             .set(WindowPlugin {
@@ -444,6 +447,7 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
         exit_condition: ExitCondition::DontExit,
         ..default()
     };
+    dlss::announce(&mut app);
     app.add_plugins(
         DefaultPlugins
             .set(window)
@@ -478,6 +482,7 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
     let mut options = app.world_mut().resource_mut::<Options>();
     let rays = flag("rays:").and_then(Rays::find);
     options.rays = rays.unwrap_or_default();
+    options.dlss = flag("dlss:").and_then(Dlss::find).unwrap_or_default();
     options.weather = weather.unwrap_or_default();
     options.scale = larger.unwrap_or(options.scale);
     options.look = look.unwrap_or_default();
@@ -535,7 +540,8 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
     if controls {
         controls::add(&mut app, view.ends_with("sea"));
     } else if let Some(turns) = flag("compare:") {
-        compare::add(&mut app, turns, number(0, 6.0));
+        let pan = flag("pan:").and_then(|n| n.parse().ok()).unwrap_or(0.0);
+        compare::add(&mut app, turns, pan, number(0, 6.0));
     } else {
         app.add_systems(Last, take);
     }

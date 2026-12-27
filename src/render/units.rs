@@ -6,7 +6,7 @@ use super::effects::{Effects, FIRE, SOOT};
 use super::icons::{self, Heap, Icon, Icons, flag};
 use super::launch::Launches;
 use super::looks::{Look, Looks, is_animated};
-use super::mass::{Builder, Copy, Lists, Mass, MassMaterial, Tint, WAY, Way};
+use super::mass::{Builder, Copy, Lists, Mass, MassMaterial, Step, Tint, WAY, Way};
 use super::models::{self, Model};
 use super::orbital;
 use super::puffs::{Puff, Puffs};
@@ -379,7 +379,20 @@ pub struct Traces {
     /// Where each round with a trail was in the last picture, by its number, and how far it had come since its last
     /// cloud; then the same for this picture.
     flown: [HashMap<u32, (Vec3, f32)>; 2],
+    /// Where each satellite was in the last picture.
+    sats: HashMap<u32, Vec3>,
     motion: Motion,
+    /// Tick and share of the last picture.
+    shown: (u32, f32),
+}
+
+impl Traces {
+    /// Ticks that have gone by since the last picture. Whatever moves has gone on by as many of its last steps.
+    fn since(&mut self, tick: u32, share: f32) -> f32 {
+        let before = std::mem::replace(&mut self.shown, (tick, share));
+        let ticks = (i64::from(tick) - i64::from(before.0)) as f32 + share - before.1;
+        ticks.clamp(0.0, 8.0)
+    }
 }
 
 /// What moves the parts of units: how far each has driven, and when each of its weapons has fired.
@@ -601,6 +614,7 @@ pub fn draw(
     traces.motion.clock += dt;
     let state = &battle.snapshot;
     traces.motion.drive(state.tick, &state.units, eye.at);
+    let since = traces.since(state.tick, battle.share);
     let (wrecks, motion) = (&traces.wrecks, &traces.motion);
     let terrain = &*battle.terrain;
     let map = battle.snapshot.map.as_deref();
@@ -610,6 +624,7 @@ pub fn draw(
 
     let (shapes, eye_ref, empty) = (&*shapes, &eye, mass.lists());
     let (empty, chosen, engineers) = (&empty, &selection.units, &*engineers);
+    let follows = mass.follows;
     let (catalog, groups) = (&*catalog, scenery.0.values().collect::<Vec<_>>());
     let made: Vec<(Lists, Heap, Vec<Puff>)> = ComputeTaskPool::get().scope(|scope| {
         for chunk in groups.chunks(24) {
@@ -625,7 +640,7 @@ pub fn draw(
             scope.spawn(async move {
                 let (mut lists, mut soft) = (empty.clone(), Vec::new());
                 for wreck in chunk {
-                    show_wreck(wreck, shapes, eye_ref, &mut lists, &mut soft);
+                    show_wreck(wreck, dt, shapes, eye_ref, &mut lists, &mut soft);
                 }
                 (lists, Heap::default(), soft)
             });
@@ -642,12 +657,14 @@ pub fn draw(
                     let h = &unit.height;
                     let height = h.last + (h.now - h.last) * share;
                     let def = unit.unit.kind.def();
-                    let ground = if def.domain == Domain::Land {
-                        roads::footing(terrain, map, flat)
-                    } else {
-                        terrain.top(flat)
+                    let ground = |flat: Vec2| {
+                        if def.domain == Domain::Land {
+                            roads::footing(terrain, map, flat)
+                        } else {
+                            terrain.top(flat)
+                        }
                     };
-                    let at = vec3(flat.x, ground + height, flat.y);
+                    let at = vec3(flat.x, ground(flat) + height, flat.y);
                     let look = &shapes.looks[unit.unit.kind.index()];
                     let Some(pixels) = eye_ref.pixels(at, look.size) else {
                         continue;
@@ -690,16 +707,30 @@ pub fn draw(
                     );
                     let f = &unit.facing;
                     let body = blend(f.last_body, f.body, share);
+                    // How far it has come and turned since the last picture.
+                    let (went, turned) = if follows {
+                        let way = (unit.at - unit.last) * since;
+                        let rise = ground(flat) - ground(flat - way) + (h.now - h.last) * since;
+                        let turned = blend(0.0, f.body - f.last_body, since);
+                        (vec3(way.x, rise, way.y), turned)
+                    } else {
+                        (Vec3::ZERO, 0.0)
+                    };
+                    let step = if follows {
+                        Step::new(went, turned)
+                    } else {
+                        Step::default()
+                    };
                     let copy = Copy::new(at, body, size, tint);
                     let model = shapes.levels[look.body];
                     if falls {
                         let place = at + Vec3::Y * 5.5 * size;
                         let canopy = CANOPY_SIZE * size;
                         let canopy = Copy::new(place, body, canopy, Tint::new(CANOPY, 0.0));
-                        lists[shapes.canopy].push(canopy);
+                        lists.moving(shapes.canopy, canopy, step);
                     }
                     if level == BOX {
-                        lists[model[level]].push(copy);
+                        lists.moving(model[level], copy, step);
                     } else if look.person {
                         let phase = (unit.id.index_u32() % 97) as f32 * 0.13;
                         let (a, b, mix) = if falls {
@@ -713,7 +744,7 @@ pub fn draw(
                         } else {
                             IDLE.at(now + phase)
                         };
-                        lists[model[level]].push(copy.posed(a, b, mix));
+                        lists.moving(model[level], copy.posed(a, b, mix), step);
                     } else {
                         let normal = if def.domain == Domain::Air {
                             leaning(body, unit.air.tilt(share))
@@ -730,14 +761,21 @@ pub fn draw(
                             let (a, b, mix) = SPIN.at(now + unit.id.index_u32() as f32 * 0.03);
                             copy = copy.posed(a, b, mix);
                         }
-                        lists[model[level]].push(copy);
+                        lists.moving(model[level], copy, step);
                         for (slot, mount) in look.mounts.iter().enumerate() {
                             let Some(mount) = mount else { continue };
-                            let seat = at + on(normal, body, mount.seat) * size;
+                            let seat = on(normal, body, mount.seat) * size;
                             let yaw = blend(f.last_turret, f.turret, share);
-                            let turret = Copy::new(seat, yaw, size, tint).leaning(normal);
+                            let turret = Copy::new(at + seat, yaw, size, tint).leaning(normal);
                             let turret = motion.pose(turret, unit.id, Some(slot), share, false);
-                            lists[shapes.levels[mount.model][level]].push(turret);
+                            let step = if follows {
+                                let before = on(normal, body - turned, mount.seat) * size;
+                                let turned = blend(0.0, f.turret - f.last_turret, since);
+                                Step::new(went + seat - before, turned)
+                            } else {
+                                step
+                            };
+                            lists.moving(shapes.levels[mount.model][level], turret, step);
                         }
                     }
                     if unit.cargo > 0 && level < BOX {
@@ -748,12 +786,8 @@ pub fn draw(
                         };
                         let color = CARGO[unit.cargo.min(ORE) as usize - 1];
                         let place = at + on(Vec3::Y, body, seat) * size;
-                        lists[shapes.cargo].push(Copy::new(
-                            place,
-                            body,
-                            half * size,
-                            Tint::new(color, 0.0),
-                        ));
+                        let cargo = Copy::new(place, body, half * size, Tint::new(color, 0.0));
+                        lists.moving(shapes.cargo, cargo, step);
                     }
                     if picked {
                         let left = f32::from(unit.health) / 255.0;
@@ -765,7 +799,7 @@ pub fn draw(
                             radius,
                             Tint::new(shade, 0.12),
                         );
-                        lists[shapes.ring].push(ring.leaning(terrain.normal(flat)));
+                        lists.moving(shapes.ring, ring.leaning(terrain.normal(flat)), step);
                     }
                     let above = at + Vec3::Y * (look.size * 1.1 + 0.6);
                     if unit.unit.owner == PLAYER
@@ -814,16 +848,20 @@ pub fn draw(
         streak: shapes.streak,
     };
     let Traces {
-        effects, launches, ..
+        effects,
+        launches,
+        sats,
+        ..
     } = &mut *traces;
-    let chosen = space.chosen;
+    let chosen = (space.chosen, sats);
     sky.show(battle, now, chosen, &eye, &mut extra, effects, &mut over);
     let times = (dt, now);
     launches.show(battle, &sky, times, &eye, &mut extra, effects, &mut over);
     traces.flown.swap(0, 1);
     traces.flown[1].clear();
     for round in rounds.filter(shown) {
-        show_round(round, share, shapes, &eye, &mut traces, &mut extra);
+        let shares = (share, since);
+        show_round(round, shares, shapes, &eye, &mut traces, &mut extra);
     }
     let mines = battle.snapshot.arms.mines.iter();
     for mine in mines.filter(|m| m.known & friends != 0) {
@@ -1004,7 +1042,7 @@ impl Traces {
 /// A round on its way, with its trail of smoke.
 fn show_round(
     round: &RoundView,
-    share: f32,
+    (share, since): (f32, f32),
     shapes: &Shapes,
     eye: &Eye,
     traces: &mut Traces,
@@ -1031,7 +1069,9 @@ fn show_round(
     let size = (1.6 / pixels).clamp(1.0, 6.0);
     let glow = if level == BOX { 0.35 } else { 0.0 };
     let tint = Tint::new(colors::of(round.owner as usize), glow);
-    lists[shapes.rounds[k][level]].push(Copy::new(at, flat.to_angle(), size, tint).leaning(up));
+    let copy = Copy::new(at, flat.to_angle(), size, tint).leaning(up);
+    let step = Step::new((round.at - round.last) * since, 0.0);
+    lists.moving(shapes.rounds[k][level], copy, step);
     if burns && pixels > 0.25 {
         // Several ticks may have passed since then. A number of an earlier match is far off.
         let most = round.last.distance(round.at) * 20.0;
@@ -1095,7 +1135,27 @@ fn show_traces(traces: &mut Traces, dt: f32, eye: &Eye) {
     });
 }
 
-fn show_wreck(w: &Wreck, shapes: &Shapes, eye: &Eye, lists: &mut Lists, soft: &mut Vec<Puff>) {
+impl Wreck {
+    /// How far above the ground it is at this age: ships go down where they are, and what was in the air falls.
+    fn rise(&self, size: f32, age: f32) -> f32 {
+        let sunk = if self.kind.sails() {
+            (age / 9.0).powi(2) * size
+        } else {
+            ((age - WRECK_STAYS + 5.0) / 5.0).max(0.0) * size
+        };
+        (self.height - 4.9 * age * age).max(0.0) - sunk
+    }
+}
+
+/// `dt` is the time since the last picture.
+fn show_wreck(
+    w: &Wreck,
+    dt: f32,
+    shapes: &Shapes,
+    eye: &Eye,
+    lists: &mut Lists,
+    soft: &mut Vec<Puff>,
+) {
     let look = &shapes.looks[w.kind.index()];
     let model = shapes.levels[look.body];
     if let Some(pixels) = eye.pixels(w.at, look.size) {
@@ -1103,23 +1163,21 @@ fn show_wreck(w: &Wreck, shapes: &Shapes, eye: &Eye, lists: &mut Lists, soft: &m
             .iter()
             .position(|p| pixels > *p)
             .unwrap_or(LEVELS - 1);
-        // Ships go down where they are, and what was in the air falls.
-        let sunk = if w.kind.sails() {
-            (w.age / 9.0).powi(2) * look.size
-        } else {
-            ((w.age - WRECK_STAYS + 5.0) / 5.0).max(0.0) * look.size
-        };
-        let falls = (w.height - 4.9 * w.age * w.age).max(0.0);
-        let at = w.at + Vec3::Y * (falls - sunk);
+        let rise = w.rise(look.size, w.age);
+        let at = w.at + Vec3::Y * rise;
+        let before = w.rise(look.size, (w.age - dt).max(0.0));
+        let step = Step::new(Vec3::Y * (rise - before), 0.0);
         if w.kind.is_person() {
             if level == BOX {
                 return;
             }
             let (a, b, mix) = DEATH.once(w.age);
             let tint = Tint::new(colors::of(w.owner as usize) * 0.4, 0.0);
-            lists[model[level]].push(Copy::new(at, w.yaw, 1.0, tint).posed(a, b, mix));
+            let copy = Copy::new(at, w.yaw, 1.0, tint).posed(a, b, mix);
+            lists.moving(model[level], copy, step);
         } else {
-            lists[model[level]].push(Copy::new(at, w.yaw, 1.0, Tint::BURNT));
+            let copy = Copy::new(at, w.yaw, 1.0, Tint::BURNT);
+            lists.moving(model[level], copy, step);
             // Over every third a column of smoke, thinner with time.
             let puffs = if w.at.x.to_bits().is_multiple_of(3) && pixels > 2.0 {
                 12
@@ -1145,5 +1203,25 @@ fn show_wreck(w: &Wreck, shapes: &Shapes, eye: &Eye, lists: &mut Lists, soft: &m
                 soft.push(Puff::new(from + drift, size, SOOT, cover, 0.0, turn).worn(t * 0.8));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The picture goes on by the clock, whether a tick comes early, late or not at all.
+    #[test]
+    fn ticks_since_the_last_picture() {
+        let mut traces = Traces {
+            shown: (10, 0.5),
+            ..default()
+        };
+        assert_eq!(traces.since(10, 0.75), 0.25);
+        assert_eq!(traces.since(10, 0.75), 0.0);
+        assert_eq!(traces.since(11, -0.25), 0.0);
+        assert_eq!(traces.since(13, 0.25), 2.5);
+        // Another match has begun.
+        assert_eq!(traces.since(1, 0.0), 0.0);
     }
 }

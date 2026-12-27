@@ -355,7 +355,7 @@ pub fn unseen(
     });
     let all = found
         .into_iter()
-        .flat_map(|lists| lists.into_iter().enumerate());
+        .flat_map(|lists| lists.into_copies().into_iter().enumerate());
     all.filter(|(_, list)| !list.is_empty()).collect()
 }
 

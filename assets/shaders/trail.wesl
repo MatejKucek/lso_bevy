@@ -8,7 +8,7 @@ import bevy_pbr::render::{
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
     view_transformations::position_world_to_clip,
 };
-import super::air::{air, noise, seen, weathered, SNOW, TIME};
+import super::air::{air, full_size, noise, seen, weathered, SNOW, TIME};
 import super::lit::lit_at;
 
 struct Strip {
@@ -69,6 +69,7 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     var pbr_input = pbr_input_from_standard_material(in, is_front);
+    pbr_input.frag_coord = full_size(in.position);
     let p = in.world_position.xyz;
     let age = max(in.color.y, 0.0);
     let aside = abs(in.uv.x);
