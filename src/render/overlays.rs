@@ -164,7 +164,7 @@ pub fn survey(
                 let hostile = |owner: u8| enemies >> owner & 1 != 0;
                 for unit in state.units.iter().filter(|u| hostile(u.unit.owner)) {
                     // Radar tells where something is, not what it is.
-                    if unit.seen.eyes & friends != 0 {
+                    if unit.seen {
                         for weapon in unit.unit.kind.def().armed() {
                             arms(weapon, unit.at, &mut low, &mut high);
                         }
@@ -299,7 +299,7 @@ fn front(state: &Snapshot, terrain: &Terrain, lines: &mut Vec<(Vec3, Vec3, Color
         }
     }
     for unit in state.units.iter().filter(|u| u.unit.kind.fights()) {
-        if (unit.seen.eyes | unit.seen.found) & friends != 0 {
+        if unit.known() {
             stands((unit.at / side).as_ivec2(), unit.unit.owner);
         }
     }

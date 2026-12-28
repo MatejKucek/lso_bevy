@@ -1,12 +1,13 @@
 //! Keeps bodies apart. Ports `PushSystem.cs`: a hashed grid with one layer for people and one for vehicles, a
 //! few Jacobi passes, and bodies at rest that cost nothing until somebody touches them.
 //!
-//! The result does not depend on the number of threads: every pass reads the positions of the pass before.
+//! The result does not depend on the number of threads: every pass reads the positions of the pass before, and the
+//! bodies of a bucket are in the order of their rows, whoever has put them there.
 
 use crate::nav::NavMap;
 use bevy::math::{IVec2, Vec2};
 use rayon::prelude::*;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 
 const PASSES: usize = 4;
 /// Overlap that is left alone, in metres.
@@ -32,6 +33,8 @@ const SMALL: f32 = 0.75;
 /// Cells of a layer, along a side. Farther cells share a bucket, which only costs a distance test.
 const WRAP: i32 = 512;
 const BUCKETS: usize = (WRAP * WRAP) as usize;
+/// Buckets, and bodies, that one thread takes at a time.
+const BLOCK: usize = 2048;
 /// Ships and aircraft are not on the ground and keep their distance in their own way.
 const ELSEWHERE: u32 = u32::MAX;
 
@@ -51,15 +54,19 @@ struct Body {
 struct Layer {
     cell: f32,
     /// Bodies of bucket `b`: `start[b]..start[b + 1]`.
-    start: Vec<u32>,
+    start: Vec<AtomicU32>,
 }
 
 impl Layer {
     fn new(cell: f32) -> Self {
         Self {
             cell,
-            start: vec![0; BUCKETS + 1],
+            start: zeros(BUCKETS + 1),
         }
+    }
+
+    fn start(&self, bucket: usize) -> usize {
+        self.start[bucket].load(Relaxed) as usize
     }
 
     fn cell_of(&self, p: Vec2) -> IVec2 {
@@ -78,9 +85,8 @@ impl Layer {
         for y in lo.y..=hi.y {
             let row = ((y & (WRAP - 1)) * WRAP) as usize;
             let (first, last) = ((lo.x & (WRAP - 1)) as usize, (hi.x & (WRAP - 1)) as usize);
-            let mut run = |from: usize, to: usize| {
-                visit(self.start[row + from] as usize..self.start[row + to + 1] as usize)
-            };
+            let mut run =
+                |from: usize, to: usize| visit(self.start(row + from)..self.start(row + to + 1));
             let go_on = if first <= last {
                 run(first, last)
             } else {
@@ -111,17 +117,50 @@ struct Moved {
     flags: u8,
 }
 
+fn zeros(count: usize) -> Vec<AtomicU32> {
+    std::iter::repeat_with(AtomicU32::default)
+        .take(count)
+        .collect()
+}
+
 pub struct Push {
     layers: [Layer; 2],
     bucket: Vec<u32>,
+    /// The row of each body, and the body of each row.
+    order: Vec<AtomicU32>,
+    place: Vec<AtomicU32>,
     /// Sorted by bucket: people first, then vehicles.
     body: Vec<Body>,
     velocity: Vec<Vec2>,
     awake: Vec<bool>,
     wake: Vec<AtomicBool>,
+    /// Contact flags of each body.
+    touched: Vec<u8>,
     active: Vec<u32>,
+    still_active: Vec<u32>,
     moved: Vec<Moved>,
     pub awake_count: usize,
+}
+
+/// The bodies of a few buckets, for the thread that fills them in.
+struct Block<'a> {
+    layer: &'a Layer,
+    buckets: std::ops::Range<usize>,
+    /// The number of its first body.
+    first: usize,
+    order: &'a mut [AtomicU32],
+    body: &'a mut [Body],
+    velocity: &'a mut [Vec2],
+    awake: &'a mut [bool],
+    wake: &'a mut [AtomicBool],
+    touched: &'a mut [u8],
+}
+
+/// Cuts the first `count` off what is left.
+fn cut<'a, T>(rest: &mut &'a mut [T], count: usize) -> &'a mut [T] {
+    let (first, others) = std::mem::take(rest).split_at_mut(count);
+    *rest = others;
+    first
 }
 
 impl Default for Push {
@@ -130,11 +169,15 @@ impl Default for Push {
             // A cell holds the widest pair of its layer: 2 × 0.75 and 2 × 4 metres.
             layers: [Layer::new(1.5), Layer::new(8.0)],
             bucket: Vec::new(),
+            order: Vec::new(),
+            place: Vec::new(),
             body: Vec::new(),
             velocity: Vec::new(),
             awake: Vec::new(),
             wake: Vec::new(),
+            touched: Vec::new(),
             active: Vec::new(),
+            still_active: Vec::new(),
             moved: Vec::new(),
             awake_count: 0,
         }
@@ -146,19 +189,22 @@ impl Push {
         self.sort(&input);
         let Self {
             layers,
+            bucket,
+            place,
             body,
             velocity,
             awake,
             wake,
+            touched,
             active,
+            still_active,
             moved,
             ..
         } = self;
-        let count = body.len();
         active.clear();
-        active.extend((0..count as u32).filter(|i| awake[*i as usize]));
+        let all = (0..body.len() as u32).into_par_iter().with_min_len(4096);
+        active.par_extend(all.filter(|i| awake[*i as usize]));
         self.awake_count = active.len();
-        input.contact.fill(crate::sim::Contact(0));
 
         for pass in 0..PASSES {
             if active.is_empty() {
@@ -174,40 +220,60 @@ impl Push {
                 dt: input.dt,
                 first: pass == 0,
             };
-            moved.clear();
-            moved.resize(active.len(), Moved::default());
-            moved
-                .par_iter_mut()
-                .zip(active.par_iter())
+            active
+                .par_iter()
                 .with_min_len(512)
-                .for_each(|(out, i)| *out = world.solve(*i as usize));
-            let mut kept = 0;
-            for k in 0..active.len() {
-                let i = active[k];
-                let Moved { at, flags } = moved[k];
-                if flags != 0 {
-                    let b = &mut body[i as usize];
-                    b.at = at;
-                    input.contact[b.row as usize].0 |= flags;
-                    active[kept] = i;
-                    kept += 1;
-                }
-            }
-            active.truncate(kept);
+                .map(|i| world.solve(*i as usize))
+                .collect_into_vec(moved);
+            // The active ones are in order, so each part of them has a part of the bodies to itself.
+            let (mut bodies, mut flags) = (&mut body[..], &mut touched[..]);
+            let mut first = 0;
+            let parts: Vec<_> = active
+                .chunks(BLOCK)
+                .zip(moved.chunks(BLOCK))
+                .map(|(who, moved)| {
+                    let from = first;
+                    first = who[who.len() - 1] as usize + 1;
+                    let own = cut(&mut bodies, first - from);
+                    (from, who, moved, own, cut(&mut flags, first - from))
+                })
+                .collect();
+            still_active.clear();
+            still_active.par_extend(parts.into_par_iter().flat_map_iter(
+                |(from, who, moved, body, touched)| {
+                    who.iter().zip(moved).filter_map(move |(i, moved)| {
+                        if moved.flags == 0 {
+                            return None;
+                        }
+                        let own = *i as usize - from;
+                        body[own].at = moved.at;
+                        touched[own] |= moved.flags;
+                        Some(*i)
+                    })
+                },
+            ));
+            std::mem::swap(active, still_active);
         }
 
-        for (i, b) in body.iter().enumerate() {
-            let row = b.row as usize;
-            let resting = velocity[i] == Vec2::ZERO;
-            if awake[i] {
-                input.at[row].0 = b.at;
-                // At rest and nothing touches it: it sleeps until somebody does.
-                input.asleep[row].0 = resting && input.contact[row].0 == 0;
-            }
-            if wake[i].load(Relaxed) {
-                input.asleep[row].0 = false;
-            }
-        }
+        (input.at, input.asleep, input.contact, bucket, place)
+            .into_par_iter()
+            .with_min_len(4096)
+            .for_each(|(at, asleep, contact, bucket, place)| {
+                contact.0 = 0;
+                if *bucket == ELSEWHERE {
+                    return;
+                }
+                let i = *place.get_mut() as usize;
+                contact.0 = touched[i];
+                if awake[i] {
+                    at.0 = body[i].at;
+                    // At rest and nothing touches it: it sleeps until somebody does.
+                    asleep.0 = velocity[i] == Vec2::ZERO && touched[i] == 0;
+                }
+                if wake[i].load(Relaxed) {
+                    asleep.0 = false;
+                }
+            });
     }
 
     /// Counting sort of all bodies into the buckets of their layer.
@@ -232,43 +298,112 @@ impl Push {
                 let own = layers[usize::from(big)].bucket(input.at[row].0) as u32;
                 *bucket = own | u32::from(big) << 31;
             });
-        for layer in &mut self.layers {
-            layer.start.fill(0);
-        }
-        for bucket in self.bucket.iter().filter(|b| **b != ELSEWHERE) {
-            self.layers[(bucket >> 31) as usize].start[(bucket & !(1 << 31)) as usize] += 1;
-        }
-        let mut total = 0;
-        for layer in &mut self.layers {
-            for start in &mut layer.start {
-                total += *start;
-                *start = total;
-            }
-        }
-        let bodies = total as usize;
+        let bodies = self.count();
+        self.order.resize_with(bodies, AtomicU32::default);
+        self.place.resize_with(count, AtomicU32::default);
+        // Every start ends up at the first body of its bucket. Who comes where in it is a matter of chance for now.
+        let all = self.bucket.par_iter().with_min_len(4096).enumerate();
+        all.filter(|(_, b)| **b != ELSEWHERE)
+            .for_each(|(row, bucket)| {
+                let start = &self.layers[(bucket >> 31) as usize].start;
+                let end = start[(bucket & !(1 << 31)) as usize].fetch_sub(1, Relaxed);
+                self.order[end as usize - 1].store(row as u32, Relaxed);
+            });
+
         self.body.resize(bodies, Body::default());
         self.velocity.resize(bodies, Vec2::ZERO);
         self.awake.resize(bodies, false);
         self.wake.resize_with(bodies, AtomicBool::default);
-        // Backwards, so that every start ends up at the first body of its bucket and the order of rows stays.
-        for row in (0..count).rev() {
-            let bucket = self.bucket[row];
-            if bucket == ELSEWHERE {
-                continue;
+        self.touched.resize(bodies, 0);
+        let place = std::mem::take(&mut self.place);
+        self.blocks().into_par_iter().for_each(|block| {
+            let Block { first, order, .. } = block;
+            for bucket in block.buckets {
+                let from = block.layer.start(bucket) - first;
+                let to = block.layer.start(bucket + 1) - first;
+                if to - from > 1 {
+                    order[from..to].sort_unstable_by_key(|row| row.load(Relaxed));
+                }
             }
-            let start =
-                &mut self.layers[(bucket >> 31) as usize].start[(bucket & !(1 << 31)) as usize];
-            *start -= 1;
-            let i = *start as usize;
-            self.body[i] = Body {
-                at: input.at[row].0,
-                radius: input.radius[row].0,
-                row: row as u32,
-            };
-            self.velocity[i] = input.velocity[row].0;
-            self.awake[i] = !input.asleep[row].0 || input.velocity[row].0 != Vec2::ZERO;
-            *self.wake[i].get_mut() = false;
+            for (i, row) in order.iter_mut().enumerate() {
+                let row = *row.get_mut();
+                place[row as usize].store((first + i) as u32, Relaxed);
+                let row = row as usize;
+                block.body[i] = Body {
+                    at: input.at[row].0,
+                    radius: input.radius[row].0,
+                    row: row as u32,
+                };
+                block.velocity[i] = input.velocity[row].0;
+                block.awake[i] = !input.asleep[row].0 || input.velocity[row].0 != Vec2::ZERO;
+                *block.wake[i].get_mut() = false;
+                block.touched[i] = 0;
+            }
+        });
+        self.place = place;
+    }
+
+    /// Lets every start be the end of its bucket, and says how many bodies there are.
+    fn count(&mut self) -> usize {
+        for layer in &mut self.layers {
+            let blocks = layer.start.par_chunks_mut(BLOCK).with_min_len(16);
+            blocks.for_each(|block| block.fill_with(AtomicU32::default));
         }
+        let all = self.bucket.par_iter().with_min_len(4096);
+        all.filter(|b| **b != ELSEWHERE).for_each(|bucket| {
+            let start = &self.layers[(bucket >> 31) as usize].start;
+            start[(bucket & !(1 << 31)) as usize].fetch_add(1, Relaxed);
+        });
+        let mut total = 0;
+        for layer in &mut self.layers {
+            let blocks = layer.start.par_chunks_mut(BLOCK).with_min_len(16);
+            let mut sums: Vec<u32> = Vec::new();
+            let sum = |block: &mut [AtomicU32]| block.iter_mut().map(|s| *s.get_mut()).sum();
+            blocks.map(sum).collect_into_vec(&mut sums);
+            for sum in &mut sums {
+                total += std::mem::replace(sum, total);
+            }
+            let blocks = layer.start.par_chunks_mut(BLOCK).with_min_len(16);
+            blocks.zip(sums).for_each(|(block, mut end)| {
+                for start in block {
+                    end += *start.get_mut();
+                    *start.get_mut() = end;
+                }
+            });
+        }
+        total as usize
+    }
+
+    /// Parts of the bodies that end where a bucket ends.
+    fn blocks(&mut self) -> Vec<Block<'_>> {
+        let mut order = &mut self.order[..];
+        let mut body = &mut self.body[..];
+        let mut velocity = &mut self.velocity[..];
+        let mut awake = &mut self.awake[..];
+        let mut wake = &mut self.wake[..];
+        let mut touched = &mut self.touched[..];
+        let mut list = Vec::with_capacity(2 * BUCKETS / BLOCK);
+        for layer in &self.layers {
+            for from in (0..BUCKETS).step_by(BLOCK) {
+                let first = layer.start(from);
+                let count = layer.start(from + BLOCK) - first;
+                if count == 0 {
+                    continue;
+                }
+                list.push(Block {
+                    layer,
+                    buckets: from..from + BLOCK,
+                    first,
+                    order: cut(&mut order, count),
+                    body: cut(&mut body, count),
+                    velocity: cut(&mut velocity, count),
+                    awake: cut(&mut awake, count),
+                    wake: cut(&mut wake, count),
+                    touched: cut(&mut touched, count),
+                });
+            }
+        }
+        list
     }
 
     /// Rows of the bodies whose middle is within `reach` of `p`. Positions are those of the last tick.
@@ -473,4 +608,153 @@ pub fn slide(map: &NavMap, from: Vec2, way: Vec2) -> Vec2 {
         return Vec2::new(from.x, to.y);
     }
     from
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sim::units::UnitKind;
+    use crate::sim::{Asleep, Contact, Height, Pos, Radius, Unit, Vel};
+
+    /// People and vehicles in heaps and far from each other, some asleep, some in the air, some inside of a house.
+    struct Crowd {
+        unit: Vec<Unit>,
+        height: Vec<Height>,
+        at: Vec<Pos>,
+        velocity: Vec<Vel>,
+        radius: Vec<Radius>,
+        asleep: Vec<Asleep>,
+        contact: Vec<Contact>,
+    }
+
+    impl Crowd {
+        fn new(count: usize) -> Self {
+            let mut dice = 1u32;
+            let mut roll = move |most: f32| {
+                dice = dice.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (dice >> 8) as f32 / (1 << 24) as f32 * most
+            };
+            let mut crowd = Self {
+                unit: vec![
+                    Unit {
+                        kind: UnitKind::TANK,
+                        owner: 0
+                    };
+                    count
+                ],
+                height: vec![Height::default(); count],
+                at: Vec::new(),
+                velocity: Vec::new(),
+                radius: Vec::new(),
+                asleep: Vec::new(),
+                contact: vec![Contact(7); count],
+            };
+            for i in 0..count {
+                let wide = if i % 3 == 0 { 60.0 } else { 1900.0 };
+                crowd.at.push(Pos(Vec2::new(roll(wide), roll(wide)) + 40.0));
+                let still = roll(1.0) < 0.5;
+                let way = Vec2::new(roll(8.0) - 4.0, roll(8.0) - 4.0);
+                crowd
+                    .velocity
+                    .push(Vel(if still { Vec2::ZERO } else { way }));
+                crowd.asleep.push(Asleep(still && roll(1.0) < 0.5));
+                let inside = i % 50 == 7;
+                let radius = if roll(1.0) < 0.6 {
+                    0.4
+                } else {
+                    1.0 + roll(2.5)
+                };
+                crowd.radius.push(Radius(if inside { 0.0 } else { radius }));
+                if i % 50 == 9 {
+                    crowd.height[i].now = 30.0;
+                }
+            }
+            crowd
+        }
+
+        fn input(&mut self) -> Input<'_> {
+            Input {
+                unit: &self.unit,
+                height: &self.height,
+                at: &mut self.at,
+                velocity: &self.velocity,
+                radius: &self.radius,
+                asleep: &mut self.asleep,
+                contact: &mut self.contact,
+                dt: 0.05,
+            }
+        }
+    }
+
+    fn on<R: Send>(threads: usize, job: impl FnOnce() -> R + Send) -> R {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(threads);
+        pool.build().unwrap().install(job)
+    }
+
+    /// Everybody is in the bucket of his place, and in each bucket in the order of the table, as if one thread had
+    /// put them there one after the other.
+    #[test]
+    fn bodies_are_sorted_as_by_one_thread() {
+        let mut crowd = Crowd::new(30_000);
+        let mut push = Push::default();
+        // The second time, there is something left from the first.
+        for count in [30_000, 20_000] {
+            crowd.unit.truncate(count);
+            crowd.height.truncate(count);
+            crowd.at.truncate(count);
+            crowd.velocity.truncate(count);
+            crowd.radius.truncate(count);
+            crowd.asleep.truncate(count);
+            crowd.contact.truncate(count);
+            on(8, || push.sort(&crowd.input()));
+            let there = |row: &usize| crowd.radius[*row].0 > 0.0 && crowd.height[*row].now == 0.0;
+            let mut rows: Vec<usize> = (0..count).filter(there).collect();
+            let bucket = |row: usize| {
+                let big = crowd.radius[row].0 > SMALL;
+                (big, push.layers[usize::from(big)].bucket(crowd.at[row].0))
+            };
+            rows.sort_by_key(|row| bucket(*row));
+            let sorted: Vec<usize> = push.body.iter().map(|b| b.row as usize).collect();
+            assert!(sorted == rows);
+            for (i, row) in rows.iter().enumerate() {
+                let (big, bucket) = bucket(*row);
+                let layer = &push.layers[usize::from(big)];
+                assert!((layer.start(bucket)..layer.start(bucket + 1)).contains(&i));
+                assert_eq!(push.place[*row].load(Relaxed) as usize, i);
+                assert_eq!(push.body[i].at, crowd.at[*row].0);
+                assert_eq!(push.velocity[i], crowd.velocity[*row].0);
+            }
+        }
+    }
+
+    /// However many threads there are, everybody ends up in the very same place.
+    #[test]
+    fn threads_do_not_change_the_result() {
+        let map = crate::sim::Land::new(
+            std::sync::Arc::new(crate::sim::terrain::Terrain::flat(IVec2::splat(16))),
+            Vec::new(),
+        )
+        .map(IVec2::splat(16));
+        let after = |threads: usize| {
+            let (mut crowd, mut push) = (Crowd::new(20_000), Push::default());
+            on(threads, || {
+                for _ in 0..5 {
+                    push.step(&map, crowd.input());
+                }
+            });
+            let place = crowd.at.iter().map(|p| p.0.to_array().map(f32::to_bits));
+            let rest = crowd.asleep.iter().zip(&crowd.contact);
+            let all: Vec<_> = place.zip(rest.map(|(a, c)| (a.0, c.0))).collect();
+            (all, push.awake_count)
+        };
+        let first = after(1);
+        assert!(
+            first
+                .0
+                .iter()
+                .any(|(_, (_, touched))| touched & TOUCHED != 0)
+        );
+        assert!(first == after(3));
+        assert!(first == after(8));
+    }
 }

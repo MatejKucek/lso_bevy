@@ -230,11 +230,10 @@ pub fn draw(
         draw_land(&battle, map);
         return;
     }
-    let friends = state.relations.friends[PLAYER as usize];
     let colors: [_; OWNERS] = std::array::from_fn(|owner| shine(owner, 1.25));
     let share = |part: usize| state.units.len() * part / (PARTS - 1);
     for u in &state.units[share(map.part - 1)..share(map.part)] {
-        if (u.seen.eyes | u.seen.found) & friends != 0 {
+        if u.known() {
             let half = if u.unit.kind.is_person() { 0.5 } else { 0.8 };
             let color = colors[u.unit.owner as usize];
             block(&mut map.paper, fit.pixel(u.at), Vec2::splat(half), color);

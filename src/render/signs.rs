@@ -103,7 +103,7 @@ pub fn show(unit: &UnitView, engineers: &Engineers, spot: Vec2, heap: &mut Heap)
     if unit.stance == Stance::Hold {
         add(FIRST + 4, QUIET, 0);
     }
-    if unit.seen.hidden || kind.sails() && unit.height.now < -2.0 {
+    if unit.hidden || kind.sails() && unit.height.now < -2.0 {
         add(FIRST + 5, HIDDEN, 0);
     }
     if unit.health < 255

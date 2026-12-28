@@ -58,7 +58,11 @@ pub struct UnitView {
     pub cargo: u8,
     /// Heads aboard.
     pub aboard: u16,
-    pub seen: Seen,
+    /// The player's side sees it with eyes, or has found it with radar or sonar.
+    pub seen: bool,
+    pub found: bool,
+    /// It lies in ambush.
+    pub hidden: bool,
     pub stance: Stance,
     pub rank: u8,
     pub ammo: [Ammo; SLOTS],
@@ -79,6 +83,11 @@ pub struct AirView {
 const TILT: f32 = 1e4;
 
 impl UnitView {
+    /// The player's side knows where it is.
+    pub fn known(&self) -> bool {
+        self.seen || self.found
+    }
+
     /// Where it is to be seen, and clicked on.
     pub fn place(&self, terrain: &Terrain) -> Vec3 {
         let ground = if self.unit.kind.walks() {
@@ -111,6 +120,8 @@ pub struct Snapshot {
     pub buildings: Vec<(Entity, Building, f32)>,
     pub stats: Stats,
     pub timing: Timing,
+    /// How long it took to make this snapshot, which comes on top of the tick.
+    pub filling: Timing,
     pub nav_waiting: u32,
     pub map: Option<Arc<NavMap>>,
     pub sea: Option<Arc<NavMap>>,
@@ -407,6 +418,7 @@ fn publish(sim: &mut Sim, shared: &Mutex<Shared>, supply: bool) {
 }
 
 fn fill(next: &mut Snapshot, world: &mut World) {
+    next.filling.begin();
     let mut units = world.query::<(
         Entity,
         &Prev,
@@ -423,6 +435,7 @@ fn fill(next: &mut Snapshot, world: &mut World) {
     )>();
     next.units.clear();
     let powers = world.resource::<Powers>();
+    let friends = world.resource::<Relations>().friends[PLAYER as usize];
     if let Some(columns) = units.query(world).contiguous_iter().unwrap().next() {
         columns
             .into_par_iter()
@@ -436,7 +449,9 @@ fn fill(next: &mut Snapshot, world: &mut World) {
                         at: at.0,
                         height: flight.lifted(*height),
                         facing: *facing,
-                        seen: *seen,
+                        seen: seen.eyes & friends != 0,
+                        found: seen.found & friends != 0,
+                        hidden: seen.hidden,
                         unit: *unit,
                         health: (health.0 as f32 / full * 255.0).clamp(1.0, 255.0) as u8,
                         moving: last.0.distance_squared(at.0) > 1e-4,
@@ -473,13 +488,14 @@ fn fill(next: &mut Snapshot, world: &mut World) {
             }
         }
     }
+    next.filling.end("view units");
     next.rounds.clear();
     let rounds = &world.resource::<Rounds>().all;
     next.rounds.extend(rounds.iter().map(RoundView::from));
     let vision = world.resource::<Vision>();
     next.relations = *world.resource::<Relations>();
-    let friends = next.relations.friends[PLAYER as usize];
     next.fog.follow(vision, friends, next.tick);
+    next.filling.end("view fog");
     let mut buildings = world.query::<(Entity, &Building, &Health)>();
     next.buildings.clear();
     let powers = world.resource::<Powers>();
@@ -488,6 +504,7 @@ fn fill(next: &mut Snapshot, world: &mut World) {
             let full = powers.walls(building.kind, building.owner) as f32;
             (id, *building, health.0 as f32 / full)
         }));
+    next.filling.end("view buildings");
     next.stats = world.resource::<Stats>().clone();
     next.timing = world.resource::<Timing>().clone();
     let nav = world.resource::<Nav>();
@@ -505,9 +522,13 @@ fn fill(next: &mut Snapshot, world: &mut World) {
     next.operations.clone_from(world.resource::<Operations>());
     next.designs.clone_from(world.resource::<Designs>());
     next.pits.clone_from(&world.resource::<Pits>().0);
+    next.filling.end("view sides");
     next.arms.fill(world);
+    next.filling.end("view arms");
     works::show(world, &mut next.works);
+    next.filling.end("view works");
     nation::show(world, &mut next.nation);
+    next.filling.end("view nation");
     next.orbit.clone_from(world.resource::<Orbit>());
     if let Some(city) = world.get_resource::<super::city::City>() {
         next.houses = city.houses.clone();
@@ -515,6 +536,7 @@ fn fill(next: &mut Snapshot, world: &mut World) {
     }
     next.ways = world.resource::<Airfields>().ways.clone();
     next.score.clone_from(world.resource::<Score>());
+    next.filling.end("view rest");
 }
 
 /// The land, for whoever draws it.

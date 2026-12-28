@@ -172,8 +172,10 @@ fn crowd(args: &[&str]) {
             views.swap(0, 1);
             runner::look(&mut sim, &mut views[0]);
             let ms = start.elapsed().as_secs_f32() * 1000.0;
-            let entry = parts.entry("(view)").or_default();
-            *entry = [entry[0] + ms, entry[1].max(ms)];
+            for (part, ms) in views[0].filling.parts.iter().chain([&("(view)", ms)]) {
+                let entry = parts.entry(part).or_default();
+                *entry = [entry[0] + ms, entry[1].max(*ms)];
+            }
         }
         let count = times.len() as f32;
         let average = times.iter().sum::<f32>() / count;
@@ -309,14 +311,23 @@ fn measure(
         sim.step();
     }
     let mut times = Vec::new();
-    let mut parts: BTreeMap<&str, f32> = BTreeMap::new();
+    let mut parts: BTreeMap<&str, Vec<f32>> = BTreeMap::new();
+    // What the picture gets after each tick. It holds on to a part of the state, so the next tick has to copy that.
+    let mut views = [Snapshot::default(), Snapshot::default()];
+    let mut filled = Vec::new();
     for _ in 0..ticks {
         let start = Instant::now();
         sim.step();
         times.push(start.elapsed().as_secs_f32() * 1000.0);
         for (part, ms) in &sim.world.resource::<Timing>().parts {
-            *parts.entry(part).or_default() += ms / ticks as f32;
+            parts.entry(part).or_default().push(*ms);
         }
+        views.swap(0, 1);
+        runner::look(&mut sim, &mut views[0]);
+        for (part, ms) in &views[0].filling.parts {
+            parts.entry(part).or_default().push(*ms);
+        }
+        filled.push(views[0].filling.total());
     }
     let average = times.iter().sum::<f32>() / times.len() as f32;
     times.sort_by(f32::total_cmp);
@@ -339,7 +350,12 @@ fn measure(
         nav.waiting(),
         if at(0.95) <= BUDGET { "OK" } else { "SLOW" },
     );
-    let mut parts: Vec<_> = parts.into_iter().collect();
+    // Medians: what other programs do in between does not count.
+    let median = |mut ms: Vec<f32>| {
+        ms.sort_by(f32::total_cmp);
+        ms[ms.len() / 2]
+    };
+    let mut parts: Vec<_> = parts.into_iter().map(|(p, ms)| (p, median(ms))).collect();
     parts.sort_by(|a, b| b.1.total_cmp(&a.1));
     let list: Vec<String> = parts.iter().map(|(p, ms)| format!("{p} {ms:.2}")).collect();
     println!(
@@ -349,5 +365,13 @@ fn measure(
         nav.paths_made,
         nav.flows_made,
         &stats.units[..2],
+    );
+    filled.sort_by(f32::total_cmp);
+    let at = |share: f32| filled[((filled.len() - 1) as f32 * share) as usize];
+    println!(
+        "         view after each tick: p50 {:.2}  p95 {:.2}  p99 {:.2}",
+        at(0.5),
+        at(0.95),
+        at(0.99),
     );
 }

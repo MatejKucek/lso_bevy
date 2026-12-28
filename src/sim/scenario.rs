@@ -229,7 +229,7 @@ fn match_of(setup: Setup, settings: Settings) -> Sim {
     let owners: Vec<usize> = setup.owners().collect();
     let bases = setup.bases();
     let chunks = setup.map.chunks();
-    let terrain = setup.map.terrain(setup.seed, &bases);
+    let terrain = setup.map.terrain_again(setup.seed, &bases);
     let towns = city::towns(&setup.map);
     let houses = city::plan(&terrain, &towns, &bases, setup.seed);
     let mut land = Land::new(Arc::new(terrain), Vec::new());

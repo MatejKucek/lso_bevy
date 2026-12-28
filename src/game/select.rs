@@ -495,7 +495,6 @@ pub fn command(
         _ => {}
     }
     let enemies = state.relations.enemies(PLAYER);
-    let friends = state.relations.friends[PLAYER as usize];
     let (camera, place) = *camera;
     // What flies is where the mouse is, whatever ground is behind it.
     let off = |u: &UnitView| {
@@ -507,7 +506,7 @@ pub fn command(
         .units
         .iter()
         .filter(|u| enemies >> u.unit.owner & 1 != 0)
-        .filter(|u| (u.seen.eyes | u.seen.found) & friends != 0)
+        .filter(|u| u.known())
         .map(|u| {
             let far = if u.height.now > 2.0 {
                 off(u).unwrap_or(f32::MAX)

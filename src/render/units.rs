@@ -651,7 +651,7 @@ pub fn draw(
                 let mut heap = Heap::default();
                 for unit in chunk {
                     let flat = unit.last + (unit.at - unit.last) * share;
-                    if (unit.seen.eyes | unit.seen.found) & friends == 0 {
+                    if !unit.known() {
                         continue;
                     }
                     let h = &unit.height;
@@ -670,7 +670,7 @@ pub fn draw(
                         continue;
                     };
                     // Radar and sonar tell where something is, not what it looks like.
-                    let blip = unit.seen.eyes & friends == 0;
+                    let blip = !unit.seen;
                     let picked = !chosen.is_empty() && chosen.contains(&unit.id);
                     let color = colors::of(unit.unit.owner as usize);
                     // People are thin and get lost before a vehicle of the same size does.

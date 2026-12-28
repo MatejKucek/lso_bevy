@@ -6,6 +6,7 @@
 
 use super::city::towns;
 use super::earth::{self, Earth};
+use super::kept::Kept;
 use super::maps::{Choice, Clime, Style};
 use super::terrain::{COVER, Cover, Layers, Terrain, layers, ridges, smooth};
 use bevy::math::{IVec2, Vec2, Vec3, ivec2, vec2};
@@ -14,6 +15,7 @@ use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::f32::consts::TAU;
 use std::sync::Arc;
+use std::time::Instant;
 
 /// Steepest way that is made for everybody, and the slope at which loose stones slide.
 const WAY: f32 = 0.4;
@@ -25,15 +27,68 @@ pub(super) const SHALLOW: f32 = -0.3;
 const COURT: f32 = 290.0;
 const AROUND: f32 = 640.0;
 
-pub fn make(choice: &Choice, seed: u32, bases: &[Vec2]) -> Terrain {
+/// Makes the land of a map. What takes the most time is taken from `kept`, if it is there, and is put there if not.
+pub fn make(choice: &Choice, seed: u32, bases: &[Vec2], kept: Option<&Kept>) -> Terrain {
+    if let Some((grids, cover)) = kept.and_then(|kept| again(choice, kept)) {
+        let mut land = fine(choice, seed, &grids);
+        land.cover = Arc::new(cover);
+        return land;
+    }
+    let start = Instant::now();
     let form = Form::new(choice, seed, bases);
-    let size = choice.extent();
-    // Water and stones are followed on a grid that keeps the work bearable on the largest maps.
-    let cell = match choice.extent().element_product().sqrt() as i32 / 1024 {
+    let grids = coarse(choice, seed, bases, &form);
+    let mut took = start.elapsed();
+    let land = fine(choice, seed, &grids);
+    let start = Instant::now();
+    let land = with_forest(land, choice, seed, &open(&form, bases));
+    took += start.elapsed();
+    if let Some(kept) = kept {
+        let [heights, calm] = grids.each_ref().map(|g| bytemuck::cast_slice(&g.heights));
+        let Cover { forest, clime, .. } = &*land.cover;
+        kept.write(&[heights, calm, forest, clime.as_flattened()], took);
+    }
+    land
+}
+
+/// The grids and the woods of a land that has been made before.
+fn again(choice: &Choice, kept: &Kept) -> Option<([Grid; 2], Cover)> {
+    let [heights, calm, forest, clime] = kept.read()?;
+    let cell = cell(choice);
+    let [side, rows] = Grid::sides(choice.extent(), cell);
+    let grids = [heights, calm].map(|bytes| Grid {
+        side,
+        rows,
+        cell,
+        heights: bytemuck::pod_collect_to_vec(&bytes),
+    });
+    let cover = Cover {
+        across: (choice.extent() / COVER).as_ivec2(),
+        forest,
+        clime: bytemuck::pod_collect_to_vec(&clime),
+    };
+    let whole = |grid: &Grid| grid.heights.len() == side * rows;
+    grids.iter().all(whole).then_some((grids, cover))
+}
+
+/// Water and stones are followed on a grid that keeps the work bearable on the largest maps.
+fn cell(choice: &Choice) -> f32 {
+    match choice.extent().element_product().sqrt() as i32 / 1024 {
         ..=16 => 16.0,
         17..=64 => 32.0,
         _ => 64.0,
-    };
+    }
+}
+
+/// On these, only every other height both ways is worked out.
+fn is_huge(choice: &Choice) -> bool {
+    choice.size > 64
+}
+
+/// The land on a coarse grid, with its valleys, rivers, courts and ways; and how calm it is in each place, so that
+/// nothing small makes it rough again there.
+fn coarse(choice: &Choice, seed: u32, bases: &[Vec2], form: &Form) -> [Grid; 2] {
+    let size = choice.extent();
+    let cell = cell(choice);
     let plains =
         (form.style == Style::Plains).then(|| Terrain::hills(choice.chunks(), bases, 0.0, seed));
     let mut grid = Grid::new(size, cell, |p| match &plains {
@@ -42,7 +97,7 @@ pub fn make(choice: &Choice, seed: u32, bases: &[Vec2]) -> Terrain {
     });
     let mut flow = grid.coarse();
     let before = flow.heights.clone();
-    let huge = choice.size > 64;
+    let huge = is_huge(choice);
     let rounds = match choice.size {
         ..=8 => 45,
         _ if huge => 15,
@@ -97,7 +152,12 @@ pub fn make(choice: &Choice, seed: u32, bases: &[Vec2]) -> Terrain {
     } else if !choice.map().by_sea {
         connect(&mut grid, &mut calm, bases);
     }
-    let dunes = choice.clime == Clime::Desert && form.style != Style::World;
+    [grid, calm]
+}
+
+/// All heights of the land, with the small things that the grid cannot hold.
+fn fine(choice: &Choice, seed: u32, [grid, calm]: &[Grid; 2]) -> Terrain {
+    let dunes = choice.clime == Clime::Desert && choice.map().style != Style::World;
     let height = |p: Vec2, last: &mut _, fine: &mut Layers<3>| {
         let h = grid.smooth_at(p, last);
         // Nobody sees the ground of the deep sea.
@@ -119,12 +179,16 @@ pub fn make(choice: &Choice, seed: u32, bases: &[Vec2]) -> Terrain {
         let wave = (p.dot(vec2(0.8, 0.6)) / 58.0 + sway * 7.0).sin() * 0.5 + 0.5;
         h + wave * wave * 7.0 * there * still * smooth(0.45, 0.2, slope) * smooth(4.0, 9.0, h)
     };
-    let land = Terrain::from_pieces(choice.chunks(), huge, || {
+    Terrain::from_pieces(choice.chunks(), is_huge(choice), || {
         let mut last = (IVec2::MIN, [[0.0; 4]; 4]);
         let mut fine = Layers::new(seed.wrapping_add(900));
         let height = &height;
         move |p| height(p, &mut last, &mut fine)
-    });
+    })
+}
+
+/// Places around which no wood grows.
+fn open(form: &Form, bases: &[Vec2]) -> Vec<Vec2> {
     // Woods keep as far from a town as from a base.
     let mut open: Vec<Vec2> = bases.to_vec();
     for (middle, radius) in &form.towns {
@@ -133,7 +197,7 @@ pub fn make(choice: &Choice, seed: u32, bases: &[Vec2]) -> Terrain {
         open.extend(ring.map(|way| *middle + way));
         open.push(*middle);
     }
-    with_forest(land, choice, seed, &open)
+    open
 }
 
 /// Heights of `count.x` × `count.y` places all over the map, as they are before rain and rivers. It takes no time, so
@@ -176,14 +240,19 @@ struct Grid {
 }
 
 impl Grid {
+    /// Places in a row, and rows, of a grid over a map of this size.
+    fn sides(size: Vec2, cell: f32) -> [usize; 2] {
+        (size / cell).to_array().map(|s| s as usize + 1)
+    }
+
     fn new(size: Vec2, cell: f32, value: impl Fn(Vec2) -> f32 + Sync) -> Self {
+        let [side, rows] = Self::sides(size, cell);
         let mut grid = Self {
-            side: (size.x / cell) as usize + 1,
-            rows: (size.y / cell) as usize + 1,
+            side,
+            rows,
             cell,
-            heights: Vec::new(),
+            heights: vec![0.0; side * rows],
         };
-        grid.heights = vec![0.0; grid.side * grid.rows];
         grid.map(|p, _| value(p));
         grid
     }

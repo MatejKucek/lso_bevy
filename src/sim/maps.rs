@@ -2,6 +2,7 @@
 //! land.
 
 use super::earth;
+use super::kept::Kept;
 use super::places;
 use super::relief::{self, RING};
 use super::terrain::Terrain;
@@ -425,6 +426,15 @@ impl Choice {
 
     /// Makes the land for the bases at these places.
     pub fn terrain(&self, seed: u32, bases: &[Vec2]) -> Terrain {
+        self.make(seed, bases, false)
+    }
+
+    /// The same land, but quicker if it has been made before on this computer.
+    pub fn terrain_again(&self, seed: u32, bases: &[Vec2]) -> Terrain {
+        self.make(seed, bases, true)
+    }
+
+    fn make(&self, seed: u32, bases: &[Vec2], again: bool) -> Terrain {
         // The same land for everybody means the same place for everybody, whoever plays.
         let seats = match self.most_players() {
             ..=8 => self.eight(seed).to_vec(),
@@ -442,7 +452,8 @@ impl Choice {
             let land = Terrain::generate(self.chunks(), bases, 0.0, seed);
             return relief::with_forest(land, self, seed, bases);
         }
-        relief::make(self, seed, bases)
+        let kept = again.then(|| Kept::new(self, seed, bases)).flatten();
+        relief::make(self, seed, bases, kept.as_ref())
     }
 }
 

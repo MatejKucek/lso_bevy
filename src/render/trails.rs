@@ -5,7 +5,7 @@ use super::rays;
 use super::upload::Uploads;
 use super::veil::Veil;
 use crate::game::camera::Rig;
-use crate::game::{Battle, PLAYER, Stage};
+use crate::game::{Battle, Stage};
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::light::NotShadowCaster;
@@ -209,12 +209,11 @@ pub fn leave(
         return;
     }
     trails.tick = state.tick;
-    let friends = state.relations.friends[PLAYER as usize];
     let (place, rig) = *camera;
     let eye = place.translation;
     let close = eye.y - battle.terrain.top(eye.xz()) < NEAR;
     for unit in &state.units {
-        if !unit.moving || unit.seen.eyes & friends == 0 {
+        if !unit.moving || !unit.seen {
             continue;
         }
         let def = unit.unit.kind.def();

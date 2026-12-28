@@ -21,6 +21,7 @@ pub mod fight;
 pub mod frame;
 pub mod fronts;
 pub mod groups;
+pub mod kept;
 pub mod layouts;
 pub mod machine;
 pub mod maps;
@@ -549,12 +550,12 @@ pub struct Timing {
 }
 
 impl Timing {
-    fn begin(&mut self) {
+    pub(crate) fn begin(&mut self) {
         self.parts.clear();
         self.mark = Some(Instant::now());
     }
 
-    fn end(&mut self, part: &'static str) {
+    pub(crate) fn end(&mut self, part: &'static str) {
         let now = Instant::now();
         if let Some(mark) = self.mark.replace(now) {
             self.parts.push((part, (now - mark).as_secs_f32() * 1000.0));

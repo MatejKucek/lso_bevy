@@ -46,6 +46,12 @@ the least size that has room, and one that is made smaller again keeps only as m
   for again.
 - The land is drawn in pieces that get coarser with the distance. Where a fine one meets a coarse one both have the
   same edge, so there are no cracks. Digging makes only the pieces anew that it touches.
+- A land that took more than a second to make is kept on the disk (`src/sim/kept.rs`), in `%LOCALAPPDATA%\lso_bevy\lands`
+  or `~/.cache/lso_bevy/lands`: the last eight, 100 MB each at most. The same map with the same seed and bases then starts
+  sooner, and is the same in every height: a square map of 128 km in 17 s rather than 24, the Earth of 64 km in 4.4 rather
+  than 7.3, all from start to picture (i5-12600K). Only the coarse grid and the forests are in the file; the fine heights are
+  worked out again. A change in the code that makes lands makes all files invalid. One can delete them at any time.
+  `bench map` always makes the land anew.
 - Forests are only there to look at, as in the original. They make room for houses, roads and pits.
 - On "metropolis" houses stop units, views and shots, and fall when enough shells burst beside them.
 
@@ -55,8 +61,8 @@ the least size that has room, and one that is made smaller again keeps only as m
 - The kinds of random map are maps of their own here. "Inland", "central sea" and "peninsulas" are missing, and only
   "random" has wishes for water and mountains.
 - The choice of the last match is not kept after the game is closed.
-- Nothing is kept on the disk: the land is made again for every match. That takes 10 s for the Earth of 128 km and 32 s for
-  a square map of 128 km, which needs about 8 GB of memory with 64 players.
+- The first match on a land of 128 km has to wait for it: 10 s for the Earth, 32 s for a square map, which needs about 8 GB
+  of memory with 64 players.
 - The map of Europe. The Earth of the original is always 128 km wide; on smaller ones here the mountains are lower and fewer
   cities find room.
 - Houses do not show on the small map.
