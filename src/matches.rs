@@ -386,17 +386,17 @@ pub fn duels(args: &[&str]) {
         ),
         own(Chassis::Car, &[RocketPods, RocketPods]),
     ];
+    let count = |k: UnitKind| {
+        (money / power::price(k.def(), &power::USUALLY))
+            .round()
+            .max(1.0) as usize
+    };
     let fight = |a: UnitKind, b: UnitKind| {
         let settings = Settings {
             threads: 1,
             nav_threads: 1,
             repeatable: true,
             ..Settings::default()
-        };
-        let count = |k: UnitKind| {
-            (money / power::price(k.def(), &power::USUALLY))
-                .round()
-                .max(1.0) as usize
         };
         let mut sim = crate::sim::scenario::duel((a, count(a)), (b, count(b)), settings);
         for _ in 0..(240.0 * TICKS) as u32 {
@@ -438,4 +438,21 @@ pub fn duels(args: &[&str]) {
             cells.join("")
         );
     }
+    // Whether the machine would have known who wins; fights that nobody wins clearly are left out.
+    let clear = pairs
+        .iter()
+        .zip(&table)
+        .filter(|((a, b), v)| a != b && v.abs() > 25.0);
+    let right: Vec<bool> = clear
+        .map(|((a, b), v)| {
+            let of = |i: usize| {
+                let mut mix = power::Mix::default();
+                mix.add(&power::Punch::of_unit(kinds[i]), count(kinds[i]) as f32);
+                mix
+            };
+            (of(*a).against(&of(*b)) > 1.0) == (*v > 0.0)
+        })
+        .collect();
+    let known = right.iter().filter(|r| **r).count();
+    println!("the machine knows who wins {known} of {}", right.len());
 }

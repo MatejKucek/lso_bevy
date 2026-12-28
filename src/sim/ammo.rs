@@ -1,4 +1,4 @@
-//! What weapons can be loaded with besides their usual rounds. Numbers of `AmmoDefs` in `Weapons.cs`.
+//! What weapons can be loaded with besides their usual rounds. Their kinds are those of `AmmoDefs` in `Weapons.cs`.
 
 use super::weapons::{DEFS, Warhead, Weapon, WeaponDef};
 
@@ -69,28 +69,28 @@ static LOADS: [Load; 16] = {
     use Ammo::{ArmorPiercing, HighExplosive, Precision};
     use Warhead::{Blast, BunkerBuster, Cluster, Emp, Heavy, Smoke, Thermobaric};
     use Weapon::*;
-    let precise = load(Howitzer, Precision, 60.0, Blast, 0.001);
+    let precise = load(Howitzer, Precision, 90.0, Blast, 0.001);
     [
-        load(Howitzer, Ammo::Cluster, 64.0, Cluster, 0.022),
+        load(Howitzer, Ammo::Cluster, 90.0, Cluster, 0.022),
         load(Howitzer, Ammo::Smoke, 0.0, Smoke, 0.020),
         Load {
             def: WeaponDef {
-                reload: 135,
+                reload: 240,
                 ..precise.def
             },
             ..precise
         },
-        load(Howitzer, Ammo::Thermobaric, 50.0, Thermobaric, 0.018),
-        load(TankGun, HighExplosive, 55.0, Blast, 0.0),
-        load(NavalGun, ArmorPiercing, 55.0, Heavy, 0.0),
-        load(RocketArtillery, Ammo::Cluster, 25.0, Cluster, 0.040),
+        load(Howitzer, Ammo::Thermobaric, 70.0, Thermobaric, 0.018),
+        load(TankGun, HighExplosive, 220.0, Blast, 0.0),
+        load(NavalGun, ArmorPiercing, 65.0, Heavy, 0.0),
+        load(RocketArtillery, Ammo::Cluster, 60.0, Cluster, 0.040),
         load(RocketArtillery, Ammo::Smoke, 0.0, Smoke, 0.038),
         load(Mortar, Ammo::Smoke, 0.0, Smoke, 0.014),
-        load(Bombs, Ammo::Thermobaric, 120.0, Thermobaric, 0.0),
-        load(Bombs, Ammo::BunkerBuster, 120.0, BunkerBuster, 0.0),
+        load(Bombs, Ammo::Thermobaric, 220.0, Thermobaric, 0.0),
+        load(Bombs, Ammo::BunkerBuster, 220.0, BunkerBuster, 0.0),
         load(Bombs, Ammo::Emp, 0.0, Emp, 0.0),
-        load(GlideBomb, Ammo::Thermobaric, 160.0, Thermobaric, 0.0),
-        load(GlideBomb, Ammo::BunkerBuster, 160.0, BunkerBuster, 0.0),
+        load(GlideBomb, Ammo::Thermobaric, 240.0, Thermobaric, 0.0),
+        load(GlideBomb, Ammo::BunkerBuster, 240.0, BunkerBuster, 0.0),
         load(GlideBomb, Ammo::Emp, 0.0, Emp, 0.0),
         load(Cruise, Ammo::Emp, 0.0, Emp, 0.0),
     ]

@@ -501,6 +501,15 @@ impl Round {
         !self.guards && !self.astray && matches!(flight, Flight::Missile | Flight::Ballistic)
     }
 
+    /// Large and slow enough to be shot down. The small ones for infantry and between aircraft are not.
+    pub fn is_target(&self) -> bool {
+        let small = matches!(
+            self.weapon,
+            Weapon::AntiTank | Weapon::Manpads | Weapon::AirToAir
+        );
+        !small && self.is_threat()
+    }
+
     pub fn shoot_down(&mut self) {
         self.end = End::Shot;
     }

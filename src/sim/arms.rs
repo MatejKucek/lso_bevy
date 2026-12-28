@@ -105,8 +105,8 @@ const SHOWS: u32 = 100;
 const FOUND: f32 = 50.0;
 /// Ticks for which an EMP switches everything electric off.
 const STUNNED: u32 = 600;
-/// Ticks until a carrier has its next ICBM, and the closest it likes to launch at.
-pub const RESTOCK: u16 = 1200;
+/// Ticks until a carrier has its next ICBM, which nobody pays for, and the closest it likes to launch at.
+pub const RESTOCK: u16 = 3600;
 const NEAR: f32 = 3000.0;
 /// Aircraft below this height are on the ground, and their weapons rest.
 pub const AIRBORNE: f32 = 2.0;

@@ -218,7 +218,7 @@ fn no_good_is_lost_or_comes_from_nowhere() {
     sim.send(place(BuildingKind::Barracks, HOME + vec2(110.0, -90.0)));
     sim.send(place(BuildingKind::Refinery, HOME + vec2(0.0, 130.0)));
     let mut units = 0;
-    for part in 0..30 {
+    for part in 0..40 {
         run(&mut sim, 10.0);
         let made = side(&sim).made;
         let (stock, inside) = (there_is(&mut sim), built_in(&mut sim));
@@ -282,11 +282,13 @@ fn factories_wait_for_goods_and_money() {
     let (mut sim, _) = camp(6);
     let factory = (BuildingKind::VehicleFactory, 0, HOME + vec2(80.0, 0.0));
     scenario::build(&mut sim.world, &[factory]);
+    // For one, and not for another.
+    let price = UnitKind::TANK.def().cost.money + 6;
     let tanks = |sim: &mut Sim| {
         let all = works(sim);
         all.iter().filter(|w| w.0.kind == UnitKind::TANK).count()
     };
-    sim.world.resource_mut::<Economy>().side[0].money = 70.0;
+    sim.world.resource_mut::<Economy>().side[0].money = f64::from(price);
     sim.send(Command::Make {
         owner: 0,
         kind: UnitKind::TANK,
@@ -297,8 +299,8 @@ fn factories_wait_for_goods_and_money() {
     run(&mut sim, 120.0);
     assert_eq!(tanks(&mut sim), 1, "there was money for one");
     assert_eq!(side(&sim).queue.len(), 1);
-    sim.world.resource_mut::<Economy>().side[0].money = 70.0;
-    run(&mut sim, 20.0);
+    sim.world.resource_mut::<Economy>().side[0].money = f64::from(price);
+    run(&mut sim, UnitKind::TANK.def().build + 5.0);
     assert_eq!(tanks(&mut sim), 2);
 }
 

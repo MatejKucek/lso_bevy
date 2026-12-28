@@ -15,6 +15,7 @@ cargo run --release -- air 80            # two airfields fight each other
 cargo run --release -- clash 100000      # two armies march into each other
 cargo run --release -- bench             # how long a tick takes, no window
 cargo run --release -- bench match 20    # 20 minutes of two machines against each other, no window
+cargo run --release -- bench balance     # what every unit is worth in battle, beside what it costs
 cargo run --release -- shot front a.png 8 20000   # picture and frame times, no window
 cargo run --release -- controls          # tries keys and mouse by itself, no window
 cargo test --release
@@ -44,7 +45,7 @@ applies to them. Many other models and textures are made from purchased packs. T
 | Finding ways: portals, funnel, flow fields per 128 m chunk, worker threads | `src/nav` | |
 | Bodies that push each other, formations, orders, patrols, guards, lines | `src/sim/push.rs`, `travel.rs`, `orders.rs`, `plans.rs` | [interface](docs/parts/interface.md) |
 | Sight, fog of war, radar, sonar, jamming; signs for far units, map in the corner | `src/sim/sight.rs`, `vision.rs` | [eyes](docs/parts/eyes.md) |
-| Targets, turrets, guns, missiles, artillery, armour table, all units and weapons with the numbers of C# | `src/sim/fight.rs`, `rounds.rs`, `weapons.rs`, `units.rs` | |
+| Targets, turrets, guns, missiles, artillery, armour table, all units and weapons | `src/sim/fight.rs`, `rounds.rs`, `weapons.rs`, `units.rs` | [balance](docs/parts/balance.md) |
 | Kinds of ammunition, smoke, mines, missile defence, ICBMs, stances, experience | `src/sim/arms.rs`, `ammo.rs`, `mines.rs`, `defence.rs`, `smoke.rs` | [arms](docs/parts/arms.md) |
 | 66 steps of research, four regimes, war, peace, alliances, gifts, up to 64 players | `src/sim/nation` | [nation](docs/parts/nation.md) |
 | The Earth and 14 other maps from 2 to 128 km, four climates: rivers, mountains, islands, forests, towns | `src/sim/maps.rs`, `earth.rs`, `relief.rs`, `city.rs`, `src/render/land.rs` | [maps](docs/parts/maps.md) |
@@ -67,8 +68,9 @@ people at once, then stands as a site until all its goods have been brought. Fac
 per side and pay when they begin. Workers and trucks find their errands themselves: sites first, then factories that
 run low, then full producers; all others dig. Who is sent somewhere by the player stays there until told to work.
 
-Costs, build times and stores are those of the C# version. The match runs at four times its money income, so that
-something happens within minutes.
+Stores are those of the C# version. Costs and build times are not: they follow from what things cost in reality and from
+what they are worth in a battle ([balance](docs/parts/balance.md)). The match runs at four times the money income of the
+C# version, so that something happens within minutes.
 
 Four things differ from the C# version on purpose:
 

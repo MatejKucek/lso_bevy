@@ -43,6 +43,9 @@ const MUSTERS: u32 = (20.0 * TICKS) as u32;
 const MOVES: u32 = (60.0 * TICKS) as u32;
 /// How far in front of the base they gather, at least and at most.
 const AHEAD: [f32; 2] = [230.0, 480.0];
+/// How far behind a group its radar car stays, and how large a group has to be to get one.
+const BEHIND: f32 = 220.0;
+const LED: usize = 8;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Plan {
@@ -148,6 +151,7 @@ impl Mind {
         self.gather(view, orders);
         self.scout(view, orders);
         self.lead(view, orders);
+        self.spot(view, orders);
         self.defend(orders);
         self.aid(view, orders);
         self.attack(view, orders);
@@ -621,6 +625,47 @@ impl Mind {
         free
     }
 
+    /// Radar cars drive behind the largest groups, so that their artillery knows where the enemy is long before
+    /// anybody sees him. Those who are left over wait where everybody gathers.
+    fn spot(&self, view: &View, orders: &mut Orders) {
+        let men = self.senses.men.iter();
+        let mut cars: Vec<&Man> = men
+            .filter(|m| m.kind == super::production::eyes())
+            .collect();
+        if cars.is_empty() {
+            return;
+        }
+        let map = &*view.nav.map;
+        let rally = self.war.rally.unwrap_or(self.senses.home);
+        let mut groups: Vec<(usize, Vec2)> = Vec::new();
+        for squad in &self.war.squads {
+            if squad.plan != Plan::Attack || squad.across || squad.units.len() < LED {
+                continue;
+            }
+            let own: EntityHashSet = squad.units.iter().copied().collect();
+            let men = self.senses.men.iter().filter(|m| own.contains(&m.id));
+            let middle = men.map(|m| m.at).sum::<Vec2>() / squad.units.len() as f32;
+            let back = (middle - squad.goal).normalize_or_zero() * BEHIND;
+            groups.push((squad.units.len(), middle + back));
+        }
+        groups.sort_by_key(|g| std::cmp::Reverse(g.0));
+        let region = home_region(map, rally);
+        let places = groups.iter().map(|g| (g.1, 80.0));
+        for (place, near) in places.chain(std::iter::repeat((rally, 300.0))) {
+            let far = |m: &&Man| m.at.distance_squared(place);
+            let nearest = (0..cars.len()).min_by(|a, b| far(&cars[*a]).total_cmp(&far(&cars[*b])));
+            let Some(i) = nearest else { break };
+            let car = cars.swap_remove(i);
+            if car.at.distance(place) > near {
+                orders.push(Command::Go {
+                    units: vec![car.id],
+                    goal: map.nearest_free(place, region, 60).unwrap_or(rally),
+                    mode: Mode::Move,
+                });
+            }
+        }
+    }
+
     /// Decides for those who are out what they do next.
     fn lead(&mut self, view: &View, orders: &mut Orders) {
         let tick = self.senses.tick;
@@ -675,7 +720,9 @@ impl Mind {
             }
             if squad.plan == Plan::Aid {
                 let call = self.war.call.filter(|c| c.distance(squad.goal) > 300.0);
-                let quiet = fighting == 0 && self.senses.is_quiet(squad.goal, FIELD);
+                // From far away they may have shot the only one that could be seen from there.
+                let there = middle.distance(squad.goal) < 250.0 || resting * 2 > men.len();
+                let quiet = there && fighting == 0 && self.senses.is_quiet(squad.goal, FIELD);
                 let (goal, mode) = match call {
                     Some(goal) if fighting * 3 < men.len() => (goal, Mode::Attack),
                     None if quiet => (rally, Mode::Move),

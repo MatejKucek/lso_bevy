@@ -27,13 +27,16 @@ ammunition say what is set. The line about the selection counts experienced unit
   switches radars and jammers off for 30 s and stops land vehicles, those of its owner as well.
 - Howitzers, rocket artillery, mortars, grenades and rocket pods shell a place or a circle until another order; they drive
   there first if it is out of reach, ships sail there. As in the C# version nobody backs off: a mortar closer than 100 m does not fire.
-- Missile defence: AA sites and ships launch interceptors; fast guns (machine gun, autocannon, sentry gun) shoot missiles
-  down within half their range. Of the shots at an ICBM 5 to 65 % hit, depending on its speed; it then goes off where it is.
+- Missile defence: AA sites and ships launch interceptors, of which 75 % hit; fast guns (machine gun, autocannon, sentry gun)
+  shoot at missiles within half their range, and 25 % of the shots hit. The small missiles for infantry, against tanks and
+  between aircraft are too small and too fast for both. Of the shots at an ICBM 5 to 65 % hit, depending on its speed; it then
+  goes off where it is.
 - Tanks shoot down one missile every 20 s. IFVs and autonomous vehicles hide in smoke every 30 s. Aircraft with flares drop
   them against heat seekers.
 - Mines: hidden from others until a sapper comes within 80 m; go off under enemies that move; explosions clear them.
 - ICBMs from silos, vehicles, ships and bombers: the nearest one that is ready and at least 3 km away is used. Everybody is
-  warned with the time and place of the impact. Bombers launch only in the air, and get a new one at home. Crater of 90 m, 14 m deep.
+  warned with the time and place of the impact. Bombers launch only in the air, and get a new one at home; all others have the
+  next one after three minutes. Crater of 90 m, 14 m deep.
 - Experience: ranks at 10, 30 and 70 points give health, accuracy, smaller spread and evasion. Golden balls show the rank.
 - Aircraft load ammunition as well; range, rounds left and damage are those of what is loaded (`air.rs`, `Gun.rounds`).
 - Experience, stance and ammunition stay with those who ride in a transport. Engineers heal veterans to their full health.

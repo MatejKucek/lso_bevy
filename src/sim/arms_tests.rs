@@ -119,6 +119,8 @@ fn a_place_is_shelled_until_another_order_comes() {
     run(&mut sim, 2.0);
     assert_eq!(flying(&sim), 0, "out of reach it has to drive first");
     assert!(until(&mut sim, 60.0, |s| health(s, foe) < full).is_some());
+    // It has fired its first shells on the way.
+    run(&mut sim, 10.0);
     let stands = place(&sim, gun);
     assert!(stands.distance(at) <= reach && stands.x > 60.0);
     run(&mut sim, 20.0);
@@ -394,7 +396,8 @@ fn an_icbm_flies_far_and_leaves_a_crater() {
 #[test]
 fn missiles_are_shot_down() {
     // Of ten missiles without anybody to stop them all hit.
-    let hits = |guards: &[(BuildingKind, Vec2)]| {
+    let large = Weapon::Cruise;
+    let hits = |weapon: Weapon, guards: &[(BuildingKind, Vec2)]| {
         let mut sim = start();
         for (kind, at) in guards {
             build(&mut sim, *kind, 1, *at);
@@ -403,25 +406,25 @@ fn missiles_are_shot_down() {
         sim.world.get_mut::<Health>(truck).unwrap().0 = 1_000_000;
         for _ in 0..10 {
             let target = Some(Target::Unit(truck));
-            fire(
-                &mut sim,
-                Weapon::AntiTank,
-                Ammo::Usual,
-                0,
-                vec2(700.0, 500.0),
-                target,
-            );
+            let at = vec2(700.0, 500.0);
+            fire(&mut sim, weapon, Ammo::Usual, 0, at, target);
             run(&mut sim, 6.0);
         }
         let damage = 1_000_000.0 / HEALTH_UNIT - health(&sim, truck);
-        damage / Weapon::AntiTank.def().damage
+        damage / weapon.def().damage
     };
-    let all = hits(&[]);
+    let all = hits(large, &[]);
     assert!(all > 5.0, "{all}");
-    let sam = hits(&[(BuildingKind::AntiAir, vec2(720.0, 540.0))]);
-    assert!(sam < all * 0.35, "{sam} of {all}");
-    let gun = hits(&[(BuildingKind::SentryGun, vec2(690.0, 510.0))]);
+    let site = [(BuildingKind::AntiAir, vec2(720.0, 540.0))];
+    let sam = hits(large, &site);
+    assert!(sam < all * 0.6, "{sam} of {all}");
+    let guns =
+        [-40.0, -20.0, 20.0, 40.0].map(|y| (BuildingKind::SentryGun, vec2(690.0, 500.0 + y)));
+    let gun = hits(large, &guns);
     assert!(gun < all, "{gun} of {all}");
+    // What infantry fires at tanks is too small and too fast for all of them.
+    let small = hits(Weapon::AntiTank, &site);
+    assert_eq!(small, hits(Weapon::AntiTank, &[]));
 }
 
 #[test]

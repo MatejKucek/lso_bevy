@@ -44,7 +44,8 @@ On the first screen every computer player has a level and a character (the last 
 - Trade: each store buys what the factories next to it lack, and sells what is too much. An island that no truck from
   outside reaches makes its own chips.
 - Units: a table of how much each kind hurts each armour, and what it withstands (`power.rs`, fitted to `bench duel`), against
-  all it has met. Every 75 s it draws a design of its own that is better than the catalog.
+  all it has met and the walls behind them. Every 75 s it draws a design of its own that is better than the catalog. At most
+  an eighth of the army's money is for infantry, which only guards the base, a quarter when somebody comes near.
 - It attacks the weakest place it knows when it is stronger by its nerve squared, goes back at odds below 0.45, and sends the
   next ones after the first. As long as it has seen no building, it goes and looks where a base may be:
   opposite its own one, or with more than eight places at the nearest of them.
@@ -56,6 +57,8 @@ On the first screen every computer player has a level and a character (the last 
 - The free ones gather in front of the base. Once a minute it looks whether that is still the right place: the base grows,
   and the enemy may turn out to be on another side. Vehicles that stand about elsewhere go there too. Where the enemy is
   across the sea it stays close to the base, out of the reach of warships.
+- From the sixth minute on it has two radar cars. One drives 220 m behind each of the largest groups that are out, so that their
+  artillery reaches as far as that of the base they go for; the others wait where everybody gathers.
 - An ally among whose houses more than four tanks' worth of enemies stand gets up to half of those who are free, if they can
   walk there. They come back when it is quiet.
 - Vehicles below 60 % of their health go to engineers beside that place. A point of health costs one money, so this is for
@@ -77,7 +80,11 @@ On the first screen every computer player has a level and a character (the last 
 several matches at the same time, each on one thread, and prints a table; `log` tells every two minutes how each side gets on.
 `lso_bevy bench crowd <map> [km] [players] [teams] [minutes]` plays one match of up to 64 machines, tells for each minute how
 long the ticks took and which part of them the longest, and looks for what must never be, such as units in walls.
-`lso_bevy bench duel [money]` lets every kind of land unit fight every other for the same money.
+`lso_bevy bench duel [money]` lets every kind of land unit fight every other for the same money, and tells how often the
+machine knew who wins. `lso_bevy bench balance` tells what each unit is worth, and what the machine believes
+([balance](balance.md)).
+
+Everything up to the next heading was measured before prices, ranges and damage were changed.
 
 Medium against the old opponent, 24 December 2026, seed 11, each map also with the places swapped. The new one won all ten:
 
@@ -97,6 +104,25 @@ General and Medium, seeds 13 and 14 with the places swapped, 40 minutes at most:
 against two on quad it won both. That is too few to be sure. After 14 minutes it had lost fewer units in 11 of the 20.
 Most of these matches are decided between the 16th and the 26th minute, when the first rocket takes about 40 buildings at
 once, so whoever has a silo first usually wins.
+
+### With the new prices, 28 December 2026
+
+Medium against the old opponent, seeds 11 and 12, 40 minutes at most: it won 6 of 8, lost none, and two had no end.
+
+| Map | Minutes | Units lost, new : old |
+|---|---|---|
+| plains | 15, 13 | 36 : 658, 7 : 556 |
+| quad | 15, 14 | 38 : 642, 23 : 599 |
+| strait | 18, - | 51 : 782, 145 : 1620 |
+| islands | 30, - | 233 : 1082, 309 : 29 |
+
+Two of the same strength (General, Medium) on plains, quad, strait and random, seeds 1 to 3: all 12 were decided between the
+17th and the 36th minute. The winner loses 40 to 370 units, the other one 560 to 1140. On strait the second place won each
+time, before the new prices as well, so that map is probably not fair.
+
+Without radar cars only 2 of the 8 with seeds 1 and 2 came to an end: of 81 vehicles that left, 66 were gone before they saw
+anybody, many of them hit by rocket artillery from far away. The base has a radar and they had none, so their own artillery
+did not know where to shoot.
 
 Thinking costs 0.03 to 0.08 ms per tick for two players on average, and 0.23 ms for eight on an 8 km map with
 2,900 units. Single ticks took up to 71 ms, but other programs used the whole processor meanwhile, and ticks without any

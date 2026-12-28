@@ -226,10 +226,12 @@ impl Building {
     pub fn wants(&self, good: units::Good) -> i32 {
         let g = good as usize;
         let usual = self.kind.wants(good);
+        // Carriers only come when a quarter is missing. The rest still has to be enough for one, or it would wait for ever.
+        let enough = |takes: i32| usual.max((takes * 4 + 2) / 3);
         let makes = match self.only {
             Some(kind) if kind.def().cost.goods[g] == 0 => 0,
-            Some(kind) => usual.max(kind.def().cost.goods[g]),
-            None => usual.max(self.dearest[g]),
+            Some(kind) => enough(kind.def().cost.goods[g]),
+            None => enough(self.dearest[g]),
         };
         makes + self.owes[g]
     }

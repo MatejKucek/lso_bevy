@@ -47,6 +47,23 @@ impl Module {
         [2.0, 2.0, 3.0, 6.0, 5.0, 6.0, 8.0][self as usize]
     }
 
+    /// What it adds to a unit: money and goods, and seconds in the factory.
+    pub fn price(self) -> (i32, Goods) {
+        [
+            (0, [0, 0, 0]),
+            (8, [0, 0, 1]),
+            (57, [2, 0, 2]),
+            (174, [4, 0, 6]),
+            (57, [2, 0, 2]),
+            (72, [2, 0, 3]),
+            (12, [2, 0, 0]),
+        ][self as usize]
+    }
+
+    pub fn seconds(self) -> f32 {
+        [0.0, 1.0, 3.0, 10.0, 3.0, 4.0, 2.0][self as usize]
+    }
+
     pub fn fits(self, chassis: Chassis) -> bool {
         use Class::*;
         let def = chassis.def();

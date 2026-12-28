@@ -56,6 +56,7 @@ lso_bevy bench [spiral|goals|clash|war|sea|air] [units ...] [repeatable]
 lso_bevy bench match [minutes] [maps:plains,quad] [seeds:1,2] [a:General] [b:Old] [both] [log]
     machines against each other, several matches at the same time, and a table of how they ended
 lso_bevy bench duel [money]                     every kind of land unit against every other
+lso_bevy bench balance [words ...] [prices]     what each unit is worth in a mixed battle, and what it costs
 lso_bevy bench map <name> [km] [units]          armies that cross a map, and how much memory it takes
 lso_bevy bench crowd <name> [km] [players] [teams] [minutes]   one match of many machines, and what goes wrong
 lso_bevy controls [sea]                         tries keys and mouse, without a window

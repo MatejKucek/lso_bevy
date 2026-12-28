@@ -292,7 +292,7 @@ fn a_layout_is_built_as_money_comes() {
         (side.money, side.people) = (money, 100.0);
     };
     // Enough for the bunker and one of the sentry guns.
-    purse(&mut sim, 30.0);
+    purse(&mut sim, 50.0);
     let (at, angle) = (vec2(300.0, 300.0), 0.5);
     let order = |layout| Command::Layout {
         owner: 0,
@@ -342,9 +342,10 @@ fn a_design_is_the_sum_of_its_parts() {
     assert_eq!(UnitKind::own(&two), Some(kind));
     assert_eq!(kind.design(), Some(&two));
     let (def, plain) = (kind.def(), UnitKind::TANK.def());
-    let gun = Weapon::MachineGun.def();
-    assert_eq!(def.cost.money, plain.cost.money + gun.money);
-    assert_eq!(def.cost.goods[0], plain.cost.goods[0] + gun.goods[0]);
+    let (gun, (money, goods)) = (Weapon::MachineGun.def(), Module::Radar.price());
+    assert_eq!(def.cost.money, plain.cost.money + gun.money + money);
+    let steel = plain.cost.goods[0] + gun.goods[0] + goods[0];
+    assert_eq!(def.cost.goods[0], steel);
     assert_eq!((def.radar, def.health), (2500.0, plain.health));
     assert!((two.mass() - 18.5).abs() < 1e-3);
     assert!((def.speed - 20.0 * (1.0 - 0.08 * 18.5 / 85.0)).abs() < 1e-3);
@@ -444,7 +445,7 @@ fn a_factory_makes_only_what_it_shall() {
     let mut sim = flat();
     let [one, two] = [300.0, 400.0].map(|x| {
         let at = vec2(x, 300.0);
-        factory(&mut sim, BuildingKind::VehicleFactory, at, [60, 40, 0])
+        factory(&mut sim, BuildingKind::VehicleFactory, at, [60, 40, 10])
     });
     let side = &mut sim.world.resource_mut::<Economy>().side[0];
     (side.money, side.people) = (1000.0, 100.0);

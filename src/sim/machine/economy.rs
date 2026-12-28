@@ -219,14 +219,15 @@ impl Mind {
         let coming = queued(worker) + making(worker);
         let wanted = self.crew(view).saturating_sub(there.workers + coming);
         // The first buildings bring more than another pair of hands.
-        let room = side.money > f64::from(self.economy.saves.min(40)) + 9.0;
+        let price = |kind: UnitKind| kind.def().cost.money as f32;
+        let room = side.money > f64::from(self.economy.saves.min(40) as f32 + price(worker));
         if wanted > 0 && queued(worker) < 2 && room {
             orders.push(Command::Make {
                 owner,
                 kind: worker,
                 count: wanted.min(2),
             });
-            self.economy.spent[0] += 9.0 * wanted.min(2) as f32;
+            self.economy.spent[0] += price(worker) * wanted.min(2) as f32;
         }
         // A ship for the rigs, and some for those who go across.
         if self.senses.have(BuildingKind::Shipyard) > 0
@@ -241,7 +242,7 @@ impl Mind {
                     kind: ship,
                     count: 1,
                 });
-                self.economy.spent[0] += 98.0;
+                self.economy.spent[0] += price(ship);
             }
         }
         let truck = UnitKind::TRUCK;
@@ -255,7 +256,7 @@ impl Mind {
                 kind: truck,
                 count: 1,
             });
-            self.economy.spent[0] += 56.0;
+            self.economy.spent[0] += price(truck);
         }
     }
 

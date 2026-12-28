@@ -1,4 +1,4 @@
-//! Weapons, warheads and what they do to which armour. Numbers of `Weapons.cs` and `Combat.cs`.
+//! Weapons, warheads and what they do to which armour. How the numbers were found is in `docs/parts/balance.md`.
 
 use super::units::Goods;
 
@@ -49,12 +49,12 @@ impl Warhead {
     pub fn effect(self) -> &'static [f32; Armor::COUNT] {
         const TABLE: [[f32; Armor::COUNT]; 17] = [
             [0.0; 9],
-            [1.0, 1.0, 0.3, 0.15, 0.05, 0.1, 0.0, 0.2, 0.1],
-            [1.0, 1.0, 0.8, 0.6, 0.3, 0.3, 0.0, 0.6, 0.3],
+            [1.0, 1.0, 0.3, 0.05, 0.01, 0.02, 0.0, 0.2, 0.05],
+            [1.0, 1.0, 1.0, 0.6, 0.12, 0.2, 0.0, 0.8, 0.25],
             [1.0, 1.0, 1.0, 0.85, 0.55, 0.5, 0.0, 0.2, 0.7],
-            [1.0, 0.8, 1.0, 1.0, 1.0, 0.6, 0.0, 1.0, 0.8],
+            [1.0, 0.8, 1.0, 1.0, 1.0, 0.6, 0.0, 1.0, 0.6],
             [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
-            [1.0, 0.8, 0.7, 0.5, 0.4, 0.6, 0.0, 0.3, 1.0],
+            [1.0, 0.8, 0.7, 0.4, 0.2, 0.5, 0.0, 0.3, 1.0],
             [1.0, 0.85, 1.0, 0.9, 0.8, 0.8, 0.0, 0.2, 1.0],
             [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0],
             [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
@@ -195,6 +195,8 @@ pub struct WeaponDef {
     pub spread: f32,
     /// Hills and houses in between do not matter.
     pub indirect: bool,
+    /// Of the explosion; 0 for rounds that only harm what they hit.
+    pub radius: f32,
     pub mass: f32,
     pub money: i32,
     pub goods: Goods,
@@ -206,12 +208,12 @@ pub const NUCLEAR_RADIUS: f32 = 300.0;
 impl WeaponDef {
     /// Radius of the explosion, 0 for rounds that only harm what they hit.
     pub fn blast(&self) -> f32 {
-        match (self.flight, self.warhead) {
-            (_, Warhead::Nuclear) => NUCLEAR_RADIUS,
-            (_, Warhead::Emp) => 250.0,
-            (Flight::DepthCharge, _) => 60.0,
-            (Flight::Shell | Flight::Bomb, _) => 40.0,
-            _ => 0.0,
+        match self.warhead {
+            Warhead::Nuclear => NUCLEAR_RADIUS,
+            Warhead::Emp => 250.0,
+            // Each of the small charges.
+            Warhead::Cluster => 35.0,
+            _ => self.radius,
         }
     }
 }
@@ -235,6 +237,7 @@ const NOTHING: WeaponDef = WeaponDef {
     hits: 0,
     spread: 0.0,
     indirect: false,
+    radius: 0.0,
     mass: 0.0,
     money: 0,
     goods: [0; 3],
@@ -292,222 +295,242 @@ const fn thrown(weapon: WeaponDef, flight: Flight, speed: f32, spread: f32) -> W
     }
 }
 
-const SHORT: f32 = 280.0;
-const MEDIUM: f32 = 450.0;
-const LONG: f32 = 700.0;
-const SIEGE: f32 = 1400.0;
-const STRATEGIC: f32 = 2200.0;
-const AIR_SHORT: f32 = 700.0;
-const AIR_LONG: f32 = 1400.0;
-const SEA_GUN: f32 = 900.0;
-
+// How far each weapon reaches follows from how far its model reaches in the world: 27.3 times the metres there to the
+// power of 0.4. That keeps the order and most of the difference, and an army still fits on a map of 4 km. Rates of
+// fire are real ones. Damage is made so that it takes as many hits as in the world: a tank is lost after two of a tank
+// gun or an anti-tank missile, an aircraft after one of a large missile, a frigate after two missiles or one torpedo.
+// Prices are what keeps all of this in balance: see `docs/parts/balance.md` and `lso_bevy bench balance`.
 pub(super) const DEFS: [WeaponDef; 31] = {
     use Launch::*;
     use Warhead::*;
     use layer::{AIR as A, GROUND as G, SUBMERGED as U, SURFACE as S};
     [
         NOTHING,
-        costs(gun("Rifle", SHORT, 15, 8.0, Small, G), 1.0, 0, [0; 3], 1.0),
+        // Assault rifle, 400 m.
+        costs(gun("Rifle", 300.0, 15, 8.0, Small, G), 1.0, 0, [0; 3], 1.0),
+        // 7.62 mm, 1.1 km.
         costs(
-            gun("Machine gun", MEDIUM, 6, 5.0, Small, G | A),
+            gun("Machine gun", 450.0, 6, 7.0, Small, G | A),
             1.5,
-            31,
+            15,
             [1, 0, 0],
             1.5,
         ),
+        // 30 mm, 2.5 km.
         costs(
-            gun("Autocannon", MEDIUM, 8, 12.0, Medium, G | A),
+            gun("Autocannon", 620.0, 8, 14.0, Medium, G | A),
             4.0,
-            4,
-            [0; 3],
-            2.0,
+            31,
+            [3, 0, 1],
+            2.5,
         ),
+        // 120 mm, 3.4 km.
         costs(
-            gun("Tank cannon", LONG, 40, 60.0, Heavy, G),
+            gun("Tank cannon", 700.0, 120, 240.0, Heavy, G),
             14.0,
-            16,
-            [2, 0, 0],
-            4.0,
+            178,
+            [19, 0, 1],
+            8.0,
         ),
+        // Javelin, 4 km.
         costs(
             missile(
-                gun("Anti-tank missile", LONG, 60, 80.0, Heat, G | A),
+                gun("Anti-tank missile", 750.0, 160, 260.0, Heat, G | A),
                 300.0,
                 3.0,
                 600.0,
                 Seeker::Heat,
             ),
             6.0,
-            21,
-            [3, 1, 2],
-            3.0,
+            46,
+            [2, 0, 1],
+            2.5,
         ),
+        // NASAMS, Buk: 30 km.
         WeaponDef {
             launch: Vertical,
             indirect: true,
             ..costs(
                 missile(
-                    gun("Anti-air missile", AIR_LONG, 50, 70.0, Frag, A),
+                    gun("Anti-air missile", 1700.0, 100, 150.0, Frag, A),
                     500.0,
                     4.5,
                     450.0,
                     Seeker::Heat,
                 ),
                 7.0,
-                1,
-                [0, 1, 0],
-                3.0,
+                52,
+                [5, 4, 2],
+                4.5,
             )
         },
+        // 70 mm rockets from the ground, 1.8 km.
         WeaponDef {
             indirect: false,
+            radius: 15.0,
             ..costs(
                 thrown(
-                    gun("Rocket pods", MEDIUM, 30, 40.0, Blast, G),
+                    gun("Rocket pods", 550.0, 30, 40.0, Blast, G),
                     Flight::Shell,
                     250.0,
                     0.012,
                 ),
                 5.0,
-                10,
+                17,
                 [2, 1, 0],
-                2.0,
+                1.5,
             )
         },
-        costs(
-            thrown(
-                gun("Howitzer", SIEGE, 90, 50.0, Blast, G),
-                Flight::Shell,
-                200.0,
-                0.018,
-            ),
-            18.0,
-            18,
-            [4, 0, 1],
-            5.0,
-        ),
+        // 155 mm, 24 km.
         WeaponDef {
+            radius: 45.0,
             ..costs(
                 thrown(
-                    gun("Bombs", 220.0, 80, 120.0, BigBlast, G | S),
+                    gun("Howitzer", 1550.0, 160, 70.0, Blast, G),
+                    Flight::Shell,
+                    220.0,
+                    0.018,
+                ),
+                18.0,
+                36,
+                [4, 0, 0],
+                2.5,
+            )
+        },
+        // 250 kg, let go of above the target.
+        WeaponDef {
+            radius: 50.0,
+            ..costs(
+                thrown(
+                    gun("Bombs", 220.0, 80, 220.0, BigBlast, G | S),
                     Flight::Bomb,
                     0.0,
                     0.0,
                 ),
                 12.0,
-                27,
-                [3, 1, 0],
-                3.0,
+                41,
+                [4, 1, 0],
+                2.5,
             )
         },
+        // 127 mm, 22 km.
         costs(
-            gun("Naval gun", SEA_GUN, 30, 50.0, Blast, S | G),
+            gun("Naval gun", 1500.0, 30, 50.0, Blast, S | G),
             16.0,
-            25,
-            [3, 0, 0],
-            4.0,
+            304,
+            [32, 0, 2],
+            11.5,
         ),
+        // Between a light one, 11 km, and a heavy one, 38 km.
         WeaponDef {
             turn: 1.5,
             ..costs(
                 thrown(
-                    gun("Torpedo", SEA_GUN, 70, 100.0, Torpedo, S | U),
+                    gun("Torpedo", 1300.0, 300, 450.0, Torpedo, S | U),
                     Flight::Torpedo,
                     120.0,
                     0.0,
                 ),
                 14.0,
-                28,
-                [3, 1, 0],
-                4.0,
+                202,
+                [16, 10, 3],
+                10.0,
             )
         },
         WeaponDef {
+            radius: 60.0,
             ..costs(
                 thrown(
-                    gun("Depth charges", 300.0, 40, 90.0, Depth, U),
+                    gun("Depth charges", 300.0, 100, 200.0, Depth, U),
                     Flight::DepthCharge,
                     80.0,
                     0.0,
                 ),
                 8.0,
-                12,
-                [1, 1, 0],
+                25,
+                [2, 1, 0],
                 2.0,
             )
         },
+        // AMRAAM and its like, 45 km.
         WeaponDef {
             launch: Drop,
             indirect: true,
             ..costs(
                 missile(
-                    gun("Air-to-air missile", AIR_LONG, 70, 60.0, Frag, A),
-                    550.0,
+                    gun("Air-to-air missile", 2000.0, 80, 150.0, Frag, A),
+                    600.0,
                     5.0,
                     500.0,
                     Seeker::Heat,
                 ),
                 5.0,
-                16,
-                [2, 1, 1],
-                3.0,
+                19,
+                [1, 1, 1],
+                2.0,
             )
         },
+        // Maverick, 22 km.
         WeaponDef {
             launch: Drop,
             ..costs(
                 missile(
-                    gun("Air-to-ground missile", AIR_LONG, 80, 90.0, Heat, G | S),
+                    gun("Air-to-ground missile", 1500.0, 80, 260.0, Heat, G | S),
                     380.0,
                     2.5,
                     350.0,
                     Seeker::Radar,
                 ),
                 7.0,
-                9,
+                19,
                 [1, 1, 1],
-                3.0,
+                2.0,
             )
         },
+        // 30 mm, 1.1 km.
         WeaponDef {
             pass: Pass::Strafe,
             ..costs(
-                gun("Strafing gun", SHORT, 2, 9.0, Medium, G | A),
+                gun("Strafing gun", 450.0, 2, 10.0, Medium, G | A),
                 3.0,
-                8,
+                38,
                 [2, 0, 0],
                 2.0,
             )
         },
+        // 70 mm, 2.8 km.
         WeaponDef {
             pass: Pass::Strafe,
             indirect: false,
+            radius: 15.0,
             ..costs(
                 thrown(
-                    gun("Strafing rockets", MEDIUM, 10, 45.0, Blast, G | S),
+                    gun("Strafing rockets", 650.0, 10, 40.0, Blast, G | S),
                     Flight::Shell,
                     340.0,
                     0.01,
                 ),
                 4.0,
-                6,
-                [0, 1, 0],
+                25,
+                [1, 1, 0],
                 2.0,
             )
         },
+        // 250 kg with wings, 46 km from as high as it can be dropped.
         WeaponDef {
             pass: Pass::Glide,
+            radius: 50.0,
             ..costs(
                 thrown(
-                    gun("Glide bomb", 2000.0, 120, 160.0, BigBlast, G | S),
+                    gun("Glide bomb", 2000.0, 120, 240.0, BigBlast, G | S),
                     Flight::Bomb,
                     260.0,
                     0.0,
                 ),
                 10.0,
-                12,
-                [1, 1, 0],
-                4.0,
+                71,
+                [6, 4, 2],
+                5.0,
             )
         },
         WeaponDef {
@@ -520,149 +543,165 @@ pub(super) const DEFS: [WeaponDef; 31] = {
                     0.0,
                 ),
                 60.0,
-                98,
-                [15, 5, 2],
-                12.0,
+                243,
+                [34, 25, 8],
+                16.0,
             )
         },
+        // HARM, 100 km: farther than what it is after.
         WeaponDef {
             launch: Drop,
             indirect: true,
             ..costs(
                 missile(
-                    gun("Anti-radar missile", 1600.0, 100, 100.0, Blast, G | A | S),
+                    gun("Anti-radar missile", 2700.0, 100, 160.0, Blast, G | A | S),
                     420.0,
                     3.5,
                     400.0,
                     Seeker::Radar,
                 ),
                 8.0,
-                23,
-                [3, 1, 3],
+                43,
+                [4, 4, 1],
                 4.0,
             )
         },
+        // 227 mm, 75 km. A launcher needs minutes for the next salvo.
         WeaponDef {
             salvo: 8,
             gap: 5,
+            radius: 45.0,
             ..costs(
                 thrown(
-                    gun("Rocket artillery", STRATEGIC, 600, 25.0, Blast, G),
+                    gun("Rocket artillery", 2400.0, 1200, 60.0, Blast, G),
                     Flight::Shell,
                     300.0,
                     0.035,
                 ),
                 22.0,
-                31,
-                [6, 2, 1],
-                6.0,
+                97,
+                [9, 4, 1],
+                5.5,
             )
         },
+        // 81 mm, 5.6 km.
         WeaponDef {
             least: 100.0,
+            radius: 30.0,
             ..costs(
                 thrown(
-                    gun("Mortar", LONG, 70, 30.0, Blast, G),
+                    gun("Mortar", 860.0, 80, 35.0, Blast, G),
                     Flight::Shell,
                     150.0,
                     0.012,
                 ),
                 6.0,
-                9,
-                [1, 0, 0],
-                3.0,
+                36,
+                [3, 0, 0],
+                2.0,
             )
         },
+        // Stinger, 4.8 km.
         WeaponDef {
             indirect: true,
             ..costs(
                 missile(
-                    gun("Shoulder missile", AIR_SHORT, 70, 45.0, Frag, A),
+                    gun("Shoulder missile", 810.0, 200, 100.0, Frag, A),
                     420.0,
                     1.5,
                     300.0,
                     Seeker::Heat,
                 ),
                 4.0,
-                19,
-                [2, 0, 2],
-                3.0,
+                17,
+                [1, 0, 1],
+                2.0,
             )
         },
+        // 8.6 mm, 1.5 km.
         costs(
-            gun("Sniper rifle", LONG, 80, 60.0, Small, G),
+            gun("Sniper rifle", 510.0, 80, 60.0, Small, G),
             2.0,
-            7,
+            20,
             [1, 0, 0],
             2.0,
         ),
-        costs(
-            thrown(
-                gun("Grenade launcher", SHORT, 35, 28.0, Blast, G),
-                Flight::Shell,
-                140.0,
-                0.01,
-            ),
-            3.0,
-            3,
-            [0; 3],
-            2.0,
-        ),
+        // 40 mm, 400 m.
+        WeaponDef {
+            radius: 12.0,
+            ..costs(
+                thrown(
+                    gun("Grenade launcher", 300.0, 40, 30.0, Blast, G),
+                    Flight::Shell,
+                    140.0,
+                    0.01,
+                ),
+                3.0,
+                10,
+                [0; 3],
+                2.0,
+            )
+        },
+        // Harpoon, 130 km.
         WeaponDef {
             launch: Vertical,
             indirect: true,
             ..costs(
                 missile(
-                    gun("Anti-ship missile", 2400.0, 120, 160.0, AntiShip, S),
+                    gun("Anti-ship missile", 3000.0, 400, 350.0, AntiShip, S),
                     420.0,
                     2.2,
                     220.0,
                     Seeker::Radar,
                 ),
                 16.0,
-                27,
-                [3, 2, 3],
-                6.0,
+                157,
+                [13, 11, 4],
+                9.5,
             )
         },
+        // Tomahawk, 1500 km.
         WeaponDef {
             launch: Vertical,
             indirect: true,
+            radius: 60.0,
             ..costs(
                 missile(
-                    gun("Cruise missile", 8000.0, 240, 160.0, BigBlast, G | S),
+                    gun("Cruise missile", 8000.0, 600, 500.0, BigBlast, G | S),
                     250.0,
                     1.7,
                     140.0,
                     Seeker::Radar,
                 ),
                 22.0,
-                58,
-                [8, 3, 6],
+                119,
+                [10, 9, 3],
                 8.0,
             )
         },
         costs(
             gun("Mine layer", 0.0, 0, 0.0, None, 0),
             6.0,
-            12,
+            15,
             [1, 0, 0],
             3.0,
         ),
+        // Harop, 250 km.
         WeaponDef {
             indirect: true,
+            radius: 20.0,
             ..costs(
                 missile(
-                    gun("Strike drone", 4000.0, 200, 110.0, Blast, G | S),
+                    gun("Strike drone", 4000.0, 300, 160.0, Blast, G | S),
                     180.0,
                     2.6,
                     90.0,
                     Seeker::Radar,
                 ),
                 14.0,
-                26,
-                [3, 2, 2],
-                6.0,
+                45,
+                [5, 5, 2],
+                4.5,
             )
         },
         WeaponDef {
@@ -674,12 +713,15 @@ pub(super) const DEFS: [WeaponDef; 31] = {
                 0.0,
             )
         },
-        thrown(
-            gun("Laser beam", 0.0, 0, 400.0, Blast, G | S),
-            Flight::Shell,
-            0.0,
-            0.0,
-        ),
+        WeaponDef {
+            radius: 40.0,
+            ..thrown(
+                gun("Laser beam", 0.0, 0, 400.0, Blast, G | S),
+                Flight::Shell,
+                0.0,
+                0.0,
+            )
+        },
     ]
 };
 

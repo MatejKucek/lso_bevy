@@ -15,6 +15,7 @@ use super::super::units::Class;
 use super::super::units::{Chassis, TICKS, UnitKind};
 use super::super::*;
 use super::super::{ferry, nation, scenario};
+use super::production::eyes;
 use super::senses::Mark;
 use super::war::{Plan, Squad};
 use super::{Machine, Mind, Orders, View};
@@ -265,6 +266,42 @@ fn who_is_out_comes_back_to_defend_the_base() {
     run(&mut sim, 120.0);
     assert_eq!(alive(&sim, &foes), 0, "the base is free again");
     assert!(alive(&sim, &units) >= 8);
+}
+
+#[test]
+fn a_radar_car_follows_a_large_group_and_waits_at_home_otherwise() {
+    let (home, there) = (vec2(500.0, 1500.0), vec2(2900.0, 1500.0));
+    let list = [
+        (BuildingKind::Headquarters, 0, home),
+        (BuildingKind::Headquarters, 1, there),
+    ];
+    let mut sim = camp(24, &list);
+    let units = put(&mut sim, UnitKind::TANK, 0, 12, vec2(1100.0, 1500.0));
+    let car = put(&mut sim, eyes(), 0, 1, home + vec2(150.0, 0.0))[0];
+    run(&mut sim, 3.0);
+    let before = at(&sim, car).unwrap();
+    assert!(before.distance(home) < 700.0, "nobody is out: {before}");
+    let tick = mind(&mut sim).senses.tick;
+    mind(&mut sim).war.squads = vec![Squad {
+        number: 1,
+        units: units.clone(),
+        plan: Plan::Attack,
+        goal: there,
+        since: tick,
+        across: false,
+    }];
+    sim.send(Command::Go {
+        units: units.clone(),
+        goal: vec2(1900.0, 1500.0),
+        mode: Mode::Move,
+    });
+    run(&mut sim, 45.0);
+    let places: Vec<Vec2> = units.iter().filter_map(|id| at(&sim, *id)).collect();
+    let middle = places.iter().sum::<Vec2>() / places.len() as f32;
+    let car = at(&sim, car).unwrap();
+    assert!(middle.x > 1400.0, "{middle}");
+    assert!(car.distance(middle) < 450.0, "{car} is not with {middle}");
+    assert!(car.x < middle.x, "it stays behind them");
 }
 
 #[test]

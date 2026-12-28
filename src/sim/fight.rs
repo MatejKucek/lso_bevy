@@ -485,7 +485,7 @@ impl Field<'_> {
             me.go_off(gun, slot, def);
             *turret = turn(*turret, (threat.at.xz() - me.at).to_angle(), me.aim * DT);
             let roll = || arms::chance(self.tick, me.id, u64::from(threat.number));
-            let hits = !threat.icbm || roll() < defence::catches(threat.velocity.length());
+            let hits = roll() < defence::catches(def, threat);
             return Some(Fired {
                 missile: hits.then_some(threat.number),
                 ..me.shot(gun, slot, threat.at)

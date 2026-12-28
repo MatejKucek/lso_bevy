@@ -33,8 +33,8 @@ Who rides in what is `sim/transport.rs`, who carries goods is `sim/work.rs`.
   waits behind the others, so there is always one who moves.
 - Attacks: guns and rockets in a low pass and again from the other side, glide bombs from as far as the altitude
   allows (3.5 m per metre), missiles from their range and away, bombs from above the target.
-- Ammunition per weapon. Who has none left flies home, gets new (seconds per weapon as in the original) and goes
-  on with his order. Helicopters also get it beside a parking place, a hangar or a factory.
+- Ammunition per weapon. Who has none left flies home, gets new (as many seconds per weapon as it takes to build) and
+  goes on with his order. Helicopters also get it beside a parking place, a hangar or a factory.
 - Kinds of ammunition and ICBMs of bombers: see `arms.md`.
 - Loiter drones are gone when they have fired.
 - Cargo helicopters and cargo drones carry goods like trucks do, but to and from every place: to islands, and to rigs,

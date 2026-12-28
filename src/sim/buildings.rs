@@ -3,7 +3,6 @@
 use super::units::{Category, Class, Cost, Good, Goods, UnitKind, cost};
 use super::weapons::Weapon;
 use bevy::math::Vec2;
-use std::sync::LazyLock;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 #[repr(u8)]
@@ -119,7 +118,7 @@ const DEFS: [BuildingDef; BuildingKind::COUNT] = [
     def("Headquarters", (12.0, 12.0), 6000, cost(200, 10, [40, 10, 5]), [480; 3], 12.0),
     makes(&[Category::Infantry], def("Barracks", (4.0, 8.0), 600, cost(6, 4, [2, 0, 0]), [200; 3], 4.5)),
     makes(&[Category::Vehicles], def("Vehicle factory", (20.0, 20.0), 1800, cost(40, 10, [25, 8, 3]), [250; 3], 11.5)),
-    armed(Weapon::MachineGun, def("Bunker", (8.0, 8.0), 2500, cost(6, 3, [6, 2, 0]), NOTHING, 4.0)),
+    armed(Weapon::MachineGun, def("Bunker", (8.0, 8.0), 2500, cost(25, 2, [10, 1, 0]), NOTHING, 5.0)),
     def("Storage", (12.0, 12.0), 2000, cost(0, 2, NOTHING), [480; 3], 6.0),
     def("Steel mill", (20.0, 20.0), 2400, cost(20, 8, [12, 5, 2]), [200, 0, 0], 12.5),
     def("Refinery", (20.0, 20.0), 1200, cost(20, 8, [12, 3, 0]), [0, 200, 0], 8.5),
@@ -140,22 +139,22 @@ const DEFS: [BuildingDef; BuildingKind::COUNT] = [
     def("Runway", (90.0, 16.0), 600, cost(0, 0, NOTHING), NOTHING, 0.0),
     def("Aircraft parking", (8.0, 8.0), 600, cost(0, 0, NOTHING), NOTHING, 0.0),
     def("Hangar", (10.0, 10.0), 800, cost(30, 3, [10, 3, 3]), NOTHING, 9.0),
-    armed(Weapon::AntiAir, def("Anti-air turret", (2.0, 2.0), 1000, cost(40, 2, [3, 1, 3]), NOTHING, 4.0)),
+    armed(Weapon::AntiAir, def("Anti-air turret", (2.0, 2.0), 1000, cost(80, 2, [8, 3, 3]), NOTHING, 8.0)),
     armed(Weapon::MachineGun, def("Sentry gun", (2.0, 2.0), 800, cost(20, 1, [3, 1, 2]), NOTHING, 3.0)),
     BuildingDef {
         radar: 2500.0,
-        ..def("Radar", (2.0, 2.0), 800, cost(10, 2, [2, 0, 2]), NOTHING, 4.5)
+        ..def("Radar", (2.0, 2.0), 800, cost(50, 1, [4, 0, 2]), NOTHING, 5.0)
     },
     def("Trade depot", (14.0, 14.0), 1200, cost(30, 4, [8, 2, 0]), [360; 3], 6.5),
-    armed(Weapon::Icbm, def("Missile silo", (10.0, 10.0), 2500, cost(60, 8, [15, 6, 10]), NOTHING, 4.0)),
+    armed(Weapon::Icbm, def("Missile silo", (10.0, 10.0), 2500, cost(320, 8, [34, 12, 14]), NOTHING, 25.0)),
     on(Site::Water, def("Oil rig", (12.0, 12.0), 1400, cost(40, 6, [20, 6, 0]), [0, 200, 0], 14.5)),
     BuildingDef {
         sonar: 900.0,
-        ..on(Site::Coast, def("Sonar", (3.0, 3.0), 800, cost(15, 2, [3, 0, 3]), NOTHING, 4.5))
+        ..on(Site::Coast, def("Sonar", (3.0, 3.0), 800, cost(50, 1, [4, 0, 2]), NOTHING, 5.0))
     },
     BuildingDef {
         jams: 1200.0,
-        ..def("Jammer", (3.0, 3.0), 900, cost(20, 2, [3, 0, 4]), NOTHING, 3.0)
+        ..def("Jammer", (3.0, 3.0), 900, cost(74, 1, [5, 0, 3]), NOTHING, 5.0)
     },
     def("Sandbags", (4.0, 1.0), 400, cost(2, 0, NOTHING), NOTHING, 0.0),
     def("Concrete wall", (4.0, 1.0), 1600, cost(4, 0, [1, 0, 0]), NOTHING, 3.0),
@@ -163,16 +162,6 @@ const DEFS: [BuildingDef; BuildingKind::COUNT] = [
     def("Iron gate", (16.0, 1.0), 2400, cost(20, 2, NOTHING), NOTHING, 3.0),
     def("Launch pad", (16.0, 14.0), 3000, cost(500, 20, [120, 40, 80]), [160; 3], 15.5),
 ];
-
-/// The most of each good that one unit of a category takes.
-static DEAREST: LazyLock<[Goods; 6]> = LazyLock::new(|| {
-    let mut most = [NOTHING; 6];
-    for def in UnitKind::all().map(UnitKind::def) {
-        let most = &mut most[def.category as usize];
-        (0..3).for_each(|g| most[g] = most[g].max(def.cost.goods[g]));
-    }
-    most
-});
 
 impl BuildingKind {
     pub const COUNT: usize = 30;
@@ -246,21 +235,19 @@ impl BuildingKind {
         }
     }
 
-    /// Stock of a good it wants to have at hand: enough for a few of the usual things it makes, and for the
-    /// dearest one.
+    /// Stock of a good it wants to have at hand: enough for a few of the usual things it makes. What a dearer one
+    /// takes is brought when somebody orders it (`Building::dearest`), or a yard would hoard the steel of a carrier.
     pub fn wants(self, good: Good) -> i32 {
-        let g = good as usize;
         let usual: Goods = match self {
-            BuildingKind::ChipFactory => return [10, 0, 0][g],
-            BuildingKind::ResearchLab => return [0, 0, 10][g],
+            BuildingKind::ChipFactory => [10, 0, 0],
+            BuildingKind::ResearchLab => [0, 0, 10],
             BuildingKind::Barracks => [8, 2, 4],
-            BuildingKind::VehicleFactory => [30, 18, 8],
-            BuildingKind::AerialFactory => [24, 50, 12],
-            BuildingKind::SpecialFactory | BuildingKind::Shipyard => [40, 50, 10],
-            _ => return 0,
+            BuildingKind::VehicleFactory => [36, 18, 12],
+            BuildingKind::AerialFactory => [24, 50, 24],
+            BuildingKind::SpecialFactory | BuildingKind::Shipyard => [60, 40, 24],
+            _ => NOTHING,
         };
-        let dearest = self.def().makes.iter().map(|c| DEAREST[*c as usize][g]);
-        usual[g].max(dearest.max().unwrap_or(0))
+        usual[good as usize]
     }
 
     pub fn is_wall(self) -> bool {
@@ -308,10 +295,12 @@ mod tests {
             for unit in UnitKind::all().filter(|u| building.can_make(*u)) {
                 for good in Good::ALL {
                     let bill = unit.def().cost.goods[good as usize];
-                    if building != BuildingKind::Headquarters {
-                        assert!(building.wants(good) >= bill);
-                    }
-                    assert!(building.def().room[good as usize] >= building.wants(good));
+                    let room = building.def().room[good as usize];
+                    assert!(
+                        room >= bill && room >= building.wants(good),
+                        "{}",
+                        unit.def().name
+                    );
                 }
             }
         }

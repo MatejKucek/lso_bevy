@@ -110,12 +110,12 @@ pub fn watch(
     let (ids, kinds) = units.contiguous_iter().unwrap().next().unwrap_or_default();
     (threats.lo, threats.hi) = (Vec2::MAX, Vec2::MIN);
     // There can be thousands of buildings and hundreds of missiles.
-    let at_buildings = |r: &Round| r.is_threat() && matches!(r.target, Some(Target::Building(_)));
+    let at_buildings = |r: &Round| r.is_target() && matches!(r.target, Some(Target::Building(_)));
     let owners: EntityHashMap<u8> = match rounds.all.iter().any(at_buildings) {
         true => sight.standing.iter().map(|b| (b.id, b.owner)).collect(),
         false => EntityHashMap::default(),
     };
-    for r in rounds.all.iter().filter(|r| r.is_threat()) {
+    for r in rounds.all.iter().filter(|r| r.is_target()) {
         let after = r.target.and_then(|t| match t {
             Target::Unit(id) => Some(kinds[row_of(entities, ids, id)?].owner),
             Target::Building(id) => owners.get(&id).copied(),
@@ -151,9 +151,17 @@ pub fn screens(def: &WeaponDef, weapon: Weapon, launches: bool) -> Option<f32> {
     }
 }
 
-/// Chance that a shot at an ICBM of this speed hits: slow it is easy, on its way down hardly.
-pub fn catches(speed: f32) -> f32 {
-    0.65 - 0.60 * ((speed - 300.0) / 1500.0).clamp(0.0, 1.0)
+/// Chance that a shot of this weapon at a missile hits. An ICBM is easy while it is slow, and hardly to be hit on its
+/// way down.
+pub fn catches(def: &WeaponDef, threat: &Threat) -> f32 {
+    if threat.icbm {
+        let speed = threat.velocity.length();
+        return 0.65 - 0.60 * ((speed - 300.0) / 1500.0).clamp(0.0, 1.0);
+    }
+    match def.flight {
+        Flight::Instant => 0.25,
+        _ => 0.75,
+    }
 }
 
 /// What a unit has left against missiles. Times are the ticks at which something is ready again.

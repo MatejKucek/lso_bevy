@@ -28,6 +28,9 @@ pub fn run(args: &[&str]) {
     if args.contains(&"duel") {
         return crate::matches::duels(args);
     }
+    if args.contains(&"balance") {
+        return crate::balance::run(args);
+    }
     if args.contains(&"match") {
         return crate::matches::run(args);
     }

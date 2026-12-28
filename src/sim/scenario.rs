@@ -607,7 +607,7 @@ pub fn duel(a: (UnitKind, usize), b: (UnitKind, usize), settings: Settings) -> S
     let chunks = IVec2::splat(2048 / CHUNK);
     let land = Land::new(Arc::new(Terrain::flat(chunks)), Vec::new());
     let mut sim = Sim::new(land, chunks, settings);
-    let places = [vec2(500.0, 1024.0), vec2(1500.0, 1024.0)];
+    let places = [vec2(300.0, 1024.0), vec2(1750.0, 1024.0)];
     for (owner, (kind, count)) in [a, b].into_iter().enumerate() {
         let (at, goal) = (places[owner], places[1 - owner]);
         let pitch = 2.0 * kind.def().radius + 1.75;
@@ -624,6 +624,89 @@ pub fn duel(a: (UnitKind, usize), b: (UnitKind, usize), settings: Settings) -> S
             goal,
             mode: Mode::Attack,
         });
+    }
+    sim
+}
+
+/// Where `battle` is fought: on land, on land with an airfield behind each army, or at sea.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Field {
+    Land,
+    Air,
+    Sea,
+}
+
+/// Two armies of several kinds that go for each other. Those with the shortest reach stand in front, aircraft begin in
+/// the air. `gap` is how far apart the fronts are, `dice` moves everybody a little.
+pub fn battle(
+    field: Field,
+    armies: [&[(UnitKind, usize)]; 2],
+    gap: f32,
+    dice: u64,
+    settings: Settings,
+) -> Sim {
+    /// Along the front.
+    const WIDTH: f32 = 420.0;
+    let chunks = IVec2::splat(4096 / CHUNK);
+    let terrain = match field {
+        Field::Sea => Terrain::from_heights(chunks, |_| -20.0),
+        _ => Terrain::plain(chunks, 9.0),
+    };
+    let mut sim = Sim::new(Land::new(Arc::new(terrain), Vec::new()), chunks, settings);
+    let middle = Vec2::splat(2048.0);
+    let mut dice = Dice(dice * 7919 + 1);
+    let mut orders = Vec::new();
+    sim.install(|world| {
+        for (owner, army) in armies.into_iter().enumerate() {
+            let front = if owner == 0 { Vec2::X } else { -Vec2::X };
+            if field == Field::Air {
+                let at = |back: f32, across: f32| middle - front * back + front.perp() * across;
+                let mut list = vec![(BuildingKind::Runway, owner as u8, at(1300.0, 0.0), 0.0)];
+                for i in 0..8 {
+                    let across = if i < 4 { 66.0 } else { -66.0 };
+                    let p = at(1300.0 - 60.0 + 30.0 * (i % 4) as f32, across);
+                    list.push((BuildingKind::Hangar, owner as u8, p, 0.0));
+                }
+                build_turned(world, &list);
+            }
+            let mut kinds: Vec<_> = army.iter().filter(|k| k.1 > 0).copied().collect();
+            kinds.sort_by(|a, b| a.0.def().range.total_cmp(&b.0.def().range));
+            let mut back = 0.5 * gap;
+            let mut ids = Vec::new();
+            for (kind, count) in kinds {
+                let def = kind.def();
+                let pitch = if kind.sails() { 30.0 } else { 4.0 } + 2.0 * def.radius;
+                let columns = ((WIDTH / pitch) as usize).clamp(1, count);
+                for i in 0..count {
+                    let (row, column) = (i / columns, i % columns);
+                    // Few of a kind stand apart from each other, many shoulder to shoulder.
+                    let across = (column as f32 + 0.5) / columns as f32 - 0.5;
+                    let off = vec2(dice.roll() - 0.5, dice.roll() - 0.5) * pitch * 0.3;
+                    let p = middle - front * (back + row as f32 * pitch)
+                        + front.perp() * across * WIDTH
+                        + off;
+                    let mut unit = base::unit(kind, owner as u8, p, front.to_angle());
+                    if kind.flies() {
+                        (unit.height.now, unit.height.last) =
+                            (super::air::USUAL, super::air::USUAL);
+                    }
+                    ids.push(world.spawn(unit).id());
+                }
+                back += if kind.flies() {
+                    0.0
+                } else {
+                    count.div_ceil(columns) as f32 * pitch
+                };
+            }
+            orders.push(Command::Go {
+                units: ids,
+                goal: middle + front * gap * 0.6,
+                mode: Mode::Attack,
+            });
+        }
+    });
+    for order in orders {
+        sim.send(order);
     }
     sim
 }

@@ -7,19 +7,29 @@ use std::sync::OnceLock;
 
 const ARMORS: usize = Armor::COUNT;
 
-// These four are chosen so that the result says who wins in `lso_bevy bench duel`, which it does for nine of ten
-// pairs.
+// These are chosen so that the result says who wins in `lso_bevy bench duel`, which it does for nine of ten pairs.
 /// Seconds in which a fight is decided: what a weapon does at once counts for more than what it does all day.
-const DECIDES: f32 = 4.0;
-/// How many others an explosion usually harms besides the one it was meant for, and how much of that is lost with
-/// each second in which they can get away.
+const DECIDES: f32 = 15.0;
+/// How many others an explosion of `WIDE` metres usually harms besides the one it was meant for, how that grows with
+/// its radius, and how much of the harm is lost with each second in which they can get away.
 const CROWD: f32 = 6.0;
-const LATE: f32 = 0.5;
+const WIDE: f32 = 45.0;
+const WIDER: f32 = 1.2;
+const LATE: f32 = 0.95;
+/// What is left of missiles against units on the ground: several go for the same one, and all but the first are lost.
+const ALONE: f32 = 0.45;
 /// Seconds in which an aircraft gets to its target and is back with new ammunition.
 const SORTIE: f32 = 45.0;
-/// Range that counts as the usual one, and what people who cannot run get done with a shorter one.
+/// Range that counts as the usual one, how much more helps, and what people who cannot run get done with a shorter one.
 const USUAL: f32 = 450.0;
-const SHORT: f32 = 0.6;
+const FAR: f32 = 0.23;
+const SHORT: f32 = 0.15;
+/// Metres per second at which vehicles usually drive, and how much it helps to be faster.
+const PACE: f32 = 15.0;
+const FASTER: f32 = 0.63;
+
+/// Health of what usually has each armour: more than that is wasted on one of them.
+const FULL: [f32; ARMORS] = [1e9, 60.0, 120.0, 180.0, 250.0, 900.0, 300.0, 150.0, 1e9];
 
 /// What something does to each kind of armour in a second, and how much it takes.
 #[derive(Clone, Copy, Debug)]
@@ -27,6 +37,8 @@ pub struct Punch {
     pub health: f32,
     pub armor: Armor,
     pub bite: [f32; ARMORS],
+    /// How much of the bite it owes to its speed.
+    faster: f32,
 }
 
 /// Where a body with this armour is to be found.
@@ -45,14 +57,15 @@ fn bite(weapon: Weapon, stores: Option<u8>) -> [f32; ARMORS] {
     if weapon.is_manual() || def.reload == 0 {
         return bite;
     }
-    let shots = f32::from(def.salvo) * (1.0 + (DECIDES * TICKS / f32::from(def.reload)).floor());
-    let mut often = shots / DECIDES;
+    // The first shot is there at once.
+    let mut often = f32::from(def.salvo) * (1.0 / DECIDES + TICKS / f32::from(def.reload));
     // An aircraft has few rounds and spends most of its time on the way.
     if let Some(stores) = stores {
         often = often.min(f32::from(weapon.rounds(stores)) / SORTIE);
     }
-    let reach = (def.range / USUAL).powf(0.3).clamp(0.4, 2.5);
+    let reach = (def.range / USUAL).powf(FAR);
     let blast = matches!(def.flight, Flight::Shell | Flight::Bomb);
+    let missile = def.flight == Flight::Missile;
     let late = if def.speed > 0.0 && def.flight != Flight::Missile {
         1.0 / (1.0 + LATE * def.range.min(USUAL) / def.speed)
     } else {
@@ -62,12 +75,19 @@ fn bite(weapon: Weapon, stores: Option<u8>) -> [f32; ARMORS] {
         if def.hits & layer_of(armor) != 0 {
             // Houses stand apart.
             let crowd = match blast {
-                true if armor != Armor::Structure as usize => 1.0 + CROWD,
+                true if armor != Armor::Structure as usize => {
+                    1.0 + CROWD * (def.blast() / WIDE).powf(WIDER).min(2.0)
+                }
                 true if def.blast() > 30.0 => 2.0,
                 _ => 1.0,
             };
             let effect = def.warhead.effect()[armor];
-            *bite = def.damage * often * effect * reach * crowd * late;
+            let alone = match layer_of(armor) {
+                layer::GROUND if armor != Armor::Structure as usize && missile => ALONE,
+                _ => 1.0,
+            };
+            let harm = (def.damage * effect).min(FULL[armor]) * alone;
+            *bite = harm * often * reach * crowd * late;
         }
     }
     bite
@@ -95,10 +115,17 @@ impl Punch {
         if def.speed < 5.0 && def.range < 500.0 {
             all.iter_mut().for_each(|b| *b *= SHORT);
         }
+        // Whoever is fast chooses where to fight, and does not come one after the other.
+        let faster = match def.domain {
+            Domain::Land => (def.speed / PACE).powf(FASTER),
+            _ => 1.0,
+        };
+        all.iter_mut().for_each(|b| *b *= faster);
         Self {
             health: def.health as f32,
             armor: def.armor,
             bite: all,
+            faster,
         }
     }
 
@@ -107,6 +134,7 @@ impl Punch {
             health: kind.def().health as f32,
             armor: Armor::Structure,
             bite: bite(kind.def().weapon, None),
+            faster: 1.0,
         })
     }
 }
@@ -186,7 +214,8 @@ pub fn price(def: &UnitDef, rates: &Rates) -> f32 {
 }
 
 /// How much one gets for the money when one sends this kind against such an enemy: what it does to him times how
-/// long it lasts, for the square of its price, as with twice as many of them both get twice as much.
+/// long it lasts, for the square of its price, as with twice as many of them both get twice as much. In an army of many
+/// kinds it does not help to be faster than the others.
 pub fn value(kind: UnitKind, enemy: &Mix, price: f32) -> f32 {
     worth(&Punch::of_unit(kind), enemy, price)
 }
@@ -200,7 +229,7 @@ pub fn worth(punch: &Punch, enemy: &Mix, price: f32) -> f32 {
         .map(|a| punch.bite[a] * enemy.health[a] / all)
         .sum();
     let gets = enemy.bite[punch.armor as usize] / enemy.bite.iter().sum::<f32>().max(1.0);
-    does * punch.health / (gets + 0.03) / (price * price)
+    does / punch.faster * punch.health / (gets + 0.03) / (price * price)
 }
 
 #[cfg(test)]

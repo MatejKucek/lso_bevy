@@ -1,5 +1,6 @@
 //! What units can do. A unit is a chassis with weapons or equipment on it; every combination the factories offer
-//! is one `UnitKind`. Numbers of `Units.cs`, `UnitTiers.cs`, `UnitFootprint.cs` and `ProductionCatalog.cs`.
+//! is one `UnitKind`. The kinds are those of `Units.cs` and `ProductionCatalog.cs`; how their numbers were found is in
+//! `docs/parts/balance.md`.
 
 use super::designs::{self, Design, Module};
 use super::weapons::{Armor, SLOTS, Weapon, layer};
@@ -126,11 +127,11 @@ impl Class {
             def(100, Airframe, 0.5, 16.0, 0.0, 2, 1, 1.2),
             def(140, Airframe, 0.8, 28.0, 0.0, 4, 2, 1.0),
             def(260, Airframe, 0.35, 80.0, 0.0, 5, 2, 0.45),
-            def(250, Hull, 1.0, 35.0, 0.42, 1, 2, 0.5),
-            def(400, Hull, 1.0, 65.0, 0.32, 2, 2, 0.35),
-            def(700, Hull, 1.0, 120.0, 0.22, 3, 2, 0.25),
-            def(600, Hull, 1.0, 150.0, 0.16, 4, 2, 0.2),
-            def(900, Hull, 1.0, 45.0, 0.10, 3, 2, 0.12),
+            def(300, Hull, 1.0, 35.0, 0.42, 1, 2, 0.5),
+            def(600, Hull, 1.0, 65.0, 0.32, 2, 2, 0.35),
+            def(1500, Hull, 1.0, 120.0, 0.22, 3, 2, 0.25),
+            def(1200, Hull, 1.0, 150.0, 0.16, 4, 2, 0.2),
+            def(2000, Hull, 1.0, 45.0, 0.10, 3, 2, 0.12),
             def(120, Pressure, 0.7, 18.0, 0.40, 1, 1, 0.6),
             def(300, Pressure, 1.0, 65.0, 0.28, 3, 1, 0.35),
             def(500, Pressure, 1.0, 90.0, 0.18, 3, 1, 0.25),
@@ -296,45 +297,45 @@ const CHASSIS: [ChassisDef; Chassis::COUNT] = {
     [
         carries(6, 0, tough(0.7, body("Worker", Human, Land, cost(9, 1, [0; 3]), 1.5, MAN, 3.0, 360.0))),
         body("Light infantry", Human, Land, cost(15, 1, [1, 0, 0]), 3.0, MAN, 2.5, 360.0),
-        tough(1.5, body("Medium infantry", Human, Land, cost(14, 1, [2, 0, 0]), 3.5, MAN, 2.5, 360.0)),
+        tough(1.5, body("Medium infantry", Human, Land, cost(22, 1, [2, 0, 0]), 4.0, MAN, 2.5, 360.0)),
         ChassisDef {
             armor: Some(Armor::Light),
-            ..tough(2.2, body("Heavy infantry", Human, Land, cost(24, 2, [2, 0, 0]), 5.0, MAN, 2.5, 360.0))
+            ..tough(2.2, body("Heavy infantry", Human, Land, cost(29, 2, [2, 0, 0]), 4.0, MAN, 2.5, 360.0))
         },
-        tough(1.2, body("Stealth infantry", Human, Land, cost(30, 1, [2, 0, 0]), 5.0, MAN, 2.5, 750.0)),
-        carries(10, 4, tough(0.8, body("Car", LightVehicle, Land, cost(32, 1, [5, 2, 0]), 5.0, 2.67, 40.0, 340.0))),
-        carries(40, 12, body("Truck", LightVehicle, Land, cost(56, 1, [6, 3, 0]), 7.0, 4.0, 30.0, 360.0)),
-        carries(0, 8, body("IFV", MediumVehicle, Land, cost(46, 3, [7, 4, 1]), 8.5, 3.85, 25.0, 370.0)),
-        body("Tank", HeavyVehicle, Land, cost(48, 3, [8, 6, 2]), 10.5, 3.66, 20.0, 380.0),
-        tough(0.9, body("Autonomous vehicle", MediumVehicle, Land, cost(49, 0, [7, 5, 5]), 10.5, 2.73, 25.0, 420.0)),
-        carries(350, 60, hull(5.0, body("Cargo ship", Corvette, Water, cost(98, 8, [11, 8, 0]), 14.5, 25.0, 16.0, 460.0))),
-        hull(5.0, body("Corvette", Boat, Water, cost(40, 6, [4, 6, 0]), 7.5, 15.0, 19.0, 430.0)),
-        hull(5.0, body("Destroyer", Corvette, Water, cost(71, 8, [9, 8, 0]), 12.5, 25.0, 16.0, 480.0)),
-        hull(5.8, body("Battleship", Destroyer, Water, cost(65, 20, [12, 18, 3]), 22.0, 37.5, 14.0, 560.0)),
-        hull(7.3, body("Light carrier", Cruiser, Water, cost(58, 24, [11, 20, 3]), 23.5, 55.0, 12.5, 540.0)),
-        hull(29.6, body("Carrier", Carrier, Water, cost(104, 30, [18, 26, 4]), 33.0, 93.0, 11.0, 580.0)),
-        hull(0.77, body("Drone boat", DroneShip, Water, cost(54, 0, [7, 2, 5]), 9.0, 2.98, 21.0, 380.0)),
-        hull(0.45, body("Sub drone", LightSub, Deep, cost(34, 0, [6, 3, 2]), 6.0, 4.0, 6.0, 320.0)),
-        hull(0.8, body("Submarine", MediumSub, Deep, cost(80, 12, [16, 10, 6]), 21.0, 8.0, 9.0, 480.0)),
-        hull(1.2, body("Missile submarine", HeavySub, Deep, cost(100, 18, [18, 15, 7]), 27.0, 12.0, 13.0, 520.0)),
-        body("Drone", Vtol, Air, cost(42, 0, [4, 0, 3]), 5.0, 1.71, 200.0, 400.0),
-        carries(4, 0, body("Cargo drone", Vtol, Air, cost(50, 0, [6, 2, 5]), 8.0, 1.71, 240.0, 560.0)),
-        carries(32, 30, body("Cargo helicopter", Vtol, Air, cost(64, 2, [10, 5, 5]), 12.0, 15.16, 250.0, 650.0)),
-        body("Helicopter", Vtol, Air, cost(68, 2, [9, 7, 4]), 11.5, 10.12, 280.0, 700.0),
-        body("Loiter drone", LightJet, Air, cost(29, 0, [3, 2, 2]), 4.0, 1.68, 390.0, 650.0),
-        body("Glide drone", LightPlane, Air, cost(38, 0, [4, 3, 4]), 6.0, 10.05, 260.0, 700.0),
-        echo(0.8, body("Light fighter", LightJet, Air, cost(28, 1, [4, 12, 2]), 7.0, 7.4, 400.0, 800.0)),
-        body("Jet", FighterJet, Air, cost(42, 1, [5, 18, 2]), 9.5, 7.49, 420.0, 900.0),
-        tough(1.4, body("Heavy fighter", FighterJet, Air, cost(60, 2, [7, 22, 3]), 13.0, 9.74, 440.0, 950.0)),
-        echo(0.45, tough(1.25, body("Advanced fighter", FighterJet, Air, cost(61, 2, [10, 24, 5]), 15.5, 12.33, 480.0, 1000.0))),
-        body("Light attack plane", LightPlane, Air, cost(44, 1, [5, 10, 2]), 7.5, 6.91, 320.0, 800.0),
-        tough(2.2, body("Armoured attack plane", LightPlane, Air, cost(46, 1, [8, 14, 4]), 11.0, 8.75, 240.0, 750.0)),
-        tough(1.3, body("Strike jet", FighterJet, Air, cost(48, 2, [6, 22, 3]), 11.5, 12.06, 400.0, 850.0)),
-        echo(1.0, body("Heavy bomber", Bomber, Air, cost(52, 5, [7, 30, 3]), 14.5, 17.49, 230.0, 850.0)),
-        body("Stealth bomber", Bomber, Air, cost(14, 4, [4, 22, 2]), 9.5, 17.9, 260.0, 850.0),
-        echo(0.6, tough(0.6, body("Recon plane", HeavyPlane, Air, cost(120, 2, [14, 26, 14]), 20.0, 16.34, 640.0, 1800.0))),
-        body("AWACS", HeavyPlane, Air, cost(28, 8, [3, 25, 1]), 11.0, 15.97, 280.0, 900.0),
-        carries(80, 60, body("Cargo plane", HeavyPlane, Air, cost(72, 3, [9, 16, 4]), 12.5, 10.02, 300.0, 820.0)),
+        tough(1.2, body("Stealth infantry", Human, Land, cost(181, 1, [9, 0, 2]), 13.0, MAN, 2.5, 550.0)),
+        carries(10, 4, tough(0.8, body("Car", LightVehicle, Land, cost(49, 1, [5, 1, 0]), 6.0, 2.67, 35.0, 340.0))),
+        carries(40, 12, body("Truck", LightVehicle, Land, cost(42, 1, [4, 1, 0]), 5.5, 4.0, 30.0, 360.0)),
+        carries(0, 8, body("IFV", MediumVehicle, Land, cost(82, 3, [10, 3, 0]), 10.0, 3.85, 25.0, 370.0)),
+        body("Tank", HeavyVehicle, Land, cost(96, 3, [16, 5, 0]), 12.5, 3.66, 20.0, 380.0),
+        tough(0.9, body("Autonomous vehicle", MediumVehicle, Land, cost(106, 0, [14, 8, 2]), 14.0, 2.73, 25.0, 420.0)),
+        carries(350, 60, hull(5.0, body("Cargo ship", Corvette, Water, cost(111, 8, [14, 4, 0]), 13.5, 25.0, 12.0, 460.0))),
+        hull(5.0, body("Corvette", Boat, Water, cost(50, 6, [5, 2, 0]), 8.0, 15.0, 19.0, 430.0)),
+        hull(5.0, body("Destroyer", Corvette, Water, cost(131, 12, [19, 7, 1]), 17.5, 25.0, 16.0, 480.0)),
+        hull(5.8, body("Battleship", Destroyer, Water, cost(336, 25, [52, 17, 2]), 33.5, 37.5, 16.0, 560.0)),
+        hull(7.3, body("Light carrier", Cruiser, Water, cost(332, 30, [52, 18, 2]), 34.5, 55.0, 12.5, 540.0)),
+        hull(29.6, body("Carrier", Carrier, Water, cost(600, 40, [98, 34, 4]), 52.5, 93.0, 15.5, 580.0)),
+        hull(0.77, body("Drone boat", DroneShip, Water, cost(18, 0, [3, 2, 1]), 5.0, 2.98, 21.0, 380.0)),
+        hull(0.45, body("Sub drone", LightSub, Deep, cost(43, 0, [7, 4, 1]), 8.0, 4.0, 6.0, 320.0)),
+        hull(0.8, body("Submarine", MediumSub, Deep, cost(279, 12, [39, 15, 4]), 28.5, 8.0, 9.0, 480.0)),
+        hull(1.2, body("Missile submarine", HeavySub, Deep, cost(327, 18, [47, 19, 5]), 33.0, 12.0, 13.0, 520.0)),
+        tough(0.4, body("Drone", Vtol, Air, cost(14, 0, [2, 0, 1]), 3.5, 1.71, 60.0, 400.0)),
+        carries(4, 0, tough(0.4, body("Cargo drone", Vtol, Air, cost(19, 0, [2, 2, 0]), 3.5, 1.71, 50.0, 560.0))),
+        carries(32, 30, body("Cargo helicopter", Vtol, Air, cost(63, 2, [6, 5, 1]), 9.0, 15.16, 80.0, 650.0)),
+        body("Helicopter", Vtol, Air, cost(71, 2, [6, 5, 1]), 9.5, 10.12, 90.0, 700.0),
+        tough(0.4, body("Loiter drone", LightJet, Air, cost(9, 0, [2, 0, 1]), 3.0, 1.68, 160.0, 650.0)),
+        tough(0.7, body("Glide drone", LightPlane, Air, cost(48, 0, [4, 4, 1]), 7.0, 10.05, 160.0, 700.0)),
+        echo(0.8, body("Light fighter", LightJet, Air, cost(64, 1, [4, 8, 1]), 9.5, 7.4, 400.0, 800.0)),
+        body("Jet", FighterJet, Air, cost(102, 1, [6, 12, 1]), 12.5, 7.49, 420.0, 900.0),
+        tough(1.4, body("Heavy fighter", FighterJet, Air, cost(105, 2, [6, 12, 1]), 12.5, 9.74, 440.0, 950.0)),
+        echo(0.45, tough(1.25, body("Advanced fighter", FighterJet, Air, cost(147, 1, [9, 16, 3]), 16.5, 12.33, 480.0, 1000.0))),
+        body("Light attack plane", LightPlane, Air, cost(88, 1, [6, 8, 1]), 11.0, 6.91, 250.0, 800.0),
+        tough(2.2, body("Armoured attack plane", LightPlane, Air, cost(77, 1, [9, 9, 1]), 11.5, 8.75, 200.0, 750.0)),
+        tough(1.3, body("Strike jet", FighterJet, Air, cost(99, 2, [6, 11, 1]), 12.0, 12.06, 400.0, 850.0)),
+        echo(1.0, body("Heavy bomber", Bomber, Air, cost(171, 5, [10, 16, 1]), 17.5, 17.49, 240.0, 850.0)),
+        body("Stealth bomber", Bomber, Air, cost(288, 2, [14, 24, 6]), 25.0, 17.9, 260.0, 850.0),
+        echo(0.6, tough(0.6, body("Recon plane", HeavyPlane, Air, cost(174, 2, [10, 18, 3]), 18.5, 16.34, 640.0, 1800.0))),
+        body("AWACS", HeavyPlane, Air, cost(129, 10, [8, 13, 1]), 16.0, 15.97, 240.0, 900.0),
+        carries(80, 60, body("Cargo plane", HeavyPlane, Air, cost(117, 3, [8, 12, 1]), 14.0, 10.02, 230.0, 820.0)),
     ]
 };
 
@@ -624,7 +625,7 @@ fn fit_of(design: &Design) -> Fit {
     };
     let sonar = match domain {
         Domain::Air => 400.0,
-        Domain::Deep => 700.0,
+        Domain::Deep => 900.0,
         Domain::Land | Domain::Water => 900.0,
     };
     let jams = match (domain, class) {
@@ -650,10 +651,12 @@ fn fit_of(design: &Design) -> Fit {
     }
 }
 
+// By the same rule as the ranges of weapons: 80 km on the ground and at sea, and 45 km in the nose of a fighter.
 const RADAR: f32 = 2500.0;
-const SHIP_RADAR: f32 = 1800.0;
-const AIR_RADAR: f32 = 1000.0;
-pub const AWACS_RADAR: f32 = 1500.0;
+const SHIP_RADAR: f32 = 2500.0;
+const AIR_RADAR: f32 = 2000.0;
+/// At sea level; every metre higher adds five (`vision::scan`).
+pub const AWACS_RADAR: f32 = 2600.0;
 
 /// Loadouts of `LoadoutDefs`.
 mod presets {
@@ -715,7 +718,7 @@ mod presets {
     );
     pub const SUB_ATTACK: Fit = sees(
         0.0,
-        700.0,
+        900.0,
         fit(&[MediumSub], [Torpedo, DepthCharge, None, None], 2),
     );
     pub const CORVETTE_ASW: Fit = sees(
@@ -737,7 +740,7 @@ mod presets {
     );
     pub const SUB_MISSILE: Fit = sees(
         0.0,
-        700.0,
+        900.0,
         fit(&[MediumSub], [Torpedo, AntiAir, None, None], 3),
     );
     pub const NAVAL_GUN: Fit = fit(&[Corvette, Destroyer], [NavalGun, None, None, None], 1);
@@ -747,7 +750,7 @@ mod presets {
         fit(&[Corvette, Destroyer], [NavalGun, AntiAir, None, None], 2),
     );
     pub const SUB_STRATEGIC: Fit =
-        sees(0.0, 700.0, fit(&[HeavySub], [Torpedo, Icbm, None, None], 2));
+        sees(0.0, 900.0, fit(&[HeavySub], [Torpedo, Icbm, None, None], 2));
     pub const NAVAL_STRATEGIC: Fit = sees(
         SHIP_RADAR,
         0.0,
@@ -899,23 +902,26 @@ impl UnitDef {
         let body = chassis.def();
         let class = body.class.def();
         let weapons = || fit.weapons.iter().map(|w| w.def());
-        let extra = [
-            (
-                fit.radar > 0.0,
-                if fit.radar == AWACS_RADAR { 6.0 } else { 3.0 },
-            ),
-            (fit.sonar > 0.0, 5.0),
-            (fit.jams > 0.0, 6.0),
-            (fit.flares, 2.0),
-            (fit.cargo, 2.0),
-            (fit.repairs && body.class != Class::Human, 8.0),
+        let far = fit.radar == AWACS_RADAR;
+        let equipment = [
+            (fit.radar > 0.0 && !far, Module::Radar),
+            (far, Module::BigRadar),
+            (fit.sonar > 0.0, Module::Sonar),
+            (fit.jams > 0.0, Module::Jammer),
+            (fit.flares, Module::Flares),
+            (fit.cargo, Module::Cargo),
+            (fit.repairs, Module::Crane),
         ];
+        let modules = || equipment.iter().filter(|e| e.0).map(|e| e.1);
+        // An engineer has his tools with him and no crane on his back.
+        let carried = |m: &Module| *m != Module::Crane || body.class != Class::Human;
         let mass = weapons().map(|w| w.mass).sum::<f32>()
-            + extra.iter().filter(|e| e.0).map(|e| e.1).sum::<f32>();
+            + modules().filter(carried).map(Module::mass).sum::<f32>();
         let mut cost = body.cost;
-        for w in weapons() {
-            cost.money += w.money;
-            (0..3).for_each(|g| cost.goods[g] += w.goods[g]);
+        let bills = weapons().map(|w| (w.money, w.goods));
+        for (money, goods) in bills.chain(modules().map(Module::price)) {
+            cost.money += money;
+            (0..3).for_each(|g| cost.goods[g] += goods[g]);
         }
         let automatic = || {
             fit.weapons
@@ -958,7 +964,9 @@ impl UnitDef {
             } else {
                 traverse(fit.weapons[0])
             },
-            build: body.build + weapons().map(|w| w.seconds).sum::<f32>(),
+            build: body.build
+                + weapons().map(|w| w.seconds).sum::<f32>()
+                + modules().map(Module::seconds).sum::<f32>(),
             cost,
             carries: if fit.cargo { body.carries } else { 0 },
             seats: body.seats,
@@ -1184,15 +1192,67 @@ mod tests {
     }
 
     #[test]
-    fn numbers_match_the_original() {
-        let rifleman = UnitKind::RIFLEMAN.def();
-        assert_eq!((rifleman.cost.money, rifleman.cost.goods), (15, [1, 0, 0]));
-        assert_eq!((rifleman.health, rifleman.build), (50, 4.0));
+    fn weight_slows_down() {
         let tank = UnitKind::TANK.def();
-        assert_eq!((tank.cost.money, tank.cost.goods), (64, [10, 6, 2]));
         assert!((tank.speed - 20.0 * (1.0 - 0.08 * 14.0 / 85.0)).abs() < 1e-3);
         // Too heavy for a car: it can hardly move.
         let car = UnitKind::find(Chassis::Car, "ICBM").unwrap().def();
-        assert!((car.speed - 8.0).abs() < 1e-3);
+        assert!((car.speed - 7.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn prices_and_ranges_are_in_the_order_of_reality() {
+        use crate::sim::machine::power::{USUALLY, price};
+        use Weapon::*;
+        let find = |chassis, role| UnitKind::find(chassis, role).unwrap();
+        let units = [
+            UnitKind::WORKER,
+            UnitKind::RIFLEMAN,
+            find(Chassis::MediumInfantry, "AT"),
+            find(Chassis::Car, "Cannon"),
+            find(Chassis::Ifv, "Cannon"),
+            UnitKind::TANK,
+            // A simple jet is a little cheaper than a tank here, because it is worth less in a battle.
+            find(Chassis::AdvancedFighter, "Multi"),
+            find(Chassis::Destroyer, "Multi"),
+            find(Chassis::Battleship, "Multi"),
+        ];
+        for pair in units.windows(2) {
+            let [a, b] = [pair[0].def(), pair[1].def()];
+            assert!(
+                price(a, &USUALLY) < price(b, &USUALLY),
+                "{} {}",
+                a.name,
+                b.name
+            );
+            assert!(a.build <= b.build, "{} {}", a.name, b.name);
+        }
+        let weapons = [
+            Rifle,
+            MachineGun,
+            Sniper,
+            Autocannon,
+            TankGun,
+            AntiTank,
+            Mortar,
+            Howitzer,
+            AntiAir,
+            RocketArtillery,
+            AntiShip,
+            Cruise,
+        ];
+        for pair in weapons.windows(2) {
+            assert!(pair[0].def().range < pair[1].def().range, "{pair:?}");
+        }
+        // Everything has a price, whatever it is made of.
+        for def in UnitKind::all().map(UnitKind::def) {
+            let [steel, oil, chips] = def.cost.goods;
+            let all = [def.cost.money, def.cost.people, steel, oil, chips];
+            assert!(
+                def.cost.money > 0 && all.iter().all(|n| *n >= 0),
+                "{}",
+                def.name
+            );
+        }
     }
 }

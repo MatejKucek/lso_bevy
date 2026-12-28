@@ -18,6 +18,14 @@ const KINDS: usize = 3;
 const SPARE: i32 = 8;
 /// Designs of its own.
 const DESIGNS: usize = 12;
+/// Radar cars it wants, and the minute from which on.
+const EYES: usize = 2;
+const SEES: f32 = 6.0;
+/// Share of the army's money for people, who only guard the base, and when they are needed at once.
+const GUARDS: f32 = 0.12;
+const MORE_GUARDS: f32 = 0.25;
+/// Health of buildings for each point of health of the units it is up against: a base has to fall in the end.
+const WALLS: f32 = 0.3;
 
 /// What a unit is wanted for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -44,6 +52,8 @@ pub struct Planner {
     pub best: [Vec<(UnitKind, f32)>; 8],
     /// Share of what it makes that is against aircraft.
     sky: f32,
+    /// What it has spent on people.
+    guards: f32,
     own: Vec<UnitKind>,
     due: u32,
     draws: u32,
@@ -79,6 +89,12 @@ pub fn stranger() -> Mix {
     mix
 }
 
+/// The car with a radar, which goes with the army.
+pub fn eyes() -> UnitKind {
+    static KIND: std::sync::OnceLock<UnitKind> = std::sync::OnceLock::new();
+    *KIND.get_or_init(|| UnitKind::find(Chassis::Car, "Radar").expect("a radar car"))
+}
+
 /// A plane that can do nothing but fight other aircraft.
 pub fn is_fighter(kind: UnitKind) -> bool {
     let bite = Punch::of_unit(kind).bite;
@@ -107,6 +123,7 @@ impl Mind {
         // Fighters and heavy bombers take chips. The building that waits for them, such as the silo, comes first.
         let owed = self.owed()[2];
         let short = owed > 0 && self.in_stores()[2] < owed + SPARE;
+        let mut blind = self.eyes_wanted(view);
         for (house, category) in [
             (BuildingKind::AerialFactory, Category::Vtol),
             (BuildingKind::Shipyard, Category::Naval),
@@ -150,9 +167,16 @@ impl Mind {
                     Category::Naval if self.sea.spent > fleet * self.economy.spent[1] => break,
                     Category::Naval => Need::Ship,
                     // People take up little room on a ship.
-                    Category::Infantry if self.war.alarmed || self.sea.across => Need::People,
-                    Category::Infantry if self.chance() < 0.2 => Need::People,
-                    Category::Infantry => break,
+                    Category::Infantry => {
+                        let urgent = self.war.alarmed || self.sea.across;
+                        let share = if urgent { MORE_GUARDS } else { GUARDS };
+                        if self.production.guards > share * self.economy.spent[1]
+                            || !urgent && self.chance() >= 0.2
+                        {
+                            break;
+                        }
+                        Need::People
+                    }
                     // Whoever has aircraft against him needs fighters, even if they are more than its share.
                     Category::Vtol
                         if fighters > 0
@@ -168,7 +192,13 @@ impl Mind {
                     _ if self.chance() < self.production.sky => Need::Sky,
                     _ => Need::Ground,
                 };
-                let Some(kind) = self.pick(need) else { break };
+                let kind = if category == Category::Vehicles && blind > 0 {
+                    blind -= 1;
+                    Some(eyes())
+                } else {
+                    self.pick(need)
+                };
+                let Some(kind) = kind else { break };
                 let cost = kind.def().cost.money as f32;
                 // The army waits while the base is saving, unless there is enough for both.
                 if spare < cost {
@@ -191,6 +221,8 @@ impl Mind {
                     self.air.spent += cost;
                 } else if kind.sails() {
                     self.sea.spent += cost;
+                } else if kind.is_person() {
+                    self.production.guards += cost;
                 }
             }
         }
@@ -199,6 +231,23 @@ impl Mind {
     /// It has done the research for a heavy bomber.
     pub fn has_bombers(&self) -> bool {
         !self.production.best[Need::Heavy as usize].is_empty()
+    }
+
+    /// Radar cars that are missing.
+    fn eyes_wanted(&self, view: &View) -> usize {
+        let lacks = view.nations.lacks_for(self.owner, eyes()).is_some();
+        if !self.traits.answers || self.minutes() < SEES || lacks {
+            return 0;
+        }
+        let making = self.senses.houses.iter().filter_map(|h| h.b.making);
+        let there = self.senses.men.iter().map(|m| m.kind);
+        let queue = view.sides.side[self.owner as usize].queue.iter().copied();
+        let count = there
+            .chain(making)
+            .chain(queue)
+            .filter(|k| *k == eyes())
+            .count();
+        EYES.saturating_sub(count)
     }
 
     /// Fighters it has or is making.
@@ -255,6 +304,7 @@ impl Mind {
         enemy.health[air] = 0.0;
         let ground: f32 = enemy.health.iter().sum();
         self.production.sky = (sky.health[air] * 2.0 / ground).clamp(0.05, 0.4);
+        enemy.health[Armor::Structure as usize] += WALLS * ground;
         // Aircraft are for what stands, and everything that shoots back at them counts.
         let mut walls = Mix::default();
         walls.health[Armor::Structure as usize] = 1000.0;
