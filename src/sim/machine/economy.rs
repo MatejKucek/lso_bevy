@@ -82,7 +82,7 @@ impl Mind {
     }
 
     /// What building sites are still waiting for.
-    fn owed(&self) -> Goods {
+    pub fn owed(&self) -> Goods {
         let mut sum = [0; 3];
         for h in self.senses.houses.iter().filter(|h| !h.b.done) {
             let cost = h.b.kind.def().cost.goods;
@@ -465,6 +465,14 @@ impl Mind {
                 list.push((0.05, Runway));
             } else if have(Runway) > 0 && have(Parking) < 8 {
                 list.push((0.04, Parking));
+            } else if have(Runway) > 0 && have(Parking) < 8 + self.fighters_wanted().min(4) as i32 {
+                list.push((0.015, Parking));
+            } else if have(Runway) > 0
+                && self.has_bombers()
+                && (have(Hangar) as f32) < (2.0 * self.traits.wings).clamp(1.0, 4.0)
+            {
+                // Only there heavy bombers can live.
+                list.push((0.018, Hangar));
             }
         }
         // By the water: a rig brings as much as ten refineries, if a ship fetches it.

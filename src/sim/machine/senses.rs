@@ -11,14 +11,18 @@ use crate::sim::travel::Mode;
 use crate::sim::units::{Domain, TICKS, UnitKind};
 use crate::sim::work::Task;
 use crate::sim::{Building, HEALTH_UNIT, OWNERS, Owners, Unit};
-use bevy::math::{UVec2, Vec2};
-use bevy::platform::collections::HashMap;
+use bevy::math::{IVec2, UVec2, Vec2};
+use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::Entity;
 
 /// Ticks for which it remembers a unit that it does not see any more.
 const REMEMBERS: u32 = (60.0 * TICKS) as u32;
 /// Share of what it has met that still counts after a minute.
 const FADES: f32 = 0.75;
+/// A place lies open when most of what is this far around it is in sight, as it is for a scout who comes close.
+const AROUND: f32 = 250.0;
+/// Ticks after which half of the aircraft it has met are forgotten.
+const LANDS: f32 = 180.0 * TICKS;
 
 /// An own unit that does no work.
 #[derive(Clone, Copy)]
@@ -66,6 +70,8 @@ pub struct Mark {
     pub kind: BuildingKind,
     pub owner: u8,
     pub at: Vec2,
+    /// Tick in which the place lay open the last time, so that whoever guards it was seen; 0 for never.
+    pub seen: u32,
 }
 
 /// Own things that carry something, by what they can do.
@@ -89,15 +95,21 @@ pub struct Senses {
     /// By their numbers.
     pub foes: Vec<Foe>,
     pub marks: Vec<Mark>,
+    /// Where the buildings of its allies stand.
+    pub allies: Vec<Vec2>,
     /// Finished buildings and all, by kind.
     pub done: [u16; BuildingKind::COUNT],
     pub have: [u16; BuildingKind::COUNT],
     /// What it has met lately, for choosing what to build.
     pub met: Mix,
+    /// The most armed aircraft it has met at once. It forgets them slowly.
+    pub wings: f32,
     /// Its base: the headquarters, or the middle of what is left.
     pub home: Vec2,
-    /// The most it has seen of each side at once, in units and eights of buildings.
+    /// The most it has seen of each side at once, in units and eights of buildings. It forgets that slowly.
     pub peak: crate::sim::Each<f32>,
+    /// Sides of which it has ever seen enough to know how strong they are.
+    pub met_sides: Owners,
     /// Enemies that still take part.
     pub enemies: Owners,
     /// Enemies summed up by region, those on the ground and those in the air apart.
@@ -114,10 +126,16 @@ struct Clump {
     mix: Mix,
     /// What they have cost.
     money: f32,
+    /// Tick in which one of them was last seen.
+    tick: u32,
 }
 
 /// Side of the squares in which enemies are summed up.
 const CELL: f32 = 160.0;
+/// Ticks for which somebody who was seen counts as still being there.
+const FRESH: u32 = 200;
+/// Side of the squares in which it looks for the buildings of allies.
+const HELPS: f32 = 400.0;
 
 impl Senses {
     pub fn done(&self, kind: BuildingKind) -> usize {
@@ -158,6 +176,32 @@ impl Senses {
         near.map(|c| c.money).sum()
     }
 
+    /// Nobody who is armed has been seen on the ground around this place in the last ten seconds.
+    pub fn is_quiet(&self, p: Vec2, reach: f32) -> bool {
+        let fresh = |c: &&Clump| !c.flies && self.tick - c.tick < FRESH && c.mix.strength() > 0.0;
+        let mut near = self.clumps.iter().filter(fresh);
+        near.all(|c| c.at.distance(p) >= reach)
+    }
+
+    /// Where armed enemies are among the buildings of its allies, those nearest to its own base first.
+    pub fn calls(&self) -> Vec<Vec2> {
+        if self.allies.is_empty() {
+            return Vec::new();
+        }
+        let cell = |p: Vec2| (p / HELPS).as_ivec2();
+        let built: HashSet<IVec2> = self.allies.iter().map(|p| cell(*p)).collect();
+        let among = |p: Vec2| {
+            let c = cell(p);
+            (-1..=1).any(|y| (-1..=1).any(|x| built.contains(&(c + IVec2::new(x, y)))))
+        };
+        let fresh = |c: &&Clump| !c.flies && self.tick - c.tick < FRESH && c.mix.strength() > 0.0;
+        let clumps = self.clumps.iter().filter(fresh).map(|c| c.at);
+        let mut places: Vec<Vec2> = clumps.filter(|p| among(*p)).collect();
+        let far = |p: &Vec2| p.distance_squared(self.home);
+        places.sort_by(|a, b| far(a).total_cmp(&far(b)));
+        places
+    }
+
     fn sum_up(&mut self) {
         self.clumps.clear();
         // Enemies are in few of the squares of a large map.
@@ -173,6 +217,7 @@ impl Senses {
                     flies,
                     mix: Mix::default(),
                     money: 0.0,
+                    tick: 0,
                 });
                 clumps.len() - 1
             });
@@ -182,6 +227,7 @@ impl Senses {
             clump.mix.add(&Punch::of_unit(foe.kind), 1.0 - 0.6 * age);
             clump.at += foe.at;
             clump.count += 1.0;
+            clump.tick = clump.tick.max(foe.tick);
             clump.money += foe.kind.def().cost.money as f32;
         }
         for clump in &mut self.clumps {
@@ -211,8 +257,16 @@ impl Mind {
             .fold(0, |bits, o| bits | 1 << o);
         let enemies = view.relations.enemies(me);
         let sees = |p: Vec2| view.vision.at(p) & friends != 0;
+        let lies_open = |p: Vec2| {
+            let around = (0..8).filter(|i| {
+                let way = Vec2::from_angle(*i as f32 * std::f32::consts::TAU / 8.0);
+                sees(p + way * AROUND)
+            });
+            sees(p) && around.count() >= 4
+        };
 
         senses.houses.clear();
+        senses.allies.clear();
         (senses.done, senses.have) = ([0; _], [0; _]);
         let mut standing: Vec<Entity> = Vec::new();
         for (id, b, health) in &view.buildings {
@@ -225,6 +279,10 @@ impl Mind {
                 });
                 senses.have[b.kind as usize] += 1;
                 senses.done[b.kind as usize] += u16::from(b.done);
+            } else if friends >> b.owner & 1 != 0 {
+                if !b.kind.is_wall() {
+                    senses.allies.push(b.at);
+                }
             } else if enemies >> b.owner & 1 != 0 && b.noticed & friends != 0 {
                 standing.push(id);
                 // They are kept in the order of their ids, so that each is found quickly.
@@ -234,6 +292,7 @@ impl Mind {
                         kind: b.kind,
                         owner: b.owner,
                         at: b.at,
+                        seen: 0,
                     };
                     senses.marks.insert(i, mark);
                 }
@@ -245,6 +304,9 @@ impl Mind {
             let hostile = enemies >> m.owner & 1 != 0;
             hostile && (standing.binary_search(&m.id).is_ok() || !sees(m.at))
         });
+        for mark in senses.marks.iter_mut().filter(|m| lies_open(m.at)) {
+            mark.seen = tick;
+        }
         let whole = senses.houses.iter().filter(|h| !h.b.kind.is_wall());
         let seat = senses.own(BuildingKind::Headquarters).next();
         let count = whole.clone().count().max(1) as f32;
@@ -334,6 +396,9 @@ impl Mind {
         senses.met = met;
         senses.foes.extend(now);
         senses.foes.sort_by_key(|f| f.id);
+        let armed = |f: &&Foe| f.kind.flies() && f.kind.is_soldier();
+        let wings = senses.foes.iter().filter(armed).count() as f32;
+        senses.wings = wings.max(senses.wings * 0.5f32.powf(passed as f32 / LANDS));
         senses.sum_up();
     }
 }

@@ -1,8 +1,10 @@
 //! War in the air. Aircraft wait at home until enough of them can strike together. They go for what is worth the most
-//! and is badly guarded, one building after the other, and stay at home when too much shoots back.
+//! and is badly guarded, one building after the other, and stay at home when too much shoots back. Fighters go for the
+//! aircraft that come near.
 
 use super::power::Punch;
-use super::senses::{Man, Mark};
+use super::production::is_fighter;
+use super::senses::{Foe, Man, Mark};
 use super::{Mind, Orders, View};
 use crate::sim::buildings::BuildingKind;
 use crate::sim::orders::Command;
@@ -18,6 +20,10 @@ const LEAST: usize = 4;
 const GUARDED: f32 = 800.0;
 /// Seconds they spend in that.
 const EXPOSED: f32 = 12.0;
+/// How far from the base fighters go, how many of them for each enemy, and for how many enemies at once.
+const COVERS: f32 = 3500.0;
+const PAIR: usize = 2;
+const CHASED: usize = 12;
 
 #[derive(Default)]
 pub struct Planner {
@@ -50,9 +56,73 @@ impl Mind {
         ground + self.senses.enemy_near(at, reach * 1.5, true).bite[air]
     }
 
+    /// Aircraft with so much health together can fight at this place.
+    fn flak_is_weak(&self, at: Option<Vec2>, health: f32) -> bool {
+        at.is_some_and(|at| self.flak(at, GUARDED) * EXPOSED < health * 0.6)
+    }
+
     pub fn fly(&mut self, orders: &mut Orders) {
         for hovers in [true, false] {
             self.strike(hovers, orders);
+        }
+        self.intercept(orders);
+    }
+
+    /// Two fighters for each aircraft that comes near the base, the nearest ones first.
+    fn intercept(&mut self, orders: &mut Orders) {
+        let looks = |m: &&Man| self.war.scouts.iter().any(|s| s.0 == m.id);
+        let all = self.senses.men.iter();
+        let all: Vec<&Man> = all.filter(|m| is_fighter(m.kind) && !looks(m)).collect();
+        if all.is_empty() {
+            return;
+        }
+        let home = self.senses.home;
+        let mut ready: Vec<&Man> = all.clone();
+        ready.retain(|m| m.health > 0.4 && m.loaded > 0.3);
+        let health = |m: &&Man| m.health * m.kind.def().health as f32;
+        let health: f32 = ready.iter().map(health).sum();
+        // Not over what shoots at them from the ground.
+        let safe = |p: Vec2| {
+            let ground = self.senses.enemy_near(p, GUARDED, false);
+            ground.bite[Armor::Airframe as usize] * EXPOSED < health * 0.5
+        };
+        let tick = self.senses.tick;
+        let close = self
+            .senses
+            .foes
+            .iter()
+            .filter(|f| f.kind.flies() && tick - f.tick < 100 && f.at.distance(home) < COVERS);
+        let mut prey: Vec<(f32, &Foe)> = close.map(|f| (f.at.distance(home), f)).collect();
+        prey.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let prey: Vec<&Foe> = prey.into_iter().take(CHASED).map(|p| p.1).collect();
+        let after = |m: &Man, foe: &Foe| m.prey == Some(Target::Unit(foe.id));
+        let (mut busy, mut idle): (Vec<&Man>, Vec<&Man>) = ready
+            .into_iter()
+            .partition(|m| prey.iter().any(|f| after(m, f)));
+        for foe in prey.iter().filter(|f| safe(f.at)) {
+            let there = busy.iter().filter(|m| after(m, foe)).count();
+            let mut units = Vec::new();
+            for _ in there..PAIR {
+                let far = |m: &Man| m.at.distance_squared(foe.at);
+                let near = (0..idle.len()).min_by(|a, b| far(idle[*a]).total_cmp(&far(idle[*b])));
+                let Some(i) = near else { break };
+                let man = idle.swap_remove(i);
+                units.push(man.id);
+                busy.push(man);
+            }
+            if !units.is_empty() {
+                let target = Target::Unit(foe.id);
+                orders.push(Command::Attack { units, target });
+            }
+        }
+        // Nobody circles where there is nothing left to do.
+        let out = all.iter().filter(|m| {
+            let works = busy.iter().any(|b| b.id == m.id);
+            !works && !m.homing && m.at.distance(home) > 900.0
+        });
+        let units: Vec<Entity> = out.map(|m| m.id).collect();
+        if !units.is_empty() {
+            orders.push(Command::Home { units, near: None });
         }
     }
 
@@ -76,10 +146,14 @@ impl Mind {
             .map(|m| m.health * m.kind.def().health as f32)
             .sum();
         let safe = |m: &Mark| self.flak(m.at, GUARDED) * EXPOSED < health * 0.4;
-        // Whoever stands before the own base comes first.
-        if self.war.alarmed
-            && let Some(at) = self.war.threat
-        {
+        // Whoever stands before the own base comes first, and then who stands before that of an ally.
+        let calm = self.flak_is_weak(self.war.call, health);
+        let call = if self.war.alarmed {
+            self.war.threat
+        } else {
+            self.war.call.filter(|_| calm)
+        };
+        if let Some(at) = call {
             if self.flak(at, GUARDED) * EXPOSED < health * 0.6 {
                 let units: Vec<Entity> = ready.iter().filter(|m| m.rests).map(|m| m.id).collect();
                 if !units.is_empty() {

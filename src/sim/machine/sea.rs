@@ -218,6 +218,10 @@ impl Mind {
             }
             return;
         }
+        // Nobody leaves while the base is attacked.
+        if self.war.alarmed {
+            return;
+        }
         // The ships that take them stand ready at the harbour, all but one, which goes on hauling.
         let ships: Vec<Entity> = self.senses.boats.clone();
         let ships = &ships[ships.len().min(1)..];

@@ -14,6 +14,8 @@ const EVERY: u32 = (20.0 * TICKS) as u32;
 const DRAWS: u32 = (75.0 * TICKS) as u32;
 /// Kinds it makes at the same time.
 const KINDS: usize = 3;
+/// Chips that have to be there besides those a building site waits for, before it makes planes.
+const SPARE: i32 = 8;
 /// Designs of its own.
 const DESIGNS: usize = 12;
 
@@ -30,12 +32,16 @@ pub enum Need {
     Bomb,
     /// Warships.
     Ship,
+    /// Planes against aircraft.
+    Fight,
+    /// Heavy bombers, which need a hangar.
+    Heavy,
 }
 
 #[derive(Default)]
 pub struct Planner {
     /// The best kinds for each need, with their worth. The sum of each is 1.
-    pub best: [Vec<(UnitKind, f32)>; 6],
+    pub best: [Vec<(UnitKind, f32)>; 8],
     /// Share of what it makes that is against aircraft.
     sky: f32,
     own: Vec<UnitKind>,
@@ -73,6 +79,13 @@ pub fn stranger() -> Mix {
     mix
 }
 
+/// A plane that can do nothing but fight other aircraft.
+pub fn is_fighter(kind: UnitKind) -> bool {
+    let bite = Punch::of_unit(kind).bite;
+    let hurts = |armor: Armor| bite[armor as usize] > 0.0;
+    kind.needs_runway() && hurts(Armor::Airframe) && !hurts(Armor::Structure)
+}
+
 impl Mind {
     /// Gives every factory that stands still something to do.
     pub fn produce(&mut self, view: &View, orders: &mut Orders) {
@@ -91,6 +104,9 @@ impl Mind {
         }
         let air = self.air_share(view);
         let fleet = if self.sea.across { 0.25 } else { 0.1 };
+        // Fighters and heavy bombers take chips. The building that waits for them, such as the silo, comes first.
+        let owed = self.owed()[2];
+        let short = owed > 0 && self.in_stores()[2] < owed + SPARE;
         for (house, category) in [
             (BuildingKind::AerialFactory, Category::Vtol),
             (BuildingKind::Shipyard, Category::Naval),
@@ -100,13 +116,34 @@ impl Mind {
             let works = self.senses.own(house).filter(|h| h.b.done);
             let free = works.filter(|h| h.b.making.is_none()).count();
             let queue = side.queue.iter();
-            let waits = queue.filter(|k| house.can_make(**k) && k.is_soldier());
-            let waits = waits.count();
-            // Planes for which there is still a place.
-            let fields = self.senses.own(house).map(|h| h.id);
-            let room = fields.map(|f| view.fields.room_at(f, Class::LightPlane));
-            let room: usize = room.sum();
-            let runway = category == Category::Vtol && room > waits;
+            // Planes for which there is still a place. Bombers live only in hangars, which are left to them.
+            let fields = || self.senses.own(house).map(|h| h.id);
+            let room = |class| -> usize { fields().map(|f| view.fields.room_at(f, class)).sum() };
+            let bombs = |k: &UnitKind| k.def().class == Class::Bomber;
+            let mut hangars = room(Class::Bomber);
+            let mut parking = room(Class::LightPlane);
+            if self.has_bombers() {
+                parking = parking.saturating_sub(hangars);
+            } else {
+                hangars = 0;
+            }
+            let waiting = queue.filter(|k| house.can_make(**k) && k.is_soldier());
+            let waiting: Vec<UnitKind> = waiting.copied().collect();
+            // A bomber that has no hangar yet keeps nobody else from being made.
+            let heavy = waiting.iter().filter(|k| bombs(k)).count();
+            let waits = waiting.len() - heavy.saturating_sub(hangars);
+            hangars = hangars.saturating_sub(heavy);
+            parking = parking.saturating_sub(waiting.len() - heavy);
+            let mut fighters = if category == Category::Vtol {
+                let coming = waiting.iter().filter(|k| is_fighter(**k)).count();
+                self.fighters_wanted()
+                    .saturating_sub(self.fighters() + coming)
+            } else {
+                0
+            };
+            if short {
+                (fighters, hangars) = (0, 0);
+            }
             // One more than can be begun at once, so that nobody stands still until the next look.
             for _ in waits..free {
                 let need = match category {
@@ -116,8 +153,17 @@ impl Mind {
                     Category::Infantry if self.war.alarmed || self.sea.across => Need::People,
                     Category::Infantry if self.chance() < 0.2 => Need::People,
                     Category::Infantry => break,
+                    // Whoever has aircraft against him needs fighters, even if they are more than its share.
+                    Category::Vtol
+                        if fighters > 0
+                            && parking > 0
+                            && self.air.spent < 1.5 * air * self.economy.spent[1] =>
+                    {
+                        Need::Fight
+                    }
                     Category::Vtol if self.air.spent > air * self.economy.spent[1] => break,
-                    Category::Vtol if runway && self.chance() < 0.7 => Need::Bomb,
+                    Category::Vtol if hangars > 0 && self.chance() < 0.5 => Need::Heavy,
+                    Category::Vtol if parking > 0 && self.chance() < 0.7 => Need::Bomb,
                     Category::Vtol => Need::Hover,
                     _ if self.chance() < self.production.sky => Need::Sky,
                     _ => Need::Ground,
@@ -129,6 +175,12 @@ impl Mind {
                     break;
                 }
                 spare -= cost;
+                match need {
+                    Need::Fight => (fighters, parking) = (fighters - 1, parking - 1),
+                    Need::Bomb => parking -= 1,
+                    Need::Heavy => hangars -= 1,
+                    _ => {}
+                }
                 orders.push(Command::Make {
                     owner,
                     kind,
@@ -142,6 +194,26 @@ impl Mind {
                 }
             }
         }
+    }
+
+    /// It has done the research for a heavy bomber.
+    pub fn has_bombers(&self) -> bool {
+        !self.production.best[Need::Heavy as usize].is_empty()
+    }
+
+    /// Fighters it has or is making.
+    fn fighters(&self) -> usize {
+        let making = self.senses.houses.iter().filter_map(|h| h.b.making);
+        let there = self.senses.men.iter().map(|m| m.kind);
+        there.chain(making).filter(|k| is_fighter(*k)).count()
+    }
+
+    /// Fighters it takes against the aircraft it has met lately: two for three of them.
+    pub fn fighters_wanted(&self) -> usize {
+        if !self.traits.answers {
+            return 0;
+        }
+        (self.senses.wings * 0.67).round().min(10.0) as usize
     }
 
     /// One of the best kinds, the better ones more often.
@@ -200,6 +272,13 @@ impl Mind {
             let flies = self.air_share(view) > 0.0;
             let (bodies, against): (&'static [Chassis], &Mix) = match self.production.turn % 3 {
                 2 if flies => (&[Chassis::Vtol], &walls),
+                0 if flies
+                    && self.production.turn.is_multiple_of(6)
+                    && self.has_bombers()
+                    && self.senses.done(BuildingKind::Hangar) > 0 =>
+                {
+                    (&[Chassis::HeavyBomber, Chassis::StealthBomber], &walls)
+                }
                 0 if flies => (
                     &[
                         Chassis::LightAttack,
@@ -230,18 +309,23 @@ impl Mind {
             }
         }
         let stock = self.in_stores();
-        for (need, category, enemy) in [
-            (Need::Ground, Category::Vehicles, &enemy),
-            (Need::People, Category::Infantry, &enemy),
-            (Need::Sky, Category::Vehicles, &sky),
-            (Need::Hover, Category::Vtol, &walls),
-            (Need::Bomb, Category::TacticalAir, &walls),
-            (Need::Ship, Category::Naval, &coast),
+        let planes: &[Category] = &[Category::TacticalAir, Category::HeavyAir];
+        for (need, categories, enemy) in [
+            (Need::Ground, &[Category::Vehicles] as &[_], &enemy),
+            (Need::People, &[Category::Infantry], &enemy),
+            (Need::Sky, &[Category::Vehicles], &sky),
+            (Need::Hover, &[Category::Vtol], &walls),
+            (Need::Bomb, planes, &walls),
+            (Need::Ship, &[Category::Naval], &coast),
+            (Need::Fight, planes, &sky),
+            (Need::Heavy, planes, &walls),
         ] {
             let kinds = UnitKind::all().chain(self.production.own.iter().copied());
             let kinds = kinds.filter(|k| {
                 let def = k.def();
-                def.category == category
+                categories.contains(&def.category)
+                    && (def.class == Class::Bomber) == (need == Need::Heavy)
+                    && (need != Need::Fight || is_fighter(*k))
                     && k.fights()
                     && def.domain != Domain::Deep
                     && def.chassis != Chassis::Worker

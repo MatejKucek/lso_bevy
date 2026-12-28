@@ -55,7 +55,10 @@ impl Mind {
             return self.by_water(view, kind);
         }
         // Around the factory that makes planes, within reach of its runway.
-        if matches!(kind, BuildingKind::Runway | BuildingKind::Parking) {
+        if matches!(
+            kind,
+            BuildingKind::Runway | BuildingKind::Parking | BuildingKind::Hangar
+        ) {
             let (hub, reach) = if kind == BuildingKind::Runway {
                 (BuildingKind::AerialFactory, 200.0)
             } else {

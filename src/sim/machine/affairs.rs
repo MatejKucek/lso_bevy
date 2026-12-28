@@ -10,12 +10,12 @@ use crate::sim::nation::relations::{Pact, Stance};
 use crate::sim::nation::{Job, perks::Perk};
 use crate::sim::orders::Command;
 use crate::sim::units::TICKS;
-use crate::sim::weapons::NUCLEAR_RADIUS;
+use crate::sim::weapons::{NUCLEAR_RADIUS, Weapon};
 use bevy::math::Vec2;
 use std::sync::atomic::Ordering::Relaxed;
 
 /// Science pays for one step after the other. What comes first is what helps at once.
-const GENERAL: [Perk; 12] = [
+const GENERAL: [Perk; 13] = [
     Perk::FREE_MARKET,
     // Forced labour: factories need a quarter less time.
     Perk(39),
@@ -30,6 +30,7 @@ const GENERAL: [Perk; 12] = [
     Perk(35),
     Perk(45),
     Perk::AIR_FORCE,
+    Perk::HEAVY_AIRFRAMES,
     // Blitzkrieg.
     Perk(20),
 ];
@@ -68,8 +69,16 @@ const AIRMAN: [Perk; 9] = [
     Perk::AIR_FORCE,
 ];
 
-/// Own things this far away from where a rocket falls are safe.
-const SAFE: f32 = NUCLEAR_RADIUS + 60.0;
+/// Explosions harm only enemies, but a rocket digs a crater, and nobody wants that between his own houses.
+const CRATER: f32 = 90.0 + 30.0;
+/// Around a place where a rocket comes down nothing is worth a second one.
+const STRUCK: f32 = NUCLEAR_RADIUS * 0.8;
+/// Ticks after which half of what it took somebody for is forgotten.
+const FORGETS: f32 = 180.0 * TICKS;
+/// Ticks for which it keeps a peace before it thinks of war again.
+const TRUCE: u32 = (240.0 * TICKS) as u32;
+/// Units, and eighths of buildings, of which it has to have seen so many to know how strong somebody is.
+const KNOWN: f32 = 40.0;
 
 /// What a building is worth to its owner, roughly in money.
 pub fn weight(kind: BuildingKind) -> f32 {
@@ -123,16 +132,29 @@ impl Mind {
     /// Whoever is weak looks for help against the strongest, and is glad of peace.
     fn talk(&mut self, view: &View, orders: &mut Orders) {
         let me = self.owner;
-        let mut worth = [0.0; OWNERS];
-        for o in 0..OWNERS as u8 {
-            worth[o as usize] = self.might(o);
-            if o != me {
-                self.senses.peak[o as usize] = worth[o as usize];
+        let tick = self.senses.tick;
+        let fades = 0.5f32.powf(self.traits.every as f32 / FORGETS);
+        let own = self.might(me);
+        let mut worth = [own; OWNERS];
+        for o in (0..OWNERS as u8).filter(|o| *o != me) {
+            // Who has lost much is weak, even if he was strong once.
+            self.senses.peak[o as usize] *= fades;
+            let might = self.might(o);
+            self.senses.peak[o as usize] = might;
+            if might >= KNOWN {
+                self.senses.met_sides |= 1 << o;
+            }
+            // Of whom nothing is known, much is expected.
+            if self.senses.met_sides >> o & 1 != 0 {
+                worth[o as usize] = might;
+            }
+            let truce = &mut self.truce[o as usize];
+            if view.relations.stance(me, o) != Stance::Peace {
+                *truce = 0;
+            } else if *truce == 0 {
+                *truce = tick + TRUCE;
             }
         }
-        // Of whom nothing is known, much is expected.
-        let own = worth[me as usize];
-        let worth = worth.map(|w| if w < 40.0 { own } else { w });
         let is_in = |o: u8| view.outcome.is_in(o);
         let foes = |o: &u8| self.senses.enemies >> *o & 1 != 0;
         let foes: Vec<u8> = (0..OWNERS as u8).filter(foes).collect();
@@ -156,9 +178,11 @@ impl Mind {
         self.asked = self.senses.tick;
         let by_worth = |a: &u8, b: &u8| value(*a).total_cmp(&value(*b));
         let Some(strongest) = foes.iter().copied().max_by(by_worth) else {
-            // Nobody is left but those it is at peace with, and only one side can win.
+            // Nobody is left but those it is at peace with, and only one side can win. But a peace is worth
+            // something for a while.
             let rest = (0..OWNERS as u8).filter(|o| view.relations.stance(me, *o) == Stance::Peace);
-            if let Some(on) = rest.filter(|o| is_in(*o)).max_by(by_worth) {
+            let over = |o: &u8| is_in(*o) && tick >= self.truce[*o as usize];
+            if let Some(on) = rest.filter(over).max_by(by_worth) {
                 orders.push(Command::Nation(Job::War { owner: me, on }));
             }
             return;
@@ -183,23 +207,30 @@ impl Mind {
         from.is_some_and(|s| self.senses.tick as f32 / TICKS > s)
     }
 
-    /// The place where one explosion of that size does the most harm, and how much.
-    pub fn crowded(&self, reach: f32) -> Option<(Vec2, f32)> {
+    /// The place where one explosion of that size does the most harm, and how much. Where something comes down
+    /// already there is nothing left to hit. `digs`: it leaves a crater.
+    pub fn crowded(&self, reach: f32, digs: bool) -> Option<(Vec2, f32)> {
         /// Places that are looked at: the most valuable buildings.
         const MOST: usize = 40;
-        let marks = &self.senses.marks;
+        let tick = self.senses.tick;
+        let struck = |p: Vec2| {
+            let mut strikes = self.strikes.iter().filter(|s| s.1 > tick);
+            strikes.any(|s| s.0.distance(p) < STRUCK)
+        };
+        let marks = self.senses.marks.iter().filter(|m| !struck(m.at));
+        let marks: Vec<&Mark> = marks.collect();
         let harm = |p: Vec2| -> f32 {
-            let near = |m: &&Mark| m.at.distance(p) < reach;
+            let near = |m: &&&Mark| m.at.distance(p) < reach;
             let walls: f32 = marks.iter().filter(near).map(|m| weight(m.kind)).sum();
             // Whoever moves is gone by the time it falls.
             walls + self.senses.money_near(p, reach) * 0.5
         };
         let safe = |p: Vec2| {
-            let men = self.senses.men.iter().filter(|m| !m.kind.flies());
-            self.senses.houses.iter().all(|h| h.b.at.distance(p) > SAFE)
-                && men.filter(|m| m.at.distance(p) < SAFE).count() < 3
+            let own = self.senses.houses.iter().map(|h| h.b.at);
+            let mut kept = own.chain(self.senses.allies.iter().copied());
+            !digs || kept.all(|q| q.distance(p) > CRATER)
         };
-        let mut places: Vec<&Mark> = marks.iter().collect();
+        let mut places = marks.clone();
         places.sort_by(|a, b| weight(b.kind).total_cmp(&weight(a.kind)));
         let places = places.into_iter().take(MOST).filter(|m| safe(m.at));
         places
@@ -207,15 +238,26 @@ impl Mind {
             .max_by(|a, b| a.1.total_cmp(&b.1))
     }
 
-    /// Rockets go where the most stands together.
+    /// Remembers that something comes down there in so many seconds.
+    pub(super) fn strikes_at(&mut self, at: Vec2, seconds: f32) {
+        let tick = self.senses.tick;
+        self.strikes.retain(|s| s.1 > tick);
+        // A few more, until it has seen what is left.
+        self.strikes
+            .push((at, tick + ((seconds + 5.0) * TICKS) as u32));
+    }
+
+    /// Rockets go where the most stands together, each to another place.
     pub fn launch(&mut self, view: &View, orders: &mut Orders) {
         let owner = self.owner as usize;
         if view.tasks.ready[owner].load(Relaxed) == 0 || !self.wants_rockets() {
             return;
         }
-        if let Some((at, harm)) = self.crowded(NUCLEAR_RADIUS * 0.8)
+        if let Some((at, harm)) = self.crowded(NUCLEAR_RADIUS * 0.8, true)
             && harm > 400.0
         {
+            let far = at.distance(self.senses.home);
+            self.strikes_at(at, far / Weapon::Icbm.def().speed + 12.0);
             orders.push(Command::Launch {
                 owner: self.owner,
                 at,

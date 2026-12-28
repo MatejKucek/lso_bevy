@@ -65,7 +65,7 @@ pub struct Nation {
     pub income: f32,
     pub labs: u32,
     /// Bits of the perks it has.
-    done: u128,
+    pub(super) done: u128,
     /// What is worked on, which has been paid, and the ticks of work done.
     pub active: Option<Perk>,
     pub worked: f32,

@@ -6,8 +6,9 @@
 | Money, goods, workers, pits, the next building | `economy.rs` | `AiEconomyPlanner`, `AiDirector` |
 | Where buildings go | `sites.rs` | `AiPlacementPlanner` |
 | What the factories make, own designs | `production.rs`, `power.rs` | `AiForcePlanner` |
-| Base defence, scouts, groups, attack and retreat | `war.rs` | `AiDefense`, `AiOffense` |
-| Air strikes | `air.rs` | `AiAirOps` |
+| Base defence, scouts, groups, attack and retreat, help for allies | `war.rs` | `AiDefense`, `AiOffense` |
+| Repair of damaged vehicles | `repair.rs` | |
+| Air strikes, fighters | `air.rs` | `AiAirOps` |
 | Warships and landings | `sea.rs` | `AiNavalOps`, `AiTransport` |
 | Research, offers, rockets, turrets | `affairs.rs` | `AiDirectorPlanner` |
 | Satellites | `orbit.rs` | `AiOrbitalOps` |
@@ -47,9 +48,28 @@ On the first screen every computer player has a level and a character (the last 
 - It attacks the weakest place it knows when it is stronger by its nerve squared, goes back at odds below 0.45, and sends the
   next ones after the first. As long as it has seen no building, it goes and looks where a base may be:
   opposite its own one, or with more than eight places at the nearest of them.
+- It expects as many guards at a place as it has met elsewhere, unless the place lay open to it lately (`Mark::seen`).
+- Two scouts look for the enemy. Once he is found, the cheapest fast unit goes and looks somewhere else every 75 s, and
+  half as often after one that did not come back.
+- Whoever comes near the base is met at up to three places by as many as it takes for good odds, the nearest first. If all
+  who are free are too few, the nearest groups that are out come back. Nobody goes aboard a ship meanwhile.
+- The free ones gather in front of the base. Once a minute it looks whether that is still the right place: the base grows,
+  and the enemy may turn out to be on another side. Vehicles that stand about elsewhere go there too. Where the enemy is
+  across the sea it stays close to the base, out of the reach of warships.
+- An ally among whose houses more than four tanks' worth of enemies stand gets up to half of those who are free, if they can
+  walk there. They come back when it is quiet.
+- Vehicles below 60 % of their health go to engineers beside that place. A point of health costs one money, so this is for
+  times of plenty: it takes half of what is left above 400 and what is being saved for the next building.
+- Aircraft: two fighters go for each enemy aircraft within 3.5 km, and it makes two of them for three aircraft it has met.
+  They wait as long as a building site lacks chips, because whoever has the first silo usually wins.
+  Heavy bombers come with the research for them (`Perk::HEAVY_AIRFRAMES`); then it builds hangars, the only place where
+  they can live.
 - Where one cannot walk to the enemy, warships shell what they reach, and an army goes over with cargo ships to the shore
   that is guarded least.
-- A rocket goes where the most stands together, never where it would hit itself.
+- A rocket goes where the most stands together, and the next one somewhere else as long as the first is on its way.
+  Explosions harm only enemies; just the crater has to stay away from its own houses.
+- What it has seen of a side fades by half in three minutes, so a rival who has lost much counts as weak. It keeps a peace for
+  four minutes at least.
 
 ## Measuring
 
@@ -72,6 +92,12 @@ Medium against the old opponent, 24 December 2026, seed 11, each map also with t
 Two of the new ones (General, Medium) against each other: decided after 29 minutes on plains and quad and after 26 on random;
 no winner on islands after 34.
 
+The version of 28 December 2026 (repair, fighters, help for allies, groups that come back) against the one before it, both
+General and Medium, seeds 13 and 14 with the places swapped, 40 minutes at most: it won 9, lost 6, and 5 had no end; two
+against two on quad it won both. That is too few to be sure. After 14 minutes it had lost fewer units in 11 of the 20.
+Most of these matches are decided between the 16th and the 26th minute, when the first rocket takes about 40 buildings at
+once, so whoever has a silo first usually wins.
+
 Thinking costs 0.03 to 0.08 ms per tick for two players on average, and 0.23 ms for eight on an 8 km map with
 2,900 units. Single ticks took up to 71 ms, but other programs used the whole processor meanwhile, and ticks without any
 thinking were as uneven.
@@ -85,6 +111,6 @@ The C# players also do these things, the ones here do not:
 - walls with gates, trenches and mine fields around the base;
 - submarines, aircraft carriers and paratroopers;
 - patrols, fronts, operations planned by phases, and smoke;
-- help for an ally with goods or money, and attacks planned together with one;
+- gifts of goods or money for an ally, and attacks planned together with one;
 - giving up when a match is lost (`AiSurrender`);
 - learning from what worked earlier in the match (`AiAdaptation`), and scripts for the first minutes (`AiBuildScript`).

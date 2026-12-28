@@ -116,5 +116,5 @@ The goal of the C# version is p99 ≤ 16.7. `clash` misses it by 2 ms; simulatio
 
 All large systems of the C# version have a part here, but not every part is whole: what each one leaves out is written at
 its end in `docs/parts`. The largest gaps are the map of Europe and what the computer players do not do yet
-(walls, submarines, carriers, paratroopers, help for allies). The C# version has neither sound nor saved games, so they are
+(walls, submarines, carriers, paratroopers, gifts for allies). The C# version has neither sound nor saved games, so they are
 not here either.

@@ -10,6 +10,8 @@ use bevy::math::Vec2;
 /// What an explosion of a warhead and a laser reach.
 const WARHEAD: f32 = 250.0;
 const LASER: f32 = 45.0;
+/// Seconds in which a warhead is down for certain.
+const FALLS: f32 = 30.0;
 /// Harm below which it does not waste anything.
 const LEAST: f32 = 250.0;
 
@@ -102,8 +104,9 @@ impl Mind {
                 }),
                 SatKind::Platform if sat.ammo > 0 && !matches!(sat.task, Some(Task::Strike(_))) => {
                     let over = matches!(sat.phase, Phase::Pass(_));
-                    let aim = over.then(|| self.crowded(WARHEAD)).flatten();
+                    let aim = over.then(|| self.crowded(WARHEAD, true)).flatten();
                     if let Some((at, _)) = aim.filter(|c| c.1 > LEAST) {
+                        self.strikes_at(at, FALLS);
                         give(Job::Strike {
                             owner,
                             sat: sat.id,
@@ -112,7 +115,7 @@ impl Mind {
                     }
                 }
                 SatKind::Laser if sat.task.is_none() && !sat.spent => {
-                    let best = self.crowded(LASER);
+                    let best = self.crowded(LASER, false);
                     if let Some((at, _)) = best {
                         give(Job::Burn {
                             owner,

@@ -10,6 +10,7 @@ pub mod economy;
 pub mod orbit;
 pub mod power;
 pub mod production;
+pub mod repair;
 pub mod sea;
 pub mod senses;
 pub mod sites;
@@ -97,6 +98,10 @@ pub struct Mind {
     pub sea: sea::Planner,
     /// Tick in which it last thought about making friends.
     asked: u32,
+    /// Tick up to which it keeps the peace with each side; 0 while there is none.
+    truce: super::Each<u32>,
+    /// Where its rockets and warheads come down, and the tick after which it looks at the place anew.
+    strikes: Vec<(Vec2, u32)>,
     /// Grows with every choice that is left to chance.
     dice: u32,
 }
@@ -116,6 +121,8 @@ impl Mind {
             air: air::Planner::default(),
             sea: sea::Planner::default(),
             asked: 0,
+            truce: super::Each::default(),
+            strikes: Vec::new(),
             dice: u32::from(owner) * 7919 + 1,
         }
     }
@@ -160,7 +167,10 @@ pub fn think(mut machine: ResMut<Machine>, view: View, mut inbox: ResMut<Inbox>)
             2 => mind.build(&view, orders),
             3 => mind.produce(&view, orders),
             4 => mind.command(&view, orders),
-            5 => mind.keep_up(&view, orders),
+            5 => {
+                mind.keep_up(&view, orders);
+                mind.mend(&view, orders);
+            }
             6 => mind.study(&view, orders),
             7 => mind.fly(orders),
             8 => mind.sail(&view, orders),
