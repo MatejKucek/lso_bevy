@@ -18,6 +18,7 @@ cargo run --release -- bench match 20    # 20 minutes of two machines against ea
 cargo run --release -- bench balance     # what every unit is worth in battle, beside what it costs
 cargo run --release -- shot front a.png 8 20000   # picture and frame times, no window
 cargo run --release -- controls          # tries keys and mouse by itself, no window
+cargo run --profile dist                 # a tick 8 % faster, but a build takes several times longer
 cargo test --release
 ```
 
@@ -113,6 +114,19 @@ A frame, with the simulation running beside it; the first three are medians of t
 
 The goal of the C# version is p99 ≤ 16.7. `clash` misses it by 2 ms; simulation and picture share the processor there. In
 `front` one single frame of each run takes 0.1 to 0.3 s.
+
+Tried on 29 December 2026 on another computer (i5-12600K, RTX 5070 Ti), with other programs busy, so only what differs
+between alternating runs counts:
+
+- **Profile `dist`** (thin LTO, one codegen unit): the same battle of 40,000 units takes 5 % fewer processor cycles, the
+  median tick 5.2 instead of 5.8 ms. No difference to be seen in frames.
+- **mimalloc**: no difference, neither in ticks nor in frames. Not used.
+- **Fewer threads** (12, 10, 8 or 6 for the simulation, 2 for finding ways): 14 and 4 had the shortest ticks with 100,000
+  units, and 12 to 8 did not make frames any smoother. 6 brought the p99 of frames from 24 to 22 ms, but a tick in `clash`
+  then takes twice as long.
+- **The slow frame in `front`** did not show there: 1,700 frames, none above 20 ms. Meshes of units are hardly its cause:
+  one takes at most 2 ms to make. While zooming in for the first time the buffer for all meshes grows once, which takes
+  10 to 25 ms. Larger buffers from the start avoid that, but take 0.5 GB more and leave p99 as it is.
 
 ## What is missing
 

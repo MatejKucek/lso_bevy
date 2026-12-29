@@ -37,3 +37,11 @@ debug = false
 codegen-units = 16
 incremental = true
 debug = false
+
+# For measuring and for giving away: a tick takes some 8 % less time, a build several times
+# longer.
+[profile.dist]
+inherits = "release"
+codegen-units = 1
+lto = "thin"
+incremental = false
