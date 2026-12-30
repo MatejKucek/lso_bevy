@@ -2,14 +2,14 @@
 //! home.
 
 use super::super::outcome::Character;
-use super::senses::Mark;
+use super::senses::{House, Mark};
 use super::{Mind, Orders, View};
 use crate::sim::OWNERS;
 use crate::sim::buildings::BuildingKind;
 use crate::sim::nation::relations::{Pact, Stance};
 use crate::sim::nation::{Job, perks::Perk};
 use crate::sim::orders::Command;
-use crate::sim::units::TICKS;
+use crate::sim::units::{TICKS, UnitKind};
 use crate::sim::weapons::{NUCLEAR_RADIUS, Weapon};
 use bevy::math::Vec2;
 use std::sync::atomic::Ordering::Relaxed;
@@ -79,6 +79,23 @@ const FORGETS: f32 = 180.0 * TICKS;
 const TRUCE: u32 = (240.0 * TICKS) as u32;
 /// Units, and eighths of buildings, of which it has to have seen so many to know how strong somebody is.
 const KNOWN: f32 = 40.0;
+
+/// Minute from which on it may give up, how long it has to have looked hopeless, and buildings it has to have had.
+const HOLDS_OUT: f32 = 6.0;
+const HOPELESS: u32 = (45.0 * TICKS) as u32;
+const GREW: usize = 9;
+/// So many times what its own army is worth stands against one that is beaten, and what does not count as an army.
+const OVERRUN: f32 = 5.0;
+const REMNANT: f32 = 250.0;
+
+/// How it goes for a side.
+#[derive(Default)]
+pub struct Fate {
+    /// The most buildings it has ever had.
+    most: usize,
+    /// Tick since which there is no hope.
+    since: Option<u32>,
+}
 
 /// What a building is worth to its owner, roughly in money.
 pub fn weight(kind: BuildingKind) -> f32 {
@@ -198,6 +215,52 @@ impl Mind {
                 to,
                 pact: Pact::Alliance,
             }));
+        }
+    }
+
+    /// Its base is mostly gone, what is left of the army can do nothing about it, and there will be no other one.
+    fn is_beaten(&self, view: &View) -> bool {
+        let houses = &self.senses.houses;
+        if houses.len() * 3 > self.fate.most {
+            return false;
+        }
+        let cost = |k: UnitKind| k.def().cost.money as f32;
+        let men = self.senses.men.iter().filter(|m| m.kind.fights());
+        let army: f32 = men.map(|m| cost(m.kind) * m.health).sum();
+        let foes = self.senses.foes.iter().filter(|f| f.kind.fights());
+        let foes: f32 = foes.map(|f| cost(f.kind)).sum();
+        // Whoever has a factory, or can pay for one, comes back when nobody stops him.
+        let factory = BuildingKind::VehicleFactory;
+        let works = houses.iter().any(|h| h.b.kind == factory && h.b.done);
+        let price = factory.def().cost;
+        let side = &view.sides.side[self.owner as usize];
+        // Money alone builds nothing.
+        let hires = |h: &House| h.b.done && h.b.kind.can_make(UnitKind::WORKER);
+        let hands = self.senses.carriers.workers > 0 || houses.iter().any(hires);
+        let recovers = works || (hands && side.can_pay(price.money, price.people));
+        let overrun = self.war.threat.is_some() && foes > OVERRUN * army.max(REMNANT);
+        overrun || (!recovers && army < REMNANT)
+    }
+
+    /// Whoever has lost says so, and nobody has to look for his last house. As long as a friend fights on he may get
+    /// help, and a peace is better than the end.
+    pub fn give_up(&mut self, view: &View, orders: &mut Orders) {
+        let tick = self.senses.tick;
+        self.fate.most = self.fate.most.max(self.senses.houses.len());
+        let friends = view.relations.friends[self.owner as usize] & !(1 << self.owner);
+        let helped = (0..OWNERS as u8).any(|o| friends >> o & 1 != 0 && view.outcome.is_in(o));
+        let may = view.outcome.counts
+            && self.minutes() > HOLDS_OUT
+            && self.fate.most >= GREW
+            && self.senses.enemies != 0
+            && !helped;
+        if !may || !self.is_beaten(view) {
+            self.fate.since = None;
+            return;
+        }
+        let since = *self.fate.since.get_or_insert(tick);
+        if tick - since >= HOPELESS {
+            orders.push(Command::Surrender { owner: self.owner });
         }
     }
 

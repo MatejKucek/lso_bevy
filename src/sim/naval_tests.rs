@@ -2,13 +2,17 @@
 
 use super::base;
 use super::economy::Economy;
+use super::ferry::{Ferries, Leg};
+use super::fight::Gun;
 use super::orders::Command;
+use super::outcome::{Level, Seat, Setup};
 use super::rounds::Target;
 use super::scenario::build;
 use super::terrain::Terrain;
 use super::transport::Lift;
 use super::travel::{Mode, Route};
 use super::units::{Chassis, TICKS, UnitKind};
+use super::weapons::layer;
 use super::*;
 use bevy::math::vec2;
 
@@ -270,6 +274,105 @@ fn levelling_the_ground_for_a_yard_leaves_the_sea() {
     });
 }
 
+/// Two players begin with fleets that have to sail before they can fight.
+#[test]
+fn the_first_fleets_are_out_of_each_others_reach() {
+    for (name, seed, size) in [
+        ("strait", 1, 2),
+        ("strait", 1, 4),
+        ("islands", 1, 4),
+        ("islands", 2, 4),
+        ("islands", 3, 4),
+    ] {
+        let mut setup = Setup {
+            seed,
+            ..Setup::default()
+        };
+        setup.map.map = maps::find(name).unwrap();
+        setup.map.size = size;
+        setup.fit();
+        let mut sim = Scenario::Match(setup).start(Settings {
+            threads: 2,
+            nav_threads: 1,
+            ..Settings::default()
+        });
+        let mut all = sim.world.query::<(&Unit, &Pos)>();
+        let ships = all.iter(&sim.world).filter(|(u, _)| u.kind.sails());
+        let ships: Vec<(Unit, Vec2)> = ships.map(|(u, p)| (*u, p.0)).collect();
+        let of = |owner: u8| ships.iter().filter(move |s| s.0.owner == owner);
+        assert_eq!((of(0).count(), of(1).count()), (11, 11), "{name}");
+        for (unit, p) in &ships {
+            let guns = unit.kind.def().armed().map(|w| w.def());
+            let guns = guns.filter(|d| d.hits & layer::SURFACE != 0);
+            let reach = guns.map(|d| d.range).fold(0.0, f32::max);
+            let near = of(1 - unit.owner).map(|s| s.1.distance(*p));
+            let near = near.fold(f32::MAX, f32::min);
+            assert!(near > reach + 100.0, "{name} {seed}: {near} of {reach}");
+        }
+    }
+}
+
+/// Between equal fleets the first fight at sea is a matter of luck, and an Easy one is meant to lose it.
+#[test]
+fn an_easy_one_begins_with_half_the_warships() {
+    let mut setup = Setup::default();
+    setup.map.map = maps::find("islands").unwrap();
+    setup.map.size = 4;
+    setup.fit();
+    setup.seats[0] = Seat::Machine(Level::Medium);
+    setup.seats[1] = Seat::Machine(Level::Easy);
+    let mut sim = Scenario::Match(setup).start(Settings {
+        threads: 2,
+        nav_threads: 1,
+        ..Settings::default()
+    });
+    let mut all = sim.world.query::<&Unit>();
+    let ships: Vec<Unit> = all.iter(&sim.world).copied().collect();
+    let count = |owner: u8, chassis: Chassis| {
+        let own = ships.iter().filter(|u| u.owner == owner);
+        own.filter(|u| u.kind.def().chassis == chassis).count()
+    };
+    let fleet = |owner: u8| {
+        use Chassis::*;
+        [CargoShip, Corvette, Destroyer, Submarine].map(|c| count(owner, c))
+    };
+    assert_eq!(fleet(0), [2, 2, 5, 2]);
+    assert_eq!(fleet(1), [2, 1, 3, 1]);
+}
+
+/// Where the coast runs past a corner of the yard, the water it was built for must not all be under it.
+#[test]
+fn wherever_a_yard_fits_it_can_launch_ships() {
+    let slanted = Terrain::from_heights(CHUNKS, |p| ((1000.0 - p.x - p.y) * 0.3).clamp(-20.0, 5.0));
+    let mut sim = start(slanted);
+    let yard = BuildingKind::Shipyard;
+    // Each a bit farther from the water than the one before.
+    let places = (0..10).map(|i| {
+        let along = 170.0 + 70.0 * i as f32;
+        base::snap(vec2(along, 1000.0 - along) - Vec2::splat(6.0 + 2.0 * i as f32))
+    });
+    let (land, sea) = (
+        sim.world.resource::<Nav>().map.clone(),
+        sim.world.resource::<Sea>().0.map.clone(),
+    );
+    let places: Vec<Vec2> = places
+        .filter(|p| base::fits(&land, &sea, &[], yard, *p))
+        .collect();
+    assert!(places.len() > 3, "{places:?}");
+    let list: Vec<_> = places.iter().map(|p| (yard, 0, *p)).collect();
+    sim.install(|world| build(world, &list));
+    let sea = &sim.world.resource::<Sea>().0.map;
+    for p in &places {
+        assert!(base::water_beside(sea, yard, *p).is_some(), "{p}");
+    }
+    // One of them has no water as near as its walls are.
+    let near = |p: &Vec2| {
+        let ways = (0..24).map(|i| Vec2::from_angle(i as f32 * std::f32::consts::TAU / 24.0));
+        ways.into_iter().any(|way| !sea.blocked(*p + way * 33.0))
+    };
+    assert!(!places.iter().all(near));
+}
+
 #[test]
 fn a_yard_puts_ships_into_the_water() {
     let mut sim = start(coast());
@@ -507,6 +610,24 @@ fn sonar_finds_divers_and_depth_charges_sink_them() {
     assert!(sim.world.get_entity(boat).is_err());
 }
 
+/// A submarine does not shoot at an enemy behind an island, but goes around it.
+#[test]
+fn torpedoes_do_not_go_through_land() {
+    let ridge = Terrain::from_heights(CHUNKS, |p| {
+        let island = 30.0 - (p.x - 500.0).abs().max(p.y - 560.0);
+        (island * 0.3).clamp(-20.0, 5.0)
+    });
+    let mut sim = start(ridge);
+    let boat = put(&mut sim, Chassis::Submarine, "ASW", 0, vec2(300.0, 300.0));
+    let ship = put(&mut sim, Chassis::Destroyer, "Shore", 1, vec2(700.0, 300.0));
+    run(&mut sim, 20.0);
+    assert!(sim.world.get::<Gun>(boat).unwrap().target().is_none());
+    assert!(sim.world.get_entity(ship).is_ok());
+    go(&mut sim, vec![boat], vec2(700.0, 500.0));
+    run(&mut sim, 120.0);
+    assert!(sim.world.get_entity(ship).is_err());
+}
+
 #[test]
 fn a_ship_hunts_what_it_is_told_to() {
     let mut sim = start(coast());
@@ -525,6 +646,52 @@ fn a_ship_hunts_what_it_is_told_to() {
     assert!(sim.world.get_entity(rig).is_err());
     let sea = &sim.world.resource::<Sea>().0.map;
     assert!(!sea.blocked(vec2(900.0, 100.0)), "free again");
+}
+
+/// One ship has nobody on board any more while another one still takes some in and somebody waits for a third one.
+/// The first ones leave the list in the same tick in which it is looked through again for those who wait.
+#[test]
+fn ships_come_and_go_while_others_wait() {
+    let mut sim = start(coast());
+    let y = [300.0, 700.0];
+    for y in y {
+        put(
+            &mut sim,
+            Chassis::CargoShip,
+            "Cargo",
+            0,
+            vec2(SHORE + 100.0, y),
+        );
+    }
+    // Far from the water, so that nobody is on board yet.
+    for (y, count) in [(y[0], 4), (y[1], 4), (500.0, 1)] {
+        let places = (0..count).map(|i| vec2(60.0, y + i as f32 * 14.0));
+        let units = places.map(|p| put(&mut sim, Chassis::Tank, "Tank gun", 0, p));
+        let units = units.collect();
+        sim.send(Command::Ferry(super::ferry::Job::Go {
+            owner: 0,
+            units,
+            goal: vec2(SHORE - 60.0, y),
+        }));
+        (0..25).for_each(|_| sim.step());
+    }
+    // Those who wait are looked at every second.
+    while !(sim.world.resource::<Nav>().tick + 1).is_multiple_of(20) {
+        sim.step();
+    }
+    let mut ferries = sim.world.resource_mut::<Ferries>();
+    assert_eq!((ferries.trips.len(), ferries.rides.len()), (2, 9));
+    assert!(ferries.trips.iter().all(|t| t.leg == Leg::Loading));
+    assert_eq!(
+        ferries.rides.iter().filter(|r| r.carrier.is_none()).count(),
+        1
+    );
+    let first = ferries.rides[0].carrier.unwrap();
+    let trip = ferries.trips.iter_mut().find(|t| t.carrier == first);
+    trip.unwrap().leg = Leg::Going;
+    (0..20).for_each(|_| sim.step());
+    let ferries = sim.world.resource::<Ferries>();
+    assert!(ferries.rides.len() == 5, "{}", ferries.rides.len());
 }
 
 #[test]

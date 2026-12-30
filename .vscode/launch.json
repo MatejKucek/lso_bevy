@@ -1,0 +1,12 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Unit showcase",
+      "type": "cargo",
+      "request": "launch",
+      "cargoArgs": ["run", "--release"],
+      "args": ["showcase"]
+    }
+  ]
+}

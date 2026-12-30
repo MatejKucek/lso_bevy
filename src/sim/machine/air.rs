@@ -19,7 +19,7 @@ const LEAST: usize = 4;
 /// Around its target this is what can shoot at them.
 const GUARDED: f32 = 800.0;
 /// Seconds they spend in that.
-const EXPOSED: f32 = 12.0;
+pub(super) const EXPOSED: f32 = 12.0;
 /// How far from the base fighters go, how many of them for each enemy, and for how many enemies at once.
 const COVERS: f32 = 3500.0;
 const PAIR: usize = 2;
@@ -34,7 +34,7 @@ pub struct Planner {
 }
 
 /// What it hurts the enemy to lose this.
-fn worth(kind: BuildingKind) -> f32 {
+pub(super) fn worth(kind: BuildingKind) -> f32 {
     use BuildingKind::*;
     match kind {
         MissileSilo | LaunchPad => 5.0,
@@ -57,7 +57,7 @@ impl Mind {
     }
 
     /// Aircraft with so much health together can fight at this place.
-    fn flak_is_weak(&self, at: Option<Vec2>, health: f32) -> bool {
+    pub(super) fn flak_is_weak(&self, at: Option<Vec2>, health: f32) -> bool {
         at.is_some_and(|at| self.flak(at, GUARDED) * EXPOSED < health * 0.6)
     }
 

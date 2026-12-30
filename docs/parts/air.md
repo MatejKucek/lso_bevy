@@ -49,4 +49,4 @@ Who rides in what is `sim/transport.rs`, who carries goods is `sim/work.rs`.
 - Helicopters attack from a hover instead of in passes.
 - No doors that open, no spinning rotors.
 - Cargo planes carry men, but no goods.
-- The machine uses neither carriers nor paratroopers.
+- How the machine uses carriers and paratroopers: `machine.md`.

@@ -9,7 +9,7 @@ use super::buildings::Site;
 use super::defence::{self, Threats};
 use super::nation::perks::Stat;
 use super::nation::powers::{Skill, Skills, USUAL};
-use super::rounds::{Rounds, Target};
+use super::rounds::{Rounds, Target, swims};
 use super::sight::{Search, Sight, Spot, Stand};
 use super::smoke::Smoke;
 use super::travel::{Mode, Order, Route, between, turn};
@@ -312,8 +312,11 @@ impl Field<'_> {
     fn free(&self, me: &Shooter, def: &WeaponDef, to: Vec3) -> bool {
         let smoky = !self.smoke.clouds.is_empty()
             && matches!(def.flight, Flight::Instant | Flight::Missile);
-        (def.indirect || self.land.clear(me.muzzle(), to))
-            && !(smoky && self.smoke.blocks(me.at, to.xz()))
+        let clear = match def.flight {
+            Flight::Torpedo => swims(&self.land.terrain, me.at, to.xz()),
+            _ => def.indirect || self.land.clear(me.muzzle(), to),
+        };
+        clear && !(smoky && self.smoke.blocks(me.at, to.xz()))
     }
 
     /// Whether the weapon could hit it from here.

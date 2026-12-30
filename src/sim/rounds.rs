@@ -9,6 +9,7 @@ use super::defence::Threats;
 use super::fight::{Fired, half_height};
 use super::orbital::{self, ALTITUDE};
 use super::sight::Sight;
+use super::terrain::Terrain;
 use super::units::DT;
 use super::weapons::{Armor, Flight, Launch, Pass, Warhead, Weapon, WeaponDef, layer};
 use super::{Burst, Events, HEALTH_UNIT, Height, Land, Pos, Prev, Relations, Unit, row_of};
@@ -660,7 +661,7 @@ impl Round {
         }
         let ground = if def.flight == Flight::Torpedo {
             // It runs aground where the water ends.
-            if seen.land.terrain.height(self.at.xz()) > -0.5 {
+            if seen.land.terrain.height(self.at.xz()) > AGROUND {
                 self.end = End::Fizzled;
             }
             f32::MIN
@@ -675,6 +676,17 @@ impl Round {
         }
         None
     }
+}
+
+/// A torpedo stops where the ground is higher than this.
+const AGROUND: f32 = -0.5;
+
+/// Whether there is water for a torpedo all the way.
+pub(super) fn swims(terrain: &Terrain, from: Vec2, to: Vec2) -> bool {
+    const STRIDE: f32 = 12.0;
+    let steps = (from.distance(to) / STRIDE).ceil();
+    let mut way = (1..steps as u32).map(|i| from.lerp(to, i as f32 / steps));
+    way.all(|p| terrain.height(p) <= AGROUND)
 }
 
 /// Harms all `enemies` around the round, less towards the edge.

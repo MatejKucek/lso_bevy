@@ -1,7 +1,9 @@
 //! Who is still in the match (`Surrender.cs`): a side without buildings is out, and who gives up loses all he has.
 
 use super::Owners;
+use super::base::Rules;
 use super::maps::Choice;
+use super::nation::{Nations, News};
 use super::scenario::Dice;
 use super::{Building, Health, OWNERS, Relations, Unit};
 use crate::nav::Nav;
@@ -21,6 +23,8 @@ pub struct Outcome {
     based: Owners,
     /// Owners who have won, once nobody is left to fight.
     pub winners: Owners,
+    /// Those that are out and of whom the players have been told.
+    told: Owners,
 }
 
 impl Outcome {
@@ -47,6 +51,8 @@ const BUILDINGS: usize = 2;
 pub fn judge(
     nav: Res<Nav>,
     relations: Res<Relations>,
+    rules: Res<Rules>,
+    mut nations: ResMut<Nations>,
     mut outcome: ResMut<Outcome>,
     mut units: Query<(&Unit, &mut Health), Without<Building>>,
     mut buildings: Query<(&Building, &mut Health), Without<Unit>>,
@@ -92,6 +98,15 @@ pub fn judge(
         }
     }
     outcome.based |= housed;
+    let news = outcome.out & !outcome.told;
+    outcome.told |= news;
+    for by in (0..OWNERS as u8).filter(|o| news >> o & 1 != 0) {
+        // Machines see for themselves.
+        let reads = |o: &u8| *o != by && outcome.is_in(*o) && !rules.machine[*o as usize];
+        for to in (0..OWNERS as u8).filter(reads) {
+            nations.tell(to, News::Out { by });
+        }
+    }
     let left = outcome.played & !outcome.out;
     // Only allies win together; as long as others are left who only keep peace, it goes on.
     let others = |owner: u8| left & !relations.friends[owner as usize] != 0;

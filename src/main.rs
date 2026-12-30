@@ -34,7 +34,7 @@ use lso_bevy::sim::runner::{self, Runner};
 use lso_bevy::sim::scenario::{BASES, SHORES};
 use lso_bevy::sim::units::{Category, Chassis, TICKS, UnitKind};
 use lso_bevy::sim::weapons::Weapon;
-use lso_bevy::sim::{Command, Scenario, Settings, Sim, groups, operations, range};
+use lso_bevy::sim::{Command, Scenario, Settings, Sim, groups, operations, range, showcase};
 use std::time::Duration;
 
 mod compare;
@@ -52,6 +52,7 @@ lso_bevy map <name> [km] [number] [players]     play on another land
 lso_bevy clash [units]                          watch two armies
 lso_bevy air [aircraft]                         two airfields fight each other
 lso_bevy arms                                   a small battle with all special weapons
+lso_bevy showcase                               every unit and building side by side
 lso_bevy bench [spiral|goals|clash|war|sea|air] [units ...] [repeatable]
 lso_bevy bench match [minutes] [maps:plains,quad] [seeds:1,2] [a:General] [b:Old] [both] [log]
     machines against each other, several matches at the same time, and a table of how they ended
@@ -61,7 +62,7 @@ lso_bevy bench map <name> [km] [units]          armies that cross a map, and how
 lso_bevy bench crowd <name> [km] [players] [teams] [minutes]   one match of many machines, and what goes wrong
 lso_bevy controls [sea]                         tries keys and mouse, without a window
 lso_bevy shot <view> <file.png> [seconds] [units] [minutes before]
-    views: base, pit, build, units, army, front, clash, map, works, gate, bridge, borders, sheets,
+    views: showcase, base, pit, build, units, army, front, clash, map, works, gate, bridge, borders, sheets,
     strait, harbour, sea, air, raid, drop, arms, sky, ranges, supply, danger, signs, ruins, hangar, crossing, stands,
     research, players, menu, escape, settings, stats, end, command, designs, infantry, ships, planes, designer, soldier, warship, fighter, bomber,
     pad, liftoff, release, foe, laser, space; the interface: hover, hover-order, hover-building, off, poor, queue, mixed, flood, factory,
@@ -99,6 +100,7 @@ fn main() {
             play(Some(Scenario::Air(units)));
         }
         ["arms"] => play(Some(Scenario::Arms)),
+        ["showcase"] => play(Some(Scenario::Showcase)),
         _ => println!("{USAGE}"),
     }
 }
@@ -138,6 +140,11 @@ fn assets() -> AssetPlugin {
         file_path: FOLDER.into(),
         ..default()
     }
+}
+
+/// The ready-made units of the production panel join the showcase.
+fn line_up(sim: &mut Sim) {
+    showcase::presets(sim, &Category::ALL.map(presets::of));
 }
 
 /// Goes straight into this battle, after `prepare` has changed what it wants to.
@@ -197,9 +204,14 @@ fn play(scenario: Option<Scenario>) {
             Scenario::Strait => Rig::new(SHORES[0] + Vec2::new(200.0, 0.0), 520.0, 0.0, 48.0),
             Scenario::Air(_) => Rig::new(BASES[0] + Vec2::new(40.0, 280.0), 420.0, -20.0, 48.0),
             Scenario::Arms => Rig::new((BASES[0] + BASES[1]) * 0.5, 560.0, -45.0, 45.0),
+            Scenario::Showcase => Rig::new(showcase::VIEW, 620.0, 0.0, 50.0),
             _ => Rig::new((BASES[0] + BASES[1]) * 0.5, 1500.0, 45.0, 50.0),
         };
-        stage(&mut app, scenario, start, 0.0, |_| ());
+        stage(&mut app, scenario, start, 0.0, |sim| {
+            if scenario == Scenario::Showcase {
+                line_up(sim);
+            }
+        });
     }
     app.run();
 }
@@ -281,6 +293,10 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
     });
     let (scenario, start) = match view {
         _ if land.is_some() => land.expect("a map"),
+        "showcase" => (
+            Scenario::Showcase,
+            Rig::new(showcase::VIEW, 1100.0, 0.0, 55.0),
+        ),
         _ if space::view(view).is_some() => space::view(view).expect("a view"),
         _ if drill::is(view) => (
             other.map_or(Scenario::Skirmish, Scenario::Match),
@@ -507,6 +523,9 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
             _ => &[],
         };
         stage(&mut app, scenario, start, number(2, 0.0), |sim| {
+            if view == "showcase" {
+                line_up(sim);
+            }
             advance(sim, PLAYER, known);
             space::prepare(sim, view);
             drill::prepare(sim, view, home);

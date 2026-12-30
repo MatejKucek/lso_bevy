@@ -1,6 +1,9 @@
 //! What the factories make: units that do the most against what the enemy has been seen with, of the catalog or put
 //! together for it.
 
+use super::drops::lifter;
+use super::forts::sapper;
+use super::navy::{carrier, hunter, is_carrier};
 use super::power::{Mix, Punch, Rates, USUALLY, price, value, worth};
 use super::{Mind, Orders, View};
 use crate::sim::buildings::BuildingKind;
@@ -44,12 +47,14 @@ pub enum Need {
     Fight,
     /// Heavy bombers, which need a hangar.
     Heavy,
+    /// Submarines, against ships.
+    Deep,
 }
 
 #[derive(Default)]
 pub struct Planner {
     /// The best kinds for each need, with their worth. The sum of each is 1.
-    pub best: [Vec<(UnitKind, f32)>; 8],
+    pub best: [Vec<(UnitKind, f32)>; 9],
     /// Share of what it makes that is against aircraft.
     sky: f32,
     /// What it has spent on people.
@@ -102,6 +107,13 @@ pub fn is_fighter(kind: UnitKind) -> bool {
     kind.needs_runway() && hurts(Armor::Airframe) && !hurts(Armor::Structure)
 }
 
+/// One of those that are still wanted.
+fn take(left: &mut usize, kind: UnitKind) -> Option<UnitKind> {
+    let any = *left > 0;
+    *left -= usize::from(any);
+    any.then_some(kind)
+}
+
 impl Mind {
     /// Gives every factory that stands still something to do.
     pub fn produce(&mut self, view: &View, orders: &mut Orders) {
@@ -114,16 +126,28 @@ impl Mind {
             self.draw(view, orders);
         }
         let first = self.economy.army_first(self.army_share());
-        let mut spare = side.money as f32;
+        // Those who wait for a ship are no use until it is there.
+        let mut spare = side.money as f32 - self.fare(view);
         if !first {
             spare -= self.economy.saves as f32;
         }
         let air = self.air_share(view);
-        let fleet = if self.sea.across { 0.25 } else { 0.1 };
+        let fleet = self.fleet_share();
         // Fighters and heavy bombers take chips. The building that waits for them, such as the silo, comes first.
         let owed = self.owed()[2];
         let short = owed > 0 && self.in_stores()[2] < owed + SPARE;
         let mut blind = self.eyes_wanted(view);
+        let mut sappers = self.sappers_wanted(view);
+        let mut subs = self.subs_wanted(view);
+        let mut lifters = self.lifters_wanted(view);
+        let mut carriers = usize::from(self.carrier_wanted(view));
+        // What the others may not spend, because a carrier is dear.
+        let mut kept = carriers as f32 * carrier().def().cost.money as f32;
+        let siege = self.is_blocked();
+        let mut hunters = self.hunters_wanted(view);
+        let ransom = self.ransom(view);
+        kept += ransom;
+        let jumps = self.wants_jumpers();
         for (house, category) in [
             (BuildingKind::AerialFactory, Category::Vtol),
             (BuildingKind::Shipyard, Category::Naval),
@@ -163,12 +187,29 @@ impl Mind {
             }
             // One more than can be begun at once, so that nobody stands still until the next look.
             for _ in waits..free {
+                // Those of which it wants a certain number come first.
+                let special = match category {
+                    Category::Vehicles => take(&mut blind, eyes()),
+                    Category::Infantry => take(&mut sappers, sapper()),
+                    Category::Naval if hunters > 0 => take(&mut hunters, hunter()),
+                    Category::Naval => take(&mut carriers, carrier()),
+                    Category::Vtol if parking > 0 => take(&mut lifters, lifter()),
+                    _ => None,
+                };
                 let need = match category {
-                    Category::Naval if self.sea.spent > fleet * self.economy.spent[1] => break,
+                    _ if special.is_some() => Need::Ground,
+                    Category::Naval if siege && subs == 0 => break,
+                    Category::Naval if !siege && self.sea.spent > fleet * self.economy.spent[1] => {
+                        break;
+                    }
+                    Category::Naval if subs > 0 => {
+                        subs -= 1;
+                        Need::Deep
+                    }
                     Category::Naval => Need::Ship,
                     // People take up little room on a ship.
                     Category::Infantry => {
-                        let urgent = self.war.alarmed || self.sea.across;
+                        let urgent = self.war.alarmed || self.sea.across || jumps;
                         let share = if urgent { MORE_GUARDS } else { GUARDS };
                         if self.production.guards > share * self.economy.spent[1]
                             || !urgent && self.chance() >= 0.2
@@ -192,20 +233,31 @@ impl Mind {
                     _ if self.chance() < self.production.sky => Need::Sky,
                     _ => Need::Ground,
                 };
-                let kind = if category == Category::Vehicles && blind > 0 {
-                    blind -= 1;
-                    Some(eyes())
-                } else {
-                    self.pick(need)
+                let cheap = self.cheap_sub().filter(|_| siege && need == Need::Deep);
+                let Some(kind) = special.or(cheap).or_else(|| self.pick(need)) else {
+                    break;
                 };
-                let Some(kind) = kind else { break };
                 let cost = kind.def().cost.money as f32;
                 // The army waits while the base is saving, unless there is enough for both.
-                if spare < cost {
+                let left = if category == Category::Naval && siege {
+                    side.money as f32
+                } else if category == Category::Naval {
+                    spare
+                } else {
+                    spare - kept
+                };
+                if left < cost {
                     break;
                 }
                 spare -= cost;
+                if need == Need::Deep || kind == hunter() {
+                    kept = (kept - ransom).max(0.0);
+                }
+                if kind == carrier() {
+                    kept = 0.0;
+                }
                 match need {
+                    _ if special.is_some() => parking -= usize::from(kind == lifter()),
                     Need::Fight => (fighters, parking) = (fighters - 1, parking - 1),
                     Need::Bomb => parking -= 1,
                     Need::Heavy => hangars -= 1,
@@ -235,19 +287,23 @@ impl Mind {
 
     /// Radar cars that are missing.
     fn eyes_wanted(&self, view: &View) -> usize {
-        let lacks = view.nations.lacks_for(self.owner, eyes()).is_some();
-        if !self.traits.answers || self.minutes() < SEES || lacks {
+        if !self.traits.answers || self.minutes() < SEES {
             return 0;
         }
+        self.missing(view, eyes(), EYES)
+    }
+
+    /// How many of a kind are missing to have so many: none, if it may not make them yet.
+    pub(super) fn missing(&self, view: &View, kind: UnitKind, wanted: usize) -> usize {
+        if view.nations.lacks_for(self.owner, kind).is_some() {
+            return 0;
+        }
+        // Those it has, is making or has ordered.
         let making = self.senses.houses.iter().filter_map(|h| h.b.making);
         let there = self.senses.men.iter().map(|m| m.kind);
         let queue = view.sides.side[self.owner as usize].queue.iter().copied();
-        let count = there
-            .chain(making)
-            .chain(queue)
-            .filter(|k| *k == eyes())
-            .count();
-        EYES.saturating_sub(count)
+        let all = there.chain(making).chain(queue);
+        wanted.saturating_sub(all.filter(|k| *k == kind).count())
     }
 
     /// Fighters it has or is making.
@@ -313,8 +369,14 @@ impl Mind {
         walls.bite = enemy.bite;
         let mut coast = Mix::default();
         coast.health[Armor::Hull as usize] = 600.0 + enemy.health[Armor::Hull as usize];
-        coast.health[Armor::Structure as usize] = 400.0;
+        // First of all the sea has to be its own.
+        let own = !self.sea.across || !self.traits.answers || self.sea.odds > self.traits.nerve;
+        coast.health[Armor::Structure as usize] = if own { 400.0 } else { 50.0 };
         coast.bite = enemy.bite;
+        let mut hulls = Mix::default();
+        hulls.health[Armor::Hull as usize] = 1000.0;
+        hulls.health[Armor::Pressure as usize] = 200.0;
+        hulls.bite = enemy.bite;
         let rates = self.rates(view);
         if self.traits.answers && self.senses.tick >= self.production.draws {
             self.production.draws = self.senses.tick + DRAWS;
@@ -369,6 +431,7 @@ impl Mind {
             (Need::Ship, &[Category::Naval], &coast),
             (Need::Fight, planes, &sky),
             (Need::Heavy, planes, &walls),
+            (Need::Deep, &[Category::Naval], &hulls),
         ] {
             let kinds = UnitKind::all().chain(self.production.own.iter().copied());
             let kinds = kinds.filter(|k| {
@@ -377,7 +440,8 @@ impl Mind {
                     && (def.class == Class::Bomber) == (need == Need::Heavy)
                     && (need != Need::Fight || is_fighter(*k))
                     && k.fights()
-                    && def.domain != Domain::Deep
+                    && (def.domain == Domain::Deep) == (need == Need::Deep)
+                    && !is_carrier(*k)
                     && def.chassis != Chassis::Worker
                     && !def.repairs
                     && view.nations.lacks_for(self.owner, *k).is_none()

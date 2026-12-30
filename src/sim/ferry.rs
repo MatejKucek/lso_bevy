@@ -228,13 +228,7 @@ pub fn run(
         units.contains(c.carrier) && buildings.get(c.factory).is_ok_and(stands)
     });
 
-    // The rides of each carrier, by their place in the list. The maps are only asked, never gone through.
-    let mut riders: EntityHashMap<Vec<usize>> = EntityHashMap::default();
-    for (i, ride) in rides.iter().enumerate() {
-        if let Some(carrier) = ride.carrier {
-            riders.entry(carrier).or_default().push(i);
-        }
-    }
+    let mut riders = by_carrier(rides);
     let expected: EntityHashMap<Entity> = lift.expected().iter().copied().collect();
 
     // Those who are on their way.
@@ -319,6 +313,8 @@ pub fn run(
     trips.retain(|t| !done.contains(&t.carrier));
     if !delivered.is_empty() {
         rides.retain(|r| r.carrier.is_none_or(|c| !delivered.contains(&c)));
+        // The others have moved up.
+        riders = by_carrier(rides);
     }
 
     // The crews of factories drive back to their places.
@@ -519,6 +515,17 @@ pub fn run(
             &mut lift, land, water, entities, &mut units, ways, who, carrier,
         );
     }
+}
+
+/// The rides of each carrier, by their place in the list. The map is only asked, never gone through.
+fn by_carrier(rides: &[Ride]) -> EntityHashMap<Vec<usize>> {
+    let mut riders: EntityHashMap<Vec<usize>> = EntityHashMap::default();
+    for (i, ride) in rides.iter().enumerate() {
+        if let Some(carrier) = ride.carrier {
+            riders.entry(carrier).or_default().push(i);
+        }
+    }
+    riders
 }
 
 /// Whether a ship of this part of the sea gets near a place, for squares of the land.

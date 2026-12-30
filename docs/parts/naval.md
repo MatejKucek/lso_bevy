@@ -22,19 +22,20 @@ Everything else works as on land: move, attack-move, stop, attack, groups, rally
 - Ships go bow first with their turn rate, slow down to turn, dodge each other (sampled directions, more to the
   right when they meet head-on), and are pushed apart as long ovals. They stop exactly where they were sent.
 - Submarines leave the yard under water. There only sonar finds them, only torpedoes and depth charges hit them.
+- A torpedo runs aground where the water ends, so nobody fires one at a ship behind an island (`rounds::swims`); whoever is
+  to attack it sails around.
 - Shipyard: on the shore, turned to the water; its ground is a square of 60 m for that. It also is a small
   harbour: it takes surplus from ships and hands out material for rigs.
 - Oil rig: in the water; 1 oil every 4 ticks, ten times a refinery. Cargo ships fetch it.
 - New ships start on the water side of the yard and gather at its rally point, if that is in the same water.
 - Seats: a person 1, vehicles 10 to 15. Vehicles only ride on surface ships. Whoever is aboard is neither seen
   nor hit, and dies with the carrier. Who does not fit walks along.
-- The machine builds shipyards and warships and lands troops: `machine.md`.
+- The machine builds shipyards, warships, submarines and a carrier, and lands troops: `machine.md`.
 
 `transport::set_down` puts a passenger anywhere at any height, for helicopters and paratroops.
 
 ## Left out compared with the original
 
-- Submarines and carriers of the machine.
 - Amphibious bodies: the original has the rules, but no factory builds one.
 - Transports hold 60 seats at most, counted in people, instead of 24 slots.
 - Waves and wakes.

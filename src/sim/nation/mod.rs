@@ -128,13 +128,38 @@ impl Nation {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum News {
     Researched(Perk),
-    War { by: u8 },
-    Left { by: u8 },
-    Offered { by: u8, pact: Pact },
-    Refused { by: u8, pact: Pact },
-    Agreed { with: u8, pact: Pact },
-    Money { by: u8, money: i32, people: i32 },
-    Goods { by: u8, good: Good, amount: i32 },
+    War {
+        by: u8,
+    },
+    Left {
+        by: u8,
+    },
+    /// Has given up or lost everything.
+    Out {
+        by: u8,
+    },
+    Offered {
+        by: u8,
+        pact: Pact,
+    },
+    Refused {
+        by: u8,
+        pact: Pact,
+    },
+    Agreed {
+        with: u8,
+        pact: Pact,
+    },
+    Money {
+        by: u8,
+        money: i32,
+        people: i32,
+    },
+    Goods {
+        by: u8,
+        good: Good,
+        amount: i32,
+    },
 }
 
 /// News that are kept.
@@ -151,7 +176,7 @@ pub struct Nations {
 }
 
 impl Nations {
-    fn tell(&mut self, owner: u8, news: News) {
+    pub(super) fn tell(&mut self, owner: u8, news: News) {
         self.count += 1;
         if self.news.len() == PAPERS {
             self.news.remove(0);

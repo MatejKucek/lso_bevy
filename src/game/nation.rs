@@ -744,6 +744,7 @@ pub fn tell(battle: Res<Battle>, mut alerts: ResMut<Alerts>, mut told: Local<(u3
             News::Researched(perk) => (format!("Researched: {}", perk.def().name), false),
             News::War { by } => (format!("{} declares war", who(by)), true),
             News::Left { by } => (format!("{} leaves the alliance", who(by)), true),
+            News::Out { by } => (format!("{} is out", who(by)), false),
             News::Offered { by, pact: p } => (format!("{} offers {} (U)", who(by), pact(p)), false),
             News::Refused { by, pact: p } => (format!("{} refuses {}", who(by), pact(p)), true),
             News::Agreed { with, pact: p } => {

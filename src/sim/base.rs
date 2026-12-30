@@ -174,10 +174,12 @@ pub fn water_beside(sea: &NavMap, kind: BuildingKind, at: Vec2) -> Option<Vec2> 
     if sea.is_closed() {
         return None;
     }
-    let reach = kind.def().half.max_element() + 3.0;
+    let half = kind.def().half;
+    // Outside its walls on every side: what is under its corners is no water any more once it stands there.
+    let wall = |way: Vec2| (half / way.abs().max(Vec2::splat(1e-6))).min_element();
     let wet = (0..24)
         .map(|i| Vec2::from_angle(i as f32 * std::f32::consts::TAU / 24.0))
-        .filter(|way| !sea.blocked(at + way * reach));
+        .filter(|way| !sea.blocked(at + way * (wall(*way) + 3.0)));
     let (sum, any) = wet.fold((Vec2::ZERO, None), |(sum, any), way| {
         (sum + way, any.or(Some(way)))
     });

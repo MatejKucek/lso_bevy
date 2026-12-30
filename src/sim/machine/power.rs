@@ -162,6 +162,13 @@ impl Mix {
         }
     }
 
+    /// These shoot as well, but cannot be shot at.
+    pub fn threaten(&mut self, others: &Mix) {
+        for a in 0..ARMORS {
+            self.bite[a] += others.bite[a];
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.health.iter().all(|h| *h <= 0.0)
     }
@@ -183,6 +190,11 @@ impl Mix {
             }
         }
         seconds
+    }
+
+    /// The others have nothing that hits any of these, such as guns against aircraft when these are on foot.
+    pub fn is_safe_from(&self, other: &Mix) -> bool {
+        (0..ARMORS).all(|a| self.health[a] <= 0.0 || other.bite[a] <= 0.0)
     }
 
     /// How a fight between the two ends: above 1 these win, and with twice as many of the same it is 4.

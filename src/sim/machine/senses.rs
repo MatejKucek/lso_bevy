@@ -2,13 +2,15 @@
 //! has seen: units for a while, buildings until it has looked again and found them gone. Nothing else in `machine`
 //! may ask about things of others.
 
+use super::navy::is_sub;
 use super::power::{Mix, Punch};
 use super::{Mind, View};
 use crate::sim::air;
-use crate::sim::buildings::BuildingKind;
+use crate::sim::buildings::{BuildingKind, Site};
 use crate::sim::rounds::Target;
 use crate::sim::travel::Mode;
 use crate::sim::units::{Domain, TICKS, UnitKind};
+use crate::sim::weapons::layer;
 use crate::sim::work::Task;
 use crate::sim::{Building, HEALTH_UNIT, OWNERS, Owners, Unit};
 use bevy::math::{IVec2, UVec2, Vec2};
@@ -23,6 +25,14 @@ const FADES: f32 = 0.75;
 const AROUND: f32 = 250.0;
 /// Ticks after which half of the aircraft it has met are forgotten.
 const LANDS: f32 = 180.0 * TICKS;
+
+/// How far it shoots at what stands on the ground.
+fn bombards(kind: UnitKind) -> f32 {
+    let weapons = kind.def().armed().filter(|w| !w.is_manual());
+    let guns = weapons.map(|w| w.def());
+    let guns = guns.filter(|d| d.hits & layer::GROUND != 0);
+    guns.map(|d| d.range).fold(0.0, f32::max)
+}
 
 /// An own unit that does no work.
 #[derive(Clone, Copy)]
@@ -42,6 +52,8 @@ pub struct Man {
     /// Share of its ammunition, and whether it is on its way home, for aircraft.
     pub loaded: f32,
     pub homing: bool,
+    /// The place, hangar or ship an aircraft lives on.
+    pub berth: Option<Entity>,
     pub mode: Mode,
 }
 
@@ -88,16 +100,18 @@ pub struct Senses {
     pub tick: u32,
     pub men: Vec<Man>,
     pub houses: Vec<House>,
+    /// Walls and gates, which are no part of the base for anything but where one can build.
+    pub walls: Vec<House>,
     pub carriers: Carriers,
     /// Cargo ships, and who is aboard of something.
-    pub boats: Vec<Entity>,
+    pub boats: Vec<(Entity, Vec2)>,
     pub aboard: Vec<Entity>,
     /// By their numbers.
     pub foes: Vec<Foe>,
     pub marks: Vec<Mark>,
     /// Where the buildings of its allies stand.
     pub allies: Vec<Vec2>,
-    /// Finished buildings and all, by kind.
+    /// Finished buildings and all, by kind, without walls.
     pub done: [u16; BuildingKind::COUNT],
     pub have: [u16; BuildingKind::COUNT],
     /// What it has met lately, for choosing what to build.
@@ -123,7 +137,11 @@ struct Clump {
     at: Vec2,
     count: f32,
     flies: bool,
+    /// Ships and submarines.
+    sails: bool,
     mix: Mix,
+    /// Those of them that shoot at the shore.
+    shells: Mix,
     /// What they have cost.
     money: f32,
     /// Tick in which one of them was last seen.
@@ -152,18 +170,39 @@ impl Senses {
 
     /// Enemies that were around this place when they were last seen, with their guns.
     pub fn enemy_near(&self, p: Vec2, reach: f32, flying: bool) -> Mix {
-        let mut mix = Mix::default();
-        for clump in &self.clumps {
-            if clump.flies == flying && clump.at.distance(p) < reach {
+        let mut mix = if flying {
+            Mix::default()
+        } else {
+            self.walls_near(p, reach)
+        };
+        let clumps = self.clumps.iter().filter(|c| c.flies == flying);
+        for clump in clumps.filter(|c| c.at.distance(p) < reach) {
+            mix.join(&clump.mix, 1.0);
+        }
+        mix
+    }
+
+    /// Those whom an army on land has to beat there. Hardly anything on land hits a ship, so ships count only with what
+    /// they do to the army; otherwise a few freighters at the coast would look like a fight that never ends.
+    pub fn guards_near(&self, p: Vec2, reach: f32) -> Mix {
+        let mut mix = self.walls_near(p, reach);
+        for clump in self.clumps.iter().filter(|c| c.at.distance(p) < reach) {
+            if clump.sails {
+                mix.threaten(&clump.shells);
+            } else if !clump.flies {
                 mix.join(&clump.mix, 1.0);
             }
         }
-        if !flying {
-            let armed = |m: &&Mark| m.kind.def().weapon.def().range > 0.0 && !m.kind.is_wall();
-            for mark in self.marks.iter().filter(armed) {
-                if mark.kind != BuildingKind::MissileSilo && mark.at.distance(p) < reach {
-                    mix.add(&Punch::of_building(mark.kind), 1.0);
-                }
+        mix
+    }
+
+    /// Buildings of the enemy that shoot.
+    fn walls_near(&self, p: Vec2, reach: f32) -> Mix {
+        let mut mix = Mix::default();
+        let armed = |m: &&Mark| m.kind.def().weapon.def().range > 0.0 && !m.kind.is_wall();
+        for mark in self.marks.iter().filter(armed) {
+            if mark.kind != BuildingKind::MissileSilo && mark.at.distance(p) < reach {
+                mix.add(&Punch::of_building(mark.kind), 1.0);
             }
         }
         mix
@@ -174,6 +213,13 @@ impl Senses {
         let ground = self.clumps.iter().filter(|c| !c.flies);
         let near = ground.filter(|c| c.at.distance(p) < reach);
         near.map(|c| c.money).sum()
+    }
+
+    /// How far within the reach of enemy warships this place is, or less than 0 for how far outside.
+    pub fn shelled(&self, p: Vec2) -> f32 {
+        let ships = self.foes.iter().filter(|f| f.kind.sails());
+        let deep = ships.map(|f| bombards(f.kind) - f.at.distance(p));
+        deep.fold(f32::MIN, f32::max)
     }
 
     /// Nobody who is armed has been seen on the ground around this place in the last ten seconds.
@@ -205,17 +251,19 @@ impl Senses {
     fn sum_up(&mut self) {
         self.clumps.clear();
         // Enemies are in few of the squares of a large map.
-        let mut place: HashMap<(UVec2, bool), usize> = HashMap::default();
+        let mut place: HashMap<(UVec2, bool, bool), usize> = HashMap::default();
         for foe in &self.foes {
-            let flies = foe.kind.flies();
+            let (flies, sails) = (foe.kind.flies(), foe.kind.sails());
             let cell = (foe.at / CELL).as_uvec2();
             let clumps = &mut self.clumps;
-            let place = *place.entry((cell, flies)).or_insert_with(|| {
+            let place = *place.entry((cell, flies, sails)).or_insert_with(|| {
                 clumps.push(Clump {
                     at: Vec2::ZERO,
                     count: 0.0,
                     flies,
+                    sails,
                     mix: Mix::default(),
+                    shells: Mix::default(),
                     money: 0.0,
                     tick: 0,
                 });
@@ -224,7 +272,11 @@ impl Senses {
             let clump = &mut self.clumps[place];
             // Who has not been seen for a while may be somewhere else by now.
             let age = (self.tick - foe.tick) as f32 / REMEMBERS as f32;
-            clump.mix.add(&Punch::of_unit(foe.kind), 1.0 - 0.6 * age);
+            let punch = Punch::of_unit(foe.kind);
+            clump.mix.add(&punch, 1.0 - 0.6 * age);
+            if sails && bombards(foe.kind) > 0.0 {
+                clump.shells.add(&punch, 1.0 - 0.6 * age);
+            }
             clump.at += foe.at;
             clump.count += 1.0;
             clump.tick = clump.tick.max(foe.tick);
@@ -235,10 +287,26 @@ impl Senses {
         }
     }
 
+    /// Somebody else has seen this one too.
+    #[cfg(test)]
+    pub fn meet(&mut self, foe: Foe) {
+        self.foes.push(foe);
+        self.foes.sort_by_key(|f| f.id);
+        self.sum_up();
+    }
+
     /// The building of an enemy it knows of that is nearest to this place.
     pub fn nearest_mark(&self, p: Vec2) -> Option<&Mark> {
         let far = |m: &Mark| m.at.distance_squared(p);
         let marks = self.marks.iter().filter(|m| !m.kind.is_wall());
+        marks.min_by(|a, b| far(a).total_cmp(&far(b)))
+    }
+
+    /// The nearest one that does not stand in the sea, where no army gets to.
+    pub fn nearest_ashore(&self, p: Vec2) -> Option<&Mark> {
+        let far = |m: &Mark| m.at.distance_squared(p);
+        let marks = self.marks.iter().filter(|m| !m.kind.is_wall());
+        let marks = marks.filter(|m| m.kind.def().site != Site::Water);
         marks.min_by(|a, b| far(a).total_cmp(&far(b)))
     }
 }
@@ -266,17 +334,23 @@ impl Mind {
         };
 
         senses.houses.clear();
+        senses.walls.clear();
         senses.allies.clear();
         (senses.done, senses.have) = ([0; _], [0; _]);
         let mut standing: Vec<Entity> = Vec::new();
         for (id, b, health) in &view.buildings {
             if b.owner == me {
                 let full = view.powers.walls(b.kind, me).max(1) as f32;
-                senses.houses.push(House {
+                let house = House {
                     id,
                     b: *b,
                     health: health.0 as f32 / full,
-                });
+                };
+                if b.kind.is_wall() {
+                    senses.walls.push(house);
+                    continue;
+                }
+                senses.houses.push(house);
                 senses.have[b.kind as usize] += 1;
                 senses.done[b.kind as usize] += u16::from(b.done);
             } else if friends >> b.owner & 1 != 0 {
@@ -307,9 +381,9 @@ impl Mind {
         for mark in senses.marks.iter_mut().filter(|m| lies_open(m.at)) {
             mark.seen = tick;
         }
-        let whole = senses.houses.iter().filter(|h| !h.b.kind.is_wall());
+        let whole = senses.houses.iter();
         let seat = senses.own(BuildingKind::Headquarters).next();
-        let count = whole.clone().count().max(1) as f32;
+        let count = whole.len().max(1) as f32;
         senses.home = match seat {
             Some(h) => h.b.at,
             None if senses.houses.is_empty() => senses.home,
@@ -337,7 +411,7 @@ impl Mind {
                     }
                     if kind.hauls() {
                         if kind.sails() {
-                            senses.boats.push(id[row]);
+                            senses.boats.push((id[row], at));
                         }
                         let count = match kind.def().domain {
                             Domain::Water => &mut senses.carriers.ships,
@@ -358,6 +432,7 @@ impl Mind {
                         prey: gun[row].prey,
                         loaded: air::share_left(kind.def(), &gun[row].rounds).unwrap_or(1.0),
                         homing: matches!(flight[row].duty, air::Duty::Home { .. }),
+                        berth: flight[row].home.map(|h| h.id),
                         mode: order[row].mode,
                     });
                 } else if enemies >> owner & 1 != 0 {
@@ -379,11 +454,13 @@ impl Mind {
         // What it does not see any more it remembers, unless it looks at the place and nobody is there.
         now.sort_by_key(|f| f.id);
         let gone = |f: &Foe| {
+            // Nobody sees whether a submarine is still there.
+            let looks = !is_sub(f.kind) && sees(f.at);
             tick - f.tick > REMEMBERS
                 || enemies >> f.owner & 1 == 0
                 || now.binary_search_by_key(&f.id, |n| n.id).is_ok()
-                || (tick - f.tick > 60 && sees(f.at) && !f.kind.is_person())
-                || (tick - f.tick > 200 && sees(f.at))
+                || (tick - f.tick > 60 && looks && !f.kind.is_person())
+                || (tick - f.tick > 200 && looks)
         };
         senses.foes.retain(|f| !gone(f));
         let keep = FADES.powf(passed as f32 / (60.0 * TICKS));

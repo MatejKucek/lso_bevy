@@ -13,6 +13,7 @@ cargo run --release -- map islands 8     # a match on another map, here 8 km wid
 cargo run --release -- arms              # a small battle with all special weapons
 cargo run --release -- air 80            # two airfields fight each other
 cargo run --release -- clash 100000      # two armies march into each other
+cargo run --release -- showcase          # every unit and building side by side; also .\showcase.ps1
 cargo run --release -- bench             # how long a tick takes, no window
 cargo run --release -- bench match 20    # 20 minutes of two machines against each other, no window
 cargo run --release -- bench balance     # what every unit is worth in battle, beside what it costs
@@ -132,5 +133,5 @@ between alternating runs counts:
 
 All large systems of the C# version have a part here, but not every part is whole: what each one leaves out is written at
 its end in `docs/parts`. The largest gaps are the map of Europe and what the computer players do not do yet
-(walls, submarines, carriers, paratroopers, gifts for allies). The C# version has neither sound nor saved games, so they are
+(operations in phases, attacks planned together, gifts for allies). The C# version has neither sound nor saved games, so they are
 not here either.

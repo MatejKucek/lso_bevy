@@ -1,6 +1,7 @@
 //! Money, goods and what is built with them. What it builds next is what pays for itself soonest, and what its army
 //! cannot do without.
 
+use super::navy::{carrier, hears, is_sub};
 use super::senses::House;
 use super::{Mind, Orders, View};
 use crate::sim::buildings::BuildingKind;
@@ -13,12 +14,21 @@ use bevy::prelude::Entity;
 
 /// What goods and people cost on the market in quiet times.
 const USUAL: [f32; 4] = [8.0, 9.0, 20.0, 7.0];
-/// Radius of a pit, and of those that come later.
+/// Radius of a pit, and of those that come later. Where that finds no room, smaller ones are better than none.
 const PIT: f32 = 90.0;
+const LATER: [f32; 4] = [108.0, 90.0, 75.0, 60.0];
 /// Something that takes longer than this many seconds to pay for itself is not built for its own sake.
 const HORIZON: f32 = 420.0;
 /// Trucks and money for the people who go on hauling.
 const TRUCKS: u32 = 3;
+/// Units for each cargo ship that can wait for it before more are bought first of all, and the minute from which on
+/// they are. Before, the base needs the money more.
+const LOAD: u32 = 8;
+const CROSSES: f32 = 6.0;
+/// Money that is not idle yet.
+const IDLE: f64 = 400.0;
+/// Whoever has none of something that is worth so much cannot do without it.
+const VITAL: f32 = 0.05;
 
 #[derive(Default)]
 pub struct Planner {
@@ -29,6 +39,8 @@ pub struct Planner {
     /// Places that have been tried in vain for each kind, and for a pit.
     pub tries: [u16; BuildingKind::COUNT],
     pub pit_tries: usize,
+    /// The size it looks for, of those that come later.
+    pit_size: usize,
     /// It has seen a truck from outside come to it.
     open: bool,
     /// Pits that have their roads.
@@ -69,15 +81,20 @@ impl Mind {
         !self.traits.trades || !self.economy.open && self.minutes() > 2.5
     }
 
-    /// Goods in the stores.
+    /// Goods that anybody can fetch: those in the stores, and what a shipyard has more than it needs. By the water most of
+    /// what the factories bring forth ends up there.
     pub fn in_stores(&self) -> Goods {
         let mut sum = [0; 3];
-        let stores = self
-            .senses
-            .houses
-            .iter()
-            .filter(|h| h.b.done && h.b.kind.stores());
-        stores.for_each(|h| (0..3).for_each(|g| sum[g] += h.b.stock[g]));
+        for b in self.senses.houses.iter().map(|h| &h.b).filter(|b| b.done) {
+            for good in Good::ALL {
+                let g = good as usize;
+                sum[g] += match b.kind {
+                    BuildingKind::Shipyard => (b.stock[g] - b.wants(good)).max(0),
+                    kind if kind.stores() => b.stock[g],
+                    _ => 0,
+                };
+            }
+        }
         sum
     }
 
@@ -203,10 +220,64 @@ impl Mind {
         let own = view.pits.0.iter().filter(|p| p.owner == self.owner);
         let diggers: u32 = own.map(|p| p.crew()).sum();
         let haulers = 8 + self.senses.houses.len() as u32 / 4;
-        (diggers + haulers).min(self.traits.workers)
+        let most = self.most_workers(view);
+        if most <= self.traits.workers {
+            return (diggers + haulers).min(most);
+        }
+        // Those who really carry, besides trucks and ships. Before there is money to spare, soldiers need the people more.
+        let there = self.senses.carriers;
+        let carry = view.sides.side[self.owner as usize].crew.hauling;
+        let haulers = haulers.max(carry.saturating_sub(there.trucks + there.ships));
+        (diggers + haulers).min(most)
     }
 
-    fn hire(&mut self, view: &View, orders: &mut Orders) {
+    /// Workers it wants at most. Where nobody sells it any steel, more of them are what money is good for: the larger the
+    /// base, the more of them carry, and the fewer are left to dig.
+    pub(super) fn most_workers(&self, view: &View) -> u32 {
+        let usual = self.traits.workers;
+        if !self.traits.answers || !self.cut_off() {
+            return usual;
+        }
+        let idle = view.sides.side[self.owner as usize].money - IDLE;
+        usual + (idle.max(0.0) as u32 / 10).min(usual / 2)
+    }
+
+    /// Cargo ships it wants: one for the rigs, and some for those who go across. They cost little next to the army that
+    /// waits for them.
+    fn boats_wanted(&self, view: &View) -> u32 {
+        if !self.sea.across {
+            return 1;
+        }
+        let grown = 1 + (self.minutes() / 2.5) as u32;
+        let wait = self.free().len() as u32 / 20;
+        let rich = view.sides.side[self.owner as usize].money as u32 / 400;
+        1 + grown.min(5).max(wait.min(8)) + rich.min(6)
+    }
+
+    /// Money that is kept for the next cargo ship as long as more wait at the shore than there is room for. Where the enemy
+    /// rules the sea, warships have to come first.
+    pub(super) fn fare(&self, view: &View) -> f32 {
+        let ships = self.senses.carriers.ships;
+        let Some(ship) = UnitKind::find(Chassis::CargoShip, "Cargo") else {
+            return 0.0;
+        };
+        let begun = |h: &House| h.b.making == Some(ship);
+        let waits = self.sea.across
+            && self.minutes() > CROSSES
+            && self.sea.odds >= 1.0
+            && !self.is_blocked()
+            && self.senses.done(BuildingKind::Shipyard) > 0
+            && self.free().len() as u32 > LOAD * ships
+            && ships < self.boats_wanted(view)
+            && !self.senses.houses.iter().any(begun);
+        if waits {
+            ship.def().cost.money as f32
+        } else {
+            0.0
+        }
+    }
+
+    pub(super) fn hire(&mut self, view: &View, orders: &mut Orders) {
         let owner = self.owner;
         let side = &view.sides.side[owner as usize];
         let there = self.senses.carriers;
@@ -229,14 +300,27 @@ impl Mind {
             });
             self.economy.spent[0] += price(worker) * wanted.min(2) as f32;
         }
+        // Ships that would only be sunk do not take the steel from those that help.
+        let mut ships = side
+            .queue
+            .iter()
+            .filter(|k| k.sails() && !is_sub(**k) && !hears(**k));
+        if let Some(kind) = ships.next().copied().filter(|_| self.is_blocked()) {
+            orders.push(Command::Cancel { owner, kind });
+        }
         // A ship for the rigs, and some for those who go across.
         if self.senses.have(BuildingKind::Shipyard) > 0
+            && !self.is_blocked()
             && let Some(ship) = UnitKind::find(Chassis::CargoShip, "Cargo")
         {
-            let grown = 1 + (self.minutes() / 2.5) as u32;
-            let ships = 1 + if self.sea.across { grown.min(5) } else { 0 };
+            let ships = self.boats_wanted(view);
+            let least = if self.fare(view) > 0.0 {
+                price(ship)
+            } else {
+                200.0
+            };
             let coming = queued(ship) + making(ship);
-            if there.ships + coming < ships && coming == 0 && side.money > 200.0 {
+            if there.ships + coming < ships && coming == 0 && side.money > f64::from(least) {
                 orders.push(Command::Make {
                     owner,
                     kind: ship,
@@ -248,7 +332,12 @@ impl Mind {
         let truck = UnitKind::TRUCK;
         // Money does not carry anything, but it buys who does.
         let rich = (side.money as u32 / 300).min(16);
-        let trucks = TRUCKS + (self.senses.houses.len() as u32 / 4).min(12) + rich;
+        let more = if self.is_besieged() {
+            0
+        } else {
+            (self.senses.houses.len() as u32 / 4).min(12) + rich
+        };
+        let trucks = TRUCKS + more;
         let coming = queued(truck) + making(truck);
         if there.trucks + coming < trucks && coming == 0 && self.minutes() > 1.5 {
             orders.push(Command::Make {
@@ -273,11 +362,21 @@ impl Mind {
             .collect();
         let room: u32 = own.iter().map(|p| p.crew()).sum();
         let diggers = side.crew.digging + side.crew.idle;
-        if diggers + 12 > room && room < self.traits.workers {
-            let radius = if own.len() < 2 { PIT } else { PIT * 1.2 };
+        if diggers + 12 > room && room < self.most_workers(view) {
+            let size = self.economy.pit_size;
+            let radius = if size == 0 && own.len() < 2 {
+                PIT
+            } else {
+                LATER[size]
+            };
             if let Some(at) = self.pit_site(view, radius) {
+                self.economy.pit_size = 0;
                 orders.push(Command::Pit { owner, at, radius });
                 return true;
+            }
+            // It has looked everywhere. The base only grows, so the place that is left is taken now.
+            if self.economy.pit_tries == 0 {
+                self.economy.pit_size = (size + 1) % LATER.len();
             }
         }
         for pit in &own {
@@ -308,7 +407,7 @@ impl Mind {
     }
 
     /// Puts up what is worth the most of all it can afford.
-    fn raise(&mut self, view: &View, orders: &mut Orders) {
+    pub(super) fn raise(&mut self, view: &View, orders: &mut Orders) {
         let owner = self.owner;
         self.economy.saves = 0;
         let sites = self.senses.houses.iter().filter(|h| !h.b.done).count();
@@ -317,19 +416,28 @@ impl Mind {
         if sites >= self.traits.sites + (side.money as usize / 700).min(6) {
             return;
         }
-        let (stock, owed) = (self.in_stores(), self.owed());
+        let (stock, mut owed) = (self.in_stores(), self.owed());
         let tick = self.senses.tick;
+        let ransom = self.ransom(view);
         let mut wishes = self.wishes(view);
         wishes.retain(|(_, kind)| self.economy.full[*kind as usize] <= tick);
         wishes.sort_by(|a, b| b.0.total_cmp(&a.0));
-        for (_, kind) in wishes {
+        for (worth, kind) in wishes {
             let cost = &kind.def().cost;
             let (money, people) = view.powers.price(owner, cost.money, cost.people);
+            let missing = worth >= VITAL && self.senses.have(kind) == 0;
             // Without the goods it would only be one more site that waits.
             if (0..3).any(|g| cost.goods[g] > (stock[g] - owed[g]).max(0)) {
+                // Nothing that matters less takes away what the first factory waits for.
+                if missing {
+                    (0..3).for_each(|g| owed[g] += cost.goods[g]);
+                }
                 continue;
             }
             let share = self.army_share();
+            if !missing && side.money - f64::from(money) < f64::from(ransom) {
+                return;
+            }
             if !side.can_pay(money, people) {
                 if !self.economy.army_first(share) {
                     self.economy.saves = money;
@@ -478,8 +586,9 @@ impl Mind {
         }
         // By the water: a rig brings as much as ten refineries, if a ship fetches it.
         if !view.sea.0.map.is_closed() {
+            // Without one nobody gets to the enemy.
             if have(Shipyard) == 0 && self.sea.across && lines > 0 {
-                list.push((0.02, Shipyard));
+                list.push((0.055, Shipyard));
             }
             if have(Shipyard) > 0 && have(OilRig) < 1 {
                 list.push((0.03, OilRig));
@@ -509,13 +618,33 @@ impl Mind {
         // What everything else waits for is finished first.
         let sites = self.senses.houses.iter().filter(|h| !h.b.done);
         for h in sites.filter(|h| !h.b.care.first) {
-            if matches!(h.b.kind, BuildingKind::ChipFactory | BuildingKind::Shipyard) {
+            let factory = BuildingKind::VehicleFactory;
+            let lost = h.b.kind == factory && self.senses.done(factory) == 0;
+            if lost || matches!(h.b.kind, BuildingKind::ChipFactory | BuildingKind::Shipyard) {
                 orders.push(Command::Works(Job::First {
                     owner: self.owner,
                     building: h.id,
                     on: true,
                 }));
             }
+        }
+        // A carrier takes more steel than is ever left over, so its yard comes first as long as it waits for that. So it does
+        // for what breaks a siege, but not for longer: the workers need steel as well.
+        let waits = side.queue.contains(&carrier()) || self.help_waits(&side.queue);
+        let mut yards = self.senses.own(BuildingKind::Shipyard);
+        let yard = yards.find(|h| h.b.done).filter(|h| !h.b.care.first);
+        let change = match self.navy.hurries {
+            None if waits => yard.map(|h| (h.id, true)),
+            Some(id) if !waits => Some((id, false)),
+            _ => None,
+        };
+        if let Some((building, on)) = change {
+            self.navy.hurries = on.then_some(building);
+            orders.push(Command::Works(Job::First {
+                owner: self.owner,
+                building,
+                on,
+            }));
         }
         let hurt = self.senses.houses.iter().filter(|h| {
             let quiet = tick > h.b.care.hurt + 100;

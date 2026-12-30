@@ -128,6 +128,8 @@ pub struct Flight {
     /// Ticks until it turns back to its target, and of whatever else it waits for.
     away: u16,
     wait: u16,
+    /// Stands where it was put until it is ordered, and looks for no home (`showcase`).
+    pub on_show: bool,
     /// Where it lives. Planes keep their place, others only while they are there.
     pub home: Option<Home>,
     /// The factory it rolls out of, and the runway it uses.
@@ -168,6 +170,7 @@ impl Flight {
             tilt: Vec2::ZERO,
             last_tilt: Vec2::ZERO,
             deck: 0.0,
+            on_show: false,
         }
     }
 
@@ -895,7 +898,8 @@ impl Tower<'_> {
 
     /// Where it lives. If that is nowhere, it looks around from time to time.
     fn home(&mut self, c: &mut Craft) -> Option<Home> {
-        let look = (self.tick + c.id.index_u32()).is_multiple_of(LOOK_EVERY);
+        let stays = c.flight.on_show && c.flight.duty == Duty::Rest;
+        let look = !stays && (self.tick + c.id.index_u32()).is_multiple_of(LOOK_EVERY);
         if c.flight.home.is_none() && look {
             let near = c.at;
             c.flight.home = self.fields.book(c.id, c.unit.kind, c.unit.owner, near);

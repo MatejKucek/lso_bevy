@@ -51,7 +51,8 @@ Code: `src/sim/works/` (rules), `src/game/works.rs` (mouse, market sheet, buildi
 - Several ways per player around closed gates (enemies attack the gate instead of looking for another way).
 - Ramps and graded roads, and carrying the earth away while levelling; the land stays level after a demolition.
 - Player routes from store to store: "Deliver first" instead.
-- Blueprints, medics, the field repair perk. The AI does not use any of this yet, only the rules for placing.
+- Blueprints, medics, the field repair perk. The machine builds walls and trenches (`machine.md`),
+  but no gates and no roads.
 
 ## Different from C#
 

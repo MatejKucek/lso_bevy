@@ -3,12 +3,14 @@
 
 use super::{Mind, View};
 use crate::nav::NavMap;
+use crate::sim::airfield;
 use crate::sim::base;
 use crate::sim::buildings::{BuildingKind, Site};
 use crate::sim::frame::Frame;
 use crate::sim::pit::{self, Pit};
 use crate::sim::works;
 use bevy::math::Vec2;
+use bevy::prelude::Entity;
 
 /// Metres between two places that are tried, and how far from the middle.
 const STEP: f32 = 12.0;
@@ -138,7 +140,11 @@ impl Mind {
                         })
                 }
             })
-            .map(|p| (p.distance(middle) + 0.3 * p.distance(home), p))
+            .map(|p| {
+                // Better far away than under the guns of ships.
+                let fire = self.senses.shelled(p).max(0.0);
+                (p.distance(middle) + 0.3 * p.distance(home) + fire, p)
+            })
             .collect();
         places.sort_by(|a, b| a.0.total_cmp(&b.0));
         let skip = self.economy.tries[kind as usize] as usize;
@@ -180,11 +186,16 @@ impl Mind {
             let edge = half.max_element() + 16.0;
             p.cmpgt(Vec2::splat(edge)).all()
                 && p.cmplt(size - edge).all()
-                && self.senses.houses.iter().all(|h| {
-                    let other = h.b.kind.def().half;
-                    let lane = if h.b.kind.is_flat() { 3.0 } else { LANE };
-                    gap(p, half, h.b.at, other) >= lane
-                })
+                && self
+                    .senses
+                    .houses
+                    .iter()
+                    .chain(&self.senses.walls)
+                    .all(|h| {
+                        let other = h.b.kind.def().half;
+                        let lane = if h.b.kind.is_flat() { 3.0 } else { LANE };
+                        gap(p, half, h.b.at, other) >= lane
+                    })
         };
         let mut places: Vec<(f32, Vec2)> = (-steps..=steps)
             .flat_map(|y| (-steps..=steps).map(move |x| Vec2::new(x as f32, y as f32) * STEP))
@@ -194,9 +205,35 @@ impl Mind {
             .collect();
         places.sort_by(|a, b| a.0.total_cmp(&b.0));
         let skip = self.economy.tries[kind as usize] as usize;
-        let (place, next) = first(&places, skip, free, |p| self.fits(view, kind, p));
+        let fits = |p| self.fits(view, kind, p) && self.joins(view, kind, p);
+        let (place, next) = first(&places, skip, free, fits);
         self.economy.tries[kind as usize] = next as u16;
         place
+    }
+
+    /// Planes can taxi from a factory to a runway here, and from the runway of a factory to a place to live here.
+    fn joins(&self, view: &View, kind: BuildingKind, at: Vec2) -> bool {
+        use BuildingKind::*;
+        if !matches!(kind, Runway | Parking | Hangar) {
+            return true;
+        }
+        let map = &*view.nav.map;
+        let frame = base::site(kind, at, 0.0);
+        let frames = |kind| self.senses.own(kind).map(|h| (h.id, h.b.frame()));
+        let parking: Vec<Frame> = frames(Parking).map(|f| f.1).collect();
+        let way = |strips: &[(Entity, Frame)], kind, from: &Frame| {
+            airfield::link(map, strips.iter().copied(), &parking, kind, from).map(|l| l.strip)
+        };
+        let mut works = frames(AerialFactory);
+        if kind == Runway {
+            return works.any(|(id, f)| way(&[(id, frame)], AerialFactory, &f).is_some());
+        }
+        let mut strips: Vec<(Entity, Frame)> = frames(Runway).collect();
+        let used: Vec<Entity> = works
+            .filter_map(|(_, f)| way(&strips, AerialFactory, &f))
+            .collect();
+        strips.retain(|s| used.contains(&s.0));
+        way(&strips, kind, &frame).is_some()
     }
 
     /// The building can stand there, and its people get to it.
@@ -267,7 +304,8 @@ impl Mind {
             .map(|h| h.b.at)
             .collect();
         let steps = (560.0 / PITCH) as i32;
-        let whole: Vec<Frame> = self.senses.houses.iter().map(|h| h.b.frame()).collect();
+        let whole = self.senses.houses.iter().chain(&self.senses.walls);
+        let whole: Vec<Frame> = whole.map(|h| h.b.frame()).collect();
         let mut places: Vec<(f32, Vec2)> = (-steps..=steps)
             .flat_map(|y| (-steps..=steps).map(move |x| Vec2::new(x as f32, y as f32) * PITCH))
             .map(|d| (d, home + d))
@@ -282,13 +320,22 @@ impl Mind {
         places.sort_by(|a, b| a.0.total_cmp(&b.0));
         let region = home_region(map, home);
         let pits = &view.pits.0;
+        // On an island most places are at sea.
+        let dry = |p: Vec2| {
+            let rim = (0..8).map(|i| Vec2::from_angle(i as f32 * std::f32::consts::TAU / 8.0));
+            rim.map(|way| p + way * radius)
+                .chain([p])
+                .all(|p| map.region(p) == region)
+        };
         let free = |p: Vec2| {
             let apart = |o: &Pit| o.at.distance(p) > o.radius + radius + 10.0;
-            pits.iter().all(apart) && whole.iter().all(|f| f.near(p).distance(p) > radius + 5.0)
+            dry(p)
+                && pits.iter().all(apart)
+                && whole.iter().all(|f| f.near(p).distance(p) > radius + 5.0)
         };
         let fits = |p: Vec2| {
             let walls = whole.iter().copied();
-            map.region(p) == region && pit::fits(map, &view.land.terrain, pits, walls, p, radius)
+            pit::fits(map, &view.land.terrain, pits, walls, p, radius)
         };
         let (place, next) = first(&places, self.economy.pit_tries, free, fits);
         self.economy.pit_tries = next;

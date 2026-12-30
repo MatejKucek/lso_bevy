@@ -6,7 +6,10 @@
 
 pub mod affairs;
 pub mod air;
+pub mod drops;
 pub mod economy;
+pub mod forts;
+pub mod navy;
 pub mod orbit;
 pub mod power;
 pub mod production;
@@ -25,6 +28,7 @@ use super::airfield::Airfields;
 use super::arms::Tasks;
 use super::base::Rules;
 use super::fight::Gun;
+use super::mines::Mines;
 use super::nation::{Nations, powers::Powers};
 use super::orbital::Orbit;
 use super::orders::{Command, Inbox};
@@ -36,6 +40,7 @@ use super::vision::Vision;
 use super::work::Work;
 use super::works::market::Market;
 use super::works::territory::Territory;
+use super::works::trench::Trenches;
 use super::{Building, Health, Height, Land, OWNERS, Pos, Relations, Sea, Seen, Stats, Unit};
 use crate::nav::Nav;
 use bevy::ecs::system::SystemParam;
@@ -65,6 +70,8 @@ pub struct View<'w, 's> {
     pub lift: Res<'w, Lift>,
     pub orbit: Res<'w, Orbit>,
     pub stats: Res<'w, Stats>,
+    pub trenches: Res<'w, Trenches>,
+    pub mines: Res<'w, Mines>,
     pub buildings: Query<'w, 's, (Entity, &'static Building, &'static Health), Without<Unit>>,
     pub units: Query<'w, 's, Seenable>,
     pub passengers: Query<'w, 's, (Entity, &'static Passenger)>,
@@ -96,6 +103,11 @@ pub struct Mind {
     pub war: war::Planner,
     pub air: air::Planner,
     pub sea: sea::Planner,
+    pub navy: navy::Planner,
+    pub forts: forts::Planner,
+    pub drops: drops::Planner,
+    /// How it goes for it, and whether that is the end.
+    pub fate: affairs::Fate,
     /// Tick in which it last thought about making friends.
     asked: u32,
     /// Tick up to which it keeps the peace with each side; 0 while there is none.
@@ -120,6 +132,10 @@ impl Mind {
             war: war::Planner::default(),
             air: air::Planner::default(),
             sea: sea::Planner::default(),
+            navy: navy::Planner::default(),
+            forts: forts::Planner::default(),
+            drops: drops::Planner::default(),
+            fate: affairs::Fate::default(),
             asked: 0,
             truce: super::Each::default(),
             strikes: Vec::new(),
@@ -176,6 +192,10 @@ pub fn think(mut machine: ResMut<Machine>, view: View, mut inbox: ResMut<Inbox>)
             8 => mind.sail(&view, orders),
             9 => mind.launch(&view, orders),
             10 => mind.orbit(&view, orders),
+            11 => mind.fortify(&view, orders),
+            12 => mind.jump(&view, orders),
+            13 => mind.dive(&view, orders),
+            14 => mind.give_up(&view, orders),
             _ => {}
         }
     }

@@ -31,7 +31,9 @@ the least size that has room, and one that is made smaller again keeps only as m
   way from the first base to each other one is made passable, with fords through water. A test walks through all maps.
 - Up to 64 places on every map (`sim/places.rs`). The first eight are where they were; for more all are spread anew, at
   least 490 m apart. How many a small one holds depends on its form: most 2 km maps four. Teams that are dealt out by the
-  buttons begin beside each other. On strait and islands everybody has a harbour and ships.
+  buttons begin beside each other. On strait and islands everybody has a harbour and ships, an Easy computer player only half
+  the warships. The first ships lie off the base, or as far aside as it takes to be out of reach of those of the others
+  (`anchorage` in `sim/scenario.rs`). On islands of 2 km there is not always room for that.
 - "supreme isthmus" is made after the famous map of *Supreme Commander*: two large lands, one in the south-west and one in
   the north-east, two seas with small islands, and one bridge of land in the middle. Both halves are the same, turned
   around, so nobody has the better one.

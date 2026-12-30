@@ -43,6 +43,7 @@ pub mod runner;
 pub mod scenario;
 pub mod score;
 pub mod ships;
+pub mod showcase;
 pub mod sight;
 pub mod smoke;
 pub mod terrain;

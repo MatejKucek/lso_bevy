@@ -6,6 +6,7 @@ use super::power::{Mix, Punch};
 use super::senses::{Man, Mark};
 use super::sites::{beside, home_region};
 use super::{Mind, Orders, View};
+use crate::nav::NavMap;
 use crate::sim::buildings::BuildingKind;
 use crate::sim::groups;
 use crate::sim::orders::Command;
@@ -41,6 +42,10 @@ const FRIENDS: f32 = 6000.0;
 /// Ticks between two looks at where the free ones stand, and at where they should.
 const MUSTERS: u32 = (20.0 * TICKS) as u32;
 const MOVES: u32 = (60.0 * TICKS) as u32;
+/// The same while warships shell that place, how far out of their reach the next one is, and how far from the base.
+const FLEES: u32 = (10.0 * TICKS) as u32;
+const SPARE: f32 = 150.0;
+const BACK: f32 = 170.0;
 /// How far in front of the base they gather, at least and at most.
 const AHEAD: [f32; 2] = [230.0, 480.0];
 /// How far behind a group its radar car stays, and how large a group has to be to get one.
@@ -97,7 +102,7 @@ pub struct Planner {
     pub call: Option<Vec2>,
     /// Where the free ones gather, and the ticks from which on it looks at that again, and at who is not there.
     pub rally: Option<Vec2>,
-    moves: u32,
+    pub(super) moves: u32,
     musters: u32,
     /// The place is a new one, and nobody has gone there yet.
     moved: bool,
@@ -107,7 +112,7 @@ pub struct Planner {
     fear: Mix,
     /// How it would end if those who are free attacked now.
     odds: f32,
-    /// Everybody who is in a squad, looks around or crosses the sea.
+    /// Everybody who is in a squad, looks around, crosses the sea, is about to jump or sits in a trench.
     pub(super) taken: EntityHashSet,
 }
 
@@ -124,14 +129,22 @@ impl Mind {
                 format!("{} {:?} at {:.0}{from}", s.units.len(), s.plan, s.goal)
             })
             .collect();
-        let afloat = self.at_sea().len();
+        let afloat = self.at_sea().count();
+        let men = &self.senses.men;
+        let count = |is: fn(UnitKind) -> bool| men.iter().filter(|m| is(m.kind)).count();
         format!(
-            "free {free}, fear {:.0}, foes {}, marks {}, alarmed {}, odds {:.2}, crossing {afloat}, squads: {}",
+            "free {free}, fear {:.0}, foes {}, marks {}, alarmed {}, odds {:.2}, crossing {afloat}, walls {}, in trenches {}, \
+             submarines {}, carriers {}, drops {}, squads: {}",
             self.war.fear.strength(),
             self.senses.foes.len(),
             self.senses.marks.len(),
             self.war.alarmed,
             self.war.odds,
+            self.senses.walls.len(),
+            self.forts.posted.len(),
+            count(super::navy::is_sub),
+            count(super::navy::is_carrier),
+            self.drops.made,
             squads.join("; "),
         )
     }
@@ -168,6 +181,8 @@ impl Mind {
         taken.extend(self.war.scouts.iter().map(|s| s.0));
         taken.extend(self.war.patients.iter().map(|p| p.0));
         taken.extend(self.at_sea());
+        taken.extend(self.jumpers());
+        taken.extend(self.forts.posted.iter().map(|p| p.0));
         self.war.taken = taken;
     }
 
@@ -183,11 +198,13 @@ impl Mind {
     }
 
     /// The factories send everybody to the same place in front of the base. It moves when the base has grown over it,
-    /// or when the enemy turns out to be somewhere else.
-    fn gather(&mut self, view: &View, orders: &mut Orders) {
+    /// when the enemy turns out to be somewhere else, or when warships shell it.
+    pub(super) fn gather(&mut self, view: &View, orders: &mut Orders) {
         let tick = self.senses.tick;
         let old = self.war.rally;
-        if old.is_some() && (tick < self.war.moves || self.war.threat.is_some()) {
+        let shelled = old.is_some_and(|old| self.senses.shelled(old) > 0.0);
+        let early = if shelled { MOVES - FLEES } else { 0 };
+        if old.is_some() && (tick + early < self.war.moves || self.war.threat.is_some()) {
             return;
         }
         self.war.moves = tick + MOVES;
@@ -196,7 +213,7 @@ impl Mind {
         let home = self.senses.home;
         // Rigs and mills far out do not count, and those who keep watch stand between it and the enemy anyway.
         let whole = self.senses.houses.iter().map(|h| h.b);
-        let whole = whole.filter(|b| !b.kind.is_wall() && b.kind.def().weapon.def().range == 0.0);
+        let whole = whole.filter(|b| b.kind.def().weapon.def().range == 0.0);
         let near = whole.filter(|b| b.at.distance(home) < 420.0);
         let edge = near.map(|b| (b.at - home).dot(front) + b.kind.def().half.max_element());
         let edge = edge.fold(0.0, f32::max);
@@ -204,7 +221,10 @@ impl Mind {
         let most = AHEAD[usize::from(!self.sea.across)];
         let place = home + front * (edge + 60.0).clamp(AHEAD[0], most);
         let at = map.nearest_free(place, home_region(map, home), 200);
-        let at = at.unwrap_or(place);
+        let mut at = at.unwrap_or(place);
+        if self.senses.shelled(at) > -SPARE {
+            at = self.sheltered(map, front).unwrap_or(at);
+        }
         if old.is_some_and(|old| old.distance(at) < 150.0) {
             return;
         }
@@ -217,9 +237,23 @@ impl Mind {
         });
     }
 
+    /// Behind the base, no farther than it takes to be out of the reach of warships. Those who wait there can do
+    /// nothing about them, and would be shot one after the other.
+    fn sheltered(&self, map: &NavMap, front: Vec2) -> Option<Vec2> {
+        let home = self.senses.home;
+        let region = home_region(map, home);
+        let turns = [0.0, 0.7, -0.7].map(Vec2::from_angle);
+        let places = (1..=5).flat_map(|i| turns.map(|t| home - front.rotate(t) * BACK * i as f32));
+        let places = places.filter(|p| p.cmpgt(Vec2::ZERO).all() && p.cmplt(map.size()).all());
+        let places = places.filter_map(|p| map.nearest_free(p, region, 60));
+        let deep = places.map(|p| (self.senses.shelled(p).max(-SPARE), p));
+        // Of equals the first one, which is the nearest.
+        deep.min_by(|a, b| a.0.total_cmp(&b.0)).map(|p| p.1)
+    }
+
     /// Vehicles that are free and stand about somewhere else go to where the others gather. People are slow, and
-    /// whoever stands somewhere in the base keeps watch there.
-    fn muster(&mut self, view: &View, orders: &mut Orders) {
+    /// whoever stands somewhere in the base keeps watch there, unless warships shell him.
+    pub(super) fn muster(&mut self, view: &View, orders: &mut Orders) {
         let tick = self.senses.tick;
         let Some(rally) = self.war.rally else { return };
         if self.war.threat.is_some() || (tick < self.war.musters && !self.war.moved) {
@@ -232,8 +266,9 @@ impl Mind {
         let region = map.region(rally);
         let free = self.free();
         let free = free.iter().map(|i| &self.senses.men[*i]);
-        let away = free
-            .filter(|m| m.rests && !m.fights && !m.kind.is_person() && m.at.distance(rally) > near);
+        let safe = self.senses.shelled(rally) <= 0.0;
+        let goes = |m: &Man| !m.kind.is_person() || (safe && self.senses.shelled(m.at) > 0.0);
+        let away = free.filter(|m| m.rests && !m.fights && goes(m) && m.at.distance(rally) > near);
         // The others cannot walk there.
         let units: Vec<Entity> = away
             .filter(|m| map.region(m.at) == region)
@@ -365,7 +400,9 @@ impl Mind {
         self.war.scouts.retain(|(id, goal)| {
             let Some(man) = men.iter().find(|m| m.id == *id) else {
                 let close = guesses.iter_mut().find(|g| g.at.distance(*goal) < 300.0);
-                if let Some(guess) = close {
+                // Whoever is shot from the sea has not met anybody who lives there.
+                let ashore = self.senses.shelled(*goal) <= 0.0;
+                if let Some(guess) = close.filter(|_| ashore) {
                     guess.lost += 1;
                 }
                 *looks = (*looks).max(tick + 2 * LOOKS);
@@ -391,7 +428,7 @@ impl Mind {
             });
         }
         // As long as nobody has been found, two look; later one now and then.
-        let known = !self.senses.marks.is_empty();
+        let known = self.senses.nearest_ashore(self.senses.home).is_some();
         let due = tick >= self.war.looks && !self.war.alarmed;
         let wanted = if known { usize::from(due) } else { 2 };
         if self.war.scouts.len() >= wanted {
@@ -414,7 +451,13 @@ impl Mind {
         };
         let Some(man) = man else { return };
         self.war.looks = self.war.looks.max(tick + LOOKS);
-        if let Some(goal) = self.unknown(view, man.at, man.kind.flies()) {
+        // Those who are to jump somewhere want to know who is there.
+        let map = &*view.nav.map;
+        let region = home_region(map, self.senses.home);
+        let walks = |p: &Vec2| beside(map, *p, region).is_some();
+        let wish = self.drops.wish.filter(|p| man.kind.flies() || walks(p));
+        let goal = wish.or_else(|| self.unknown(view, man.at, man.kind.flies()));
+        if let Some(goal) = goal {
             self.war.scouts.push((man.id, goal));
             self.war.taken.insert(man.id);
             orders.push(Command::Go {
@@ -480,7 +523,7 @@ impl Mind {
         });
         let mut all = Mix::default();
         for at in &places {
-            all.join(&self.senses.enemy_near(*at, 400.0, false), 1.0);
+            all.join(&self.senses.guards_near(*at, 400.0), 1.0);
         }
         let odds = self.mix_of(&free).against(&all);
         // A single car is no reason to stop building.
@@ -492,7 +535,7 @@ impl Mind {
             .met
             .retain(|(p, t)| tick - t <= 200 && places.iter().any(|at| at.distance(*p) <= 150.0));
         for at in places {
-            let foes = self.senses.enemy_near(at, 400.0, false);
+            let foes = self.senses.guards_near(at, 400.0);
             let men = &self.senses.men;
             let far = |i: &usize| men[*i].at.distance_squared(at);
             free.sort_by(|a, b| far(a).total_cmp(&far(b)));
@@ -576,7 +619,7 @@ impl Mind {
         least.add(&Punch::of_unit(UnitKind::TANK), 4.0);
         // Against a few he helps himself.
         let calls = self.senses.calls().into_iter().take(8).map(|at| {
-            let foes = self.senses.enemy_near(at, 500.0, false);
+            let foes = self.senses.guards_near(at, 500.0);
             (at, foes)
         });
         let mut calls = calls.filter(|(at, foes)| {
@@ -703,7 +746,7 @@ impl Mind {
             });
             let around: Vec<usize> = around.map(|(i, _)| i).collect();
             let mix = self.mix_of(&around);
-            let foes = self.senses.enemy_near(middle, FIELD, false);
+            let foes = self.senses.guards_near(middle, FIELD);
             if foes.strength() > self.war.fear.strength() {
                 self.war.fear = foes;
             }
@@ -750,7 +793,7 @@ impl Mind {
             {
                 let next = self.target(view, middle, &mix).map(|t| t.0);
                 let next = next.or_else(|| {
-                    let lost = self.senses.marks.is_empty() && stands;
+                    let lost = self.senses.nearest_ashore(middle).is_none() && stands;
                     lost.then(|| self.unknown(view, middle, false)).flatten()
                 });
                 if let Some(goal) = next {
@@ -800,7 +843,7 @@ impl Mind {
     /// What it has to fight at a place of the enemy: those who were seen there, or as many as it has met elsewhere,
     /// the longer ago the place lay open.
     pub(super) fn expected(&self, mark: &Mark) -> Mix {
-        let there = self.senses.enemy_near(mark.at, FIELD, false);
+        let there = self.senses.guards_near(mark.at, FIELD);
         let share = match mark.seen {
             0 => 1.0,
             seen => ((self.senses.tick - seen) as f32 / STALE).clamp(LURKS, 1.0),
