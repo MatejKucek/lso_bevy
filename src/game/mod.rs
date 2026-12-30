@@ -2,6 +2,7 @@
 
 pub mod alerts;
 pub mod arms;
+pub mod atlas;
 pub mod bar;
 pub mod camera;
 pub mod designer;
@@ -27,6 +28,7 @@ pub mod score;
 pub mod select;
 pub mod ui;
 pub mod works;
+pub mod world;
 
 use crate::sim::runner::{Happened, Runner, Snapshot};
 use crate::sim::terrain::Terrain;
@@ -85,7 +87,7 @@ impl Plugin for GamePlugin {
             works::setup,
             overlays::setup,
             arms::setup,
-            nation::setup,
+            (nation::setup, world::setup),
             orbital::setup,
         );
         // Nothing gets through to the battle while a menu lies over it.
@@ -154,7 +156,7 @@ impl Plugin for GamePlugin {
                     (
                         panel::choose,
                         works::press,
-                        (nation::press, orbital::press).chain(),
+                        (nation::press, world::press, orbital::press).chain(),
                         keys::read,
                         bar::block,
                         camera::steer,
@@ -174,7 +176,7 @@ impl Plugin for GamePlugin {
                     )
                         .chain()
                         .run_if(free),
-                    (alerts::notice, nation::tell, orbital::tell).chain(),
+                    (alerts::notice, nation::tell, world::tell, orbital::tell).chain(),
                     (
                         select::show_box,
                         select::show_pings,
@@ -185,7 +187,7 @@ impl Plugin for GamePlugin {
                         panel::write,
                         works::show,
                         works::write,
-                        nation::write,
+                        (nation::write, world::write),
                         (orbital::show, orbital::write),
                         (hud::count, hud::hint, hud::write),
                         minimap::draw,
@@ -263,6 +265,7 @@ mod tests {
             works::press,
             works::write,
             nation::write,
+            world::write,
             orbital::write,
             operations::write,
             minimap::point,

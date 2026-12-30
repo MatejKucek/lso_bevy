@@ -84,12 +84,17 @@ pub fn study(
             nation.science -= next.def().price;
             (nation.active, nation.worked) = (Some(next), 0.0);
         }
-        let Some(perk) = nation.active else { continue };
-        nation.worked += 1.0 / powers.of(owner as u8, Stat::Research);
-        if nation.worked < perk.def().ticks {
-            continue;
-        }
-        (nation.active, nation.worked) = (None, 0.0);
+        let perk = if let Some(perk) = nation.learned.pop() {
+            perk
+        } else {
+            let Some(perk) = nation.active else { continue };
+            nation.worked += 1.0 / powers.of(owner as u8, Stat::Research);
+            if nation.worked < perk.def().ticks {
+                continue;
+            }
+            (nation.active, nation.worked) = (None, 0.0);
+            perk
+        };
         nation.done |= perk.bit();
         nation.lean += perk.def().regime.way() * perk.def().push;
         nations.tell(owner as u8, News::Researched(perk));

@@ -4,6 +4,7 @@
 //! Each file has its own list or map and leaves early when that is empty, so a battle without any of this pays
 //! nothing for it.
 
+pub mod barter;
 pub mod garrison;
 pub mod gates;
 pub mod level;
@@ -36,6 +37,7 @@ use bevy::ecs::schedule::ScheduleConfigs;
 use bevy::ecs::system::ScheduleSystem;
 use bevy::math::{IVec2, Vec2};
 use bevy::prelude::*;
+use barter::Barter;
 use garrison::Posts;
 use level::Levels;
 use market::Market;
@@ -130,6 +132,8 @@ pub enum Job {
         good: Good,
         buy: bool,
     },
+    /// Only in the world: how much of a good it wants to buy, or to sell if it is less than nothing.
+    Want { owner: u8, good: Good, amount: i32 },
     /// Hires people for money, or lets them go.
     People { owner: u8, buy: bool, count: i32 },
     /// Infantry goes into a bunker, as many as there is room for.
@@ -155,6 +159,8 @@ pub struct View {
     pub trenches: Vec<trench::Trench>,
     pub levels: Vec<level::Area>,
     pub market: Market,
+    /// The trade between the nations, in the world.
+    pub barter: Option<Barter>,
 }
 
 pub fn prepare(world: &mut World) {
@@ -180,6 +186,8 @@ pub fn systems() -> ScheduleConfigs<ScheduleSystem> {
         market::prices,
         market::trade_by_itself,
         market::drive,
+        barter::deal,
+        barter::drive,
         territory::spread,
     )
         .chain()
@@ -198,6 +206,7 @@ pub fn show(world: &World, view: &mut View) {
     let levels = &world.resource::<Levels>().0;
     view.levels.extend(levels.iter().map(level::Level::area));
     view.market.clone_from(world.resource::<Market>());
+    view.barter = world.get_resource::<Barter>().cloned();
 }
 
 /// The land is not an enemy's, and level enough for the building. The C# version only asks for the slope.
@@ -254,6 +263,7 @@ pub fn carry_out(
         ResMut<Levels>,
         ResMut<Market>,
         ResMut<Posts>,
+        Option<ResMut<Barter>>,
     ),
     mut buildings: mend::Standing,
     mut units: Query<Ordered>,
@@ -262,7 +272,7 @@ pub fn carry_out(
     if jobs.0.is_empty() {
         return;
     }
-    let (trenches, levels, market, posts) = &mut lists;
+    let (trenches, levels, market, posts, barter) = &mut lists;
     // New walls are only known to the queries in the next tick, so all of them wait for their map together.
     for job in jobs.0.drain(..) {
         match job {
@@ -407,6 +417,11 @@ pub fn carry_out(
                 good,
                 buy,
             } => {
+                if let Some(barter) = barter {
+                    let more = if buy { barter::ORDER } else { -barter::ORDER };
+                    barter.ask(nav.tick, owner, good, more);
+                    continue;
+                }
                 let side = &mut economy.side[owner as usize];
                 market.order(
                     &nav,
@@ -417,8 +432,20 @@ pub fn carry_out(
                     (owner, building, good, buy),
                 );
             }
+            Job::Want {
+                owner,
+                good,
+                amount,
+            } => {
+                if let Some(barter) = barter {
+                    barter.want(nav.tick, owner, good, amount);
+                }
+            }
             Job::People { owner, buy, count } => {
-                market.people(&mut economy.side[owner as usize], buy, count);
+                // Nobody comes from beyond the edge of the world.
+                if barter.is_none() {
+                    market.people(&mut economy.side[owner as usize], buy, count);
+                }
             }
             Job::Enter {
                 units: who,

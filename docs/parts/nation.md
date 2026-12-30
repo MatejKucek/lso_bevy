@@ -5,6 +5,8 @@ offers and the machine's answers, `gifts` trucks), `src/game/nation.rs` (both sh
 order is one `nation::Job`, sent as `Command::Nation(job)`; the machine sends the same. Look at it with
 `lso_bevy shot research|players <file> [seconds]`.
 
+In the match of the world there is more to it: [world](world.md).
+
 ## Controls
 
 - N, or the button at the top: research. A click on a step puts it into the plan, and before it whatever it needs; a

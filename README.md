@@ -8,6 +8,8 @@ picture at 60 frames? It can, so the rest of the game follows part by part.
 
 ```powershell
 cargo run --release                      # the menu, then a match against the machine
+cargo run --release -- world             # 64 states with diplomacy: choose one on the map
+cargo run --release -- world Poland      # the same, at once as Poland
 cargo run --release -- strait            # a match with the sea between the bases
 cargo run --release -- map islands 8     # a match on another map, here 8 km wide
 cargo run --release -- arms              # a small battle with all special weapons
@@ -50,6 +52,7 @@ applies to them. Many other models and textures are made from purchased packs. T
 | Targets, turrets, guns, missiles, artillery, armour table, all units and weapons | `src/sim/fight.rs`, `rounds.rs`, `weapons.rs`, `units.rs` | [balance](docs/parts/balance.md) |
 | Kinds of ammunition, smoke, mines, missile defence, ICBMs, stances, experience | `src/sim/arms.rs`, `ammo.rs`, `mines.rs`, `defence.rs`, `smoke.rs` | [arms](docs/parts/arms.md) |
 | 66 steps of research, four regimes, war, peace, alliances, gifts, up to 64 players | `src/sim/nation` | [nation](docs/parts/nation.md) |
+| The world: 64 states at peace, with trade, threats, demands, gifts, alliances and tension | `src/sim/states.rs`, `src/sim/nation/regard.rs`, `src/sim/works/barter.rs`, `src/game/world.rs`, `atlas.rs` | [world](docs/parts/world.md) |
 | The Earth and 14 other maps from 2 to 128 km, four climates: rivers, mountains, islands, forests, towns | `src/sim/maps.rs`, `earth.rs`, `relief.rs`, `city.rs`, `src/render/land.rs` | [maps](docs/parts/maps.md) |
 | Battle groups, fronts, operations, ferries, templates for bases, own unit designs | `src/sim/groups.rs`, `fronts.rs`, `operations.rs`, `ferry.rs`, `layouts.rs`, `designs.rs` | [command](docs/parts/command.md) |
 | Launch pads, satellites that see, burn, bomb or hunt, and their defence | `src/sim/orbital`, `src/game/orbital.rs` | [orbital](docs/parts/orbital.md) |

@@ -10,6 +10,7 @@ use super::super::travel::{Mode, Order, Route};
 use super::super::units::{Good, UnitKind};
 use super::super::work::{Work, at_door, door, go};
 use super::super::{Building, OWNERS, Pos, Unit};
+use super::barter::Barter;
 use super::mend::Standing;
 use crate::nav::{Nav, NavMap};
 use bevy::math::Vec2;
@@ -233,8 +234,8 @@ fn gate(map: &NavMap, b: &Building) -> Option<Vec2> {
 }
 
 /// Prices follow what is bought and sold, and slowly come back to the usual ones.
-pub fn prices(nav: Res<Nav>, mut market: ResMut<Market>) {
-    if !nav.tick.is_multiple_of(FOLD) {
+pub fn prices(nav: Res<Nav>, mut market: ResMut<Market>, barter: Option<Res<Barter>>) {
+    if !nav.tick.is_multiple_of(FOLD) || barter.is_some() {
         return;
     }
     for (g, usual) in USUAL.into_iter().enumerate() {
@@ -256,9 +257,11 @@ pub fn trade_by_itself(
     mut market: ResMut<Market>,
     mut economy: ResMut<Economy>,
     powers: Res<Powers>,
+    barter: Option<Res<Barter>>,
     mut buildings: Standing,
 ) {
-    if !nav.tick.is_multiple_of(EVERY) {
+    // In the world the nations trade with each other.
+    if !nav.tick.is_multiple_of(EVERY) || barter.is_some() {
         return;
     }
     let mut wanted: Vec<(u8, Option<Entity>, Good, bool)> = Vec::new();

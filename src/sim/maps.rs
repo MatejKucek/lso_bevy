@@ -524,7 +524,7 @@ mod tests {
                 let first = match about.style {
                     Style::World => {
                         let lands = earth::starts(bases.len());
-                        lands.iter().position(|s| s.3 == lands[seat].3).unwrap()
+                        lands.iter().position(|s| s.land == lands[seat].land).unwrap()
                     }
                     _ => 0,
                 };
@@ -566,7 +566,7 @@ mod tests {
                     let first = match about.style {
                         Style::World => {
                             let lands: Vec<u8> =
-                                earth::starts(bases.len()).iter().map(|s| s.3).collect();
+                                earth::starts(bases.len()).iter().map(|s| s.land).collect();
                             bases[lands.iter().position(|l| *l == lands[seat]).unwrap()]
                         }
                         _ => bases[0],

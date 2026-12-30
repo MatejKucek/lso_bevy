@@ -32,7 +32,12 @@ impl Mind {
     pub fn front(&self, view: &View) -> Vec2 {
         let home = self.senses.home;
         let middle = view.nav.map.size() * 0.5;
-        let there = self.senses.nearest_mark(home).map_or(middle, |m| m.at);
+        let rival = || {
+            let regards = view.regards.as_ref()?;
+            Some(regards.home(self.envoy.rival?))
+        };
+        let there = self.senses.nearest_mark(home).map(|m| m.at);
+        let there = there.or_else(rival).unwrap_or(middle);
         (there - home).try_normalize().unwrap_or(Vec2::X)
     }
 

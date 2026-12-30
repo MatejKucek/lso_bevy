@@ -223,7 +223,7 @@ const HOOK: f32 = 60.0;
 
 /// Where a helicopter lands beside the building, each in another direction. If nothing is free there, it goes over
 /// the building.
-fn pad(land: &NavMap, b: &Building, radius: f32, seed: u32) -> Vec2 {
+pub(super) fn pad(land: &NavMap, b: &Building, radius: f32, seed: u32) -> Vec2 {
     let frame = b.frame();
     let way = Vec2::from_angle(seed as f32 * 2.399_963);
     let wall = (frame.half / way.abs().max(Vec2::splat(1e-6))).min_element();

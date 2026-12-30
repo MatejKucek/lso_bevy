@@ -9,6 +9,7 @@ use super::{Mind, Orders, View};
 use crate::nav::NavMap;
 use crate::sim::buildings::BuildingKind;
 use crate::sim::groups;
+use crate::sim::nation::regard::each;
 use crate::sim::orders::Command;
 use crate::sim::travel::Mode;
 use crate::sim::units::{TICKS, UnitKind};
@@ -160,6 +161,9 @@ impl Mind {
             0.5f32.powf(self.traits.every as f32 / FORGETS),
         );
         self.war.fear = fear;
+        if self.is_at_peace(view) {
+            self.come_home(orders);
+        }
         self.count_taken();
         self.gather(view, orders);
         self.scout(view, orders);
@@ -308,8 +312,15 @@ impl Mind {
         if !view.rules.seats.is_empty() {
             // Friends see their own places.
             let friends = view.relations.friends[self.owner as usize];
-            let seats = view.rules.seats.iter().copied();
+            let mut seats = view.rules.seats.clone();
+            if let Some(regards) = &view.regards {
+                // Everybody knows where everybody lives, and only some are enemies.
+                let near = regards.wide() * 0.25;
+                let foes = each(self.senses.enemies & regards.all).map(|o| regards.home(o));
+                seats = foes.filter(|p| p.distance(self.home) < near).collect();
+            }
             all = seats
+                .into_iter()
                 .filter(|p| view.vision.at(*p) & friends == 0)
                 .collect();
             let far = |p: &Vec2| p.distance_squared(self.home);
@@ -327,6 +338,11 @@ impl Mind {
 
     /// Looks whether anything stands where an enemy may live.
     fn rule_out(&mut self, view: &View) {
+        let foes = self.senses.enemies;
+        if view.regards.is_some() && self.envoy.foes != foes {
+            self.envoy.foes = foes;
+            self.war.guesses.clear();
+        }
         if self.war.guesses.is_empty() {
             self.war.guesses = self.guess(view);
         }
@@ -375,6 +391,10 @@ impl Mind {
         {
             guess.sent += 1;
             return Some(at);
+        }
+        // There is nobody to be found anywhere else.
+        if view.regards.is_some() {
+            return None;
         }
         let size = map.size();
         let friends = view.relations.friends[self.owner as usize];
@@ -796,6 +816,17 @@ impl Mind {
                     let lost = self.senses.nearest_ashore(middle).is_none() && stands;
                     lost.then(|| self.unknown(view, middle, false)).flatten()
                 });
+                if next.is_none() && stands && old && view.regards.is_some() {
+                    // Whoever lived there is beaten.
+                    squad.plan = Plan::Retreat;
+                    squad.since = tick;
+                    orders.push(Command::Go {
+                        units: squad.units.clone(),
+                        goal: rally,
+                        mode: Mode::Move,
+                    });
+                    continue;
+                }
                 if let Some(goal) = next {
                     squad.goal = goal;
                     squad.since = tick;

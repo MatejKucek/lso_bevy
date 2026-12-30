@@ -2,9 +2,11 @@
 
 use super::Owners;
 use super::base::Rules;
-use super::maps::Choice;
+use super::earth;
+use super::maps::{self, Choice};
 use super::nation::{Nations, News};
 use super::scenario::Dice;
+use super::states::{State, Tier};
 use super::{Building, Health, OWNERS, Relations, Unit};
 use crate::nav::Nav;
 use bevy::math::Vec2;
@@ -14,6 +16,8 @@ use bevy::prelude::*;
 pub struct Outcome {
     /// Somebody can win; not so in battles that only show armies.
     pub counts: bool,
+    /// Whoever has lost everything is out, but nobody ever wins: the world goes on.
+    pub endless: bool,
     /// Bits of the owners that have ever had a building or a unit, and of those that are out.
     pub played: Owners,
     pub out: Owners,
@@ -111,7 +115,8 @@ pub fn judge(
     // Only allies win together; as long as others are left who only keep peace, it goes on.
     let others = |owner: u8| left & !relations.friends[owner as usize] != 0;
     let fight = (0..OWNERS as u8).any(|o| left >> o & 1 != 0 && others(o));
-    if !fight && outcome.winners == 0 && outcome.played.count_ones() > 1 {
+    let ends = !fight && !outcome.endless;
+    if ends && outcome.winners == 0 && outcome.played.count_ones() > 1 {
         outcome.winners = left;
     }
 }
@@ -183,6 +188,8 @@ pub struct Setup {
     pub money: f32,
     /// How many times the income of the C# version.
     pub pace: f32,
+    /// The states of the Earth, each as strong as it is, who begin at peace with each other and trade.
+    pub world: bool,
 }
 
 impl Default for Setup {
@@ -199,13 +206,81 @@ impl Default for Setup {
             seed: 7,
             money: 300.0,
             pace: 4.0,
+            world: false,
         }
     }
 }
 
+/// Kilometres along the world, if nobody asks for something else.
+pub const WORLD: i32 = 128;
+
 impl Setup {
+    /// The 64 states of the world, of which the player has the one with this name.
+    pub fn of_the_world(who: &State, size: i32) -> Self {
+        let map = maps::find("world").expect("the Earth is among the maps");
+        let map = Choice {
+            size,
+            ..Choice::default().of(map)
+        };
+        let mut setup = Self {
+            world: true,
+            map: map.with_slots(OWNERS),
+            ..Self::default()
+        };
+        let mut dice = Dice(u64::from(setup.seed) * 31 + 5);
+        for owner in 0..OWNERS {
+            let state = setup.state(owner).expect("a state for everybody");
+            let level = match state.tier {
+                Tier::Great => Level::Hard,
+                Tier::Middle | Tier::Small => Level::Medium,
+            };
+            setup.seats[owner] = Seat::Machine(level);
+            setup.characters[owner] = match (dice.roll() * 10.0) as usize {
+                0..5 => Character::General,
+                5..8 => Character::Warden,
+                8 => Character::Airman,
+                _ => Character::Raider,
+            };
+        }
+        setup.play(who);
+        setup
+    }
+
+    /// The player takes this state, and whoever had it takes his. Everything else of a state stays with it.
+    pub fn play(&mut self, who: &State) {
+        let states = earth::starts(OWNERS);
+        let Some(place) = states.iter().position(|s| s.name == who.name) else {
+            return;
+        };
+        let had = self.seats.iter().position(|s| *s == Seat::Player);
+        let new = self.owner_at(place).unwrap_or(0);
+        self.places.swap(0, new);
+        self.seats.swap(0, new);
+        self.characters.swap(0, new);
+        if let Some(had) = had {
+            // His old state is played by the machine again.
+            let old = if had == 0 { new } else { had };
+            if old != 0 {
+                self.seats[old] = self.seats[0];
+            }
+        }
+        self.seats[0] = Seat::Player;
+    }
+
+    /// The state an owner plays, in the world.
+    pub fn state(&self, owner: usize) -> Option<State> {
+        let states = self.world.then(|| earth::starts(OWNERS))?;
+        states.get(usize::from(self.places[owner])).copied()
+    }
+
     pub fn relations(&self) -> Relations {
         let mut relations = Relations::default();
+        if self.world {
+            for a in 0..OWNERS {
+                relations.peace[a] = !relations.friends[a];
+            }
+            return relations;
+        }
         for a in 0..OWNERS {
             for b in 0..OWNERS {
                 if self.teams[a] > 0 && self.teams[a] == self.teams[b] {
@@ -316,6 +391,6 @@ impl Setup {
     pub fn can_start(&self) -> bool {
         let all = self.owners().fold(0 as Owners, |bits, o| bits | 1 << o);
         let relations = self.relations();
-        self.owners().any(|o| relations.enemies(o as u8) & all != 0)
+        self.world || self.owners().any(|o| relations.enemies(o as u8) & all != 0)
     }
 }

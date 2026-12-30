@@ -10,6 +10,7 @@ use crate::sim::buildings::BuildingKind;
 use crate::sim::orders::Command;
 use crate::sim::runner::{Runner, Snapshot};
 use crate::sim::units::Good;
+use crate::sim::works::barter::ORDER;
 use crate::sim::works::market::{LOAD, MOST_RUNS, PEOPLE, Run};
 use crate::sim::works::trench::{self, Trench};
 use crate::sim::works::{Job, level, roads, territory, walls};
@@ -333,6 +334,7 @@ pub enum Words {
     Stock(usize),
     Offer(usize, bool),
     Runs,
+    Hint,
     Title,
     State,
     Goods(usize),
@@ -399,10 +401,9 @@ pub fn setup(mut commands: Commands) {
             sheet
                 .spawn(card(464.0, 22.0))
                 .with_child((Words::Runs, text("", 12.0, FAINT)));
-            let hint = "Trucks carry it to and from the edge of the map. Shift: five";
             sheet
                 .spawn(card(464.0, 20.0))
-                .with_child(text(hint, 12.0, FAINT));
+                .with_child((Words::Hint, text("", 12.0, FAINT)));
         });
         column.spawn(sheet(When::Own)).with_children(|sheet| {
             sheet
@@ -577,7 +578,62 @@ fn say(
     match words {
         Words::Price(g) => plain(format!("${}", market.price[g])),
         Words::Stock(PEOPLE) => plain(format!("have {:.0}", side.people.floor())),
-        Words::Stock(g) => plain(format!("have {}", side.stock[g])),
+        Words::Stock(g) if state.works.barter.is_none() => {
+            plain(format!("have {}", side.stock[g]))
+        }
+        Words::Hint => plain(match &state.works.barter {
+            None => "Trucks carry it to and from the edge of the map. Shift: five".into(),
+            Some(_) => "The states trade with each other: somebody has to have it, or to need it".into(),
+        }),
+        Words::Stock(g) => {
+            let wish = state.works.barter.as_ref().map_or(0, |b| {
+                b.wishes[PLAYER as usize][g].amount
+            });
+            let words = match wish {
+                0 => format!("have {}", side.stock[g]),
+                w if w > 0 => format!("{} want {w}", side.stock[g]),
+                w => format!("{} sell {}", side.stock[g], -w),
+            };
+            plain(words)
+        }
+        Words::Offer(PEOPLE, _) if state.works.barter.is_some() => ("not for sale".into(), true),
+        Words::Offer(g, buy) if state.works.barter.is_some() => {
+            let sum = market.price[g] * ORDER;
+            let verb = if buy { "ask for" } else { "offer" };
+            let short = if buy {
+                side.money < f64::from(sum)
+            } else {
+                side.stock[g] < ORDER
+            };
+            (format!("{verb} {ORDER}  ${sum}"), short)
+        }
+        Words::Runs if state.works.barter.is_some() => {
+            let hauls = state.works.barter.iter().flat_map(|b| &b.hauls);
+            let own = hauls.filter(|h| !h.back);
+            let name = |o| super::nation::name(state, o);
+            let list: Vec<String> = own
+                .filter_map(|h| {
+                    let good = NAMES[h.good as usize].to_lowercase();
+                    let (load, by) = (h.load, h.means.name());
+                    match () {
+                        () if h.buyer == PLAYER => {
+                            Some(format!("{load} {good} from {} by {by}", name(h.seller)))
+                        }
+                        () if h.seller == PLAYER => {
+                            Some(format!("{load} {good} to {} by {by}", name(h.buyer)))
+                        }
+                        () => None,
+                    }
+                })
+                .collect();
+            let more = list.len().saturating_sub(2);
+            let line = list.iter().take(2).cloned().collect::<Vec<_>>().join(", ");
+            plain(match (list.len(), more) {
+                (0, _) => "Nothing is on its way".into(),
+                (_, 0) => format!("On the way: {line}"),
+                _ => format!("On the way: {line} and {more} more"),
+            })
+        }
         Words::Offer(PEOPLE, buy) => {
             let sum = market.price[PEOPLE] * HEADS;
             if buy {

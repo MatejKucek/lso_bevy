@@ -12,7 +12,7 @@ use bevy::render::view::window::screenshot::{Screenshot, ScreenshotCaptured, sav
 use bevy::window::{ExitCondition, PresentMode, WindowResolution};
 use bevy::winit::WinitPlugin;
 use lso_bevy::game::camera::{Above, Rig, Start};
-use lso_bevy::game::menu::{Options, Over, Page, Plan, Shown};
+use lso_bevy::game::menu::{self, Options, Over, Page, Plan, Shown};
 use lso_bevy::game::nation;
 use lso_bevy::game::overlays::{Layer, Layers};
 use lso_bevy::game::panel::Grid;
@@ -28,8 +28,9 @@ use lso_bevy::sim::buildings::BuildingKind;
 use lso_bevy::sim::designs::{self, Design, Module};
 use lso_bevy::sim::maps;
 use lso_bevy::sim::nation::{Job, advance, perks::Perk, relations::Pact};
-use lso_bevy::sim::outcome::{Level, Seat, Setup};
+use lso_bevy::sim::outcome::{self, Level, Seat, Setup};
 use lso_bevy::sim::places;
+use lso_bevy::sim::states;
 use lso_bevy::sim::runner::{self, Runner};
 use lso_bevy::sim::scenario::{BASES, SHORES};
 use lso_bevy::sim::units::{Category, Chassis, TICKS, UnitKind};
@@ -49,6 +50,8 @@ lso_bevy map <name> [km] [number] [players]     play on another land
     names: plains, random, quad, strait, islands, highland, valley, metropolis, \"red canyon\",
     \"frozen crown\", \"emerald fjords\", \"crater lake\", \"fire isles\", \"supreme isthmus\", world; km: 2, 4, 8, 16, 32, 64, 128;
     players: up to 64
+lso_bevy world [state] [km]                     the 64 greatest states of the world, with diplomacy and trade;
+    without a state a map on which to choose one; km: 64 or 128
 lso_bevy clash [units]                          watch two armies
 lso_bevy air [aircraft]                         two airfields fight each other
 lso_bevy arms                                   a small battle with all special weapons
@@ -60,6 +63,7 @@ lso_bevy bench duel [money]                     every kind of land unit against 
 lso_bevy bench balance [words ...] [prices]     what each unit is worth in a mixed battle, and what it costs
 lso_bevy bench map <name> [km] [units]          armies that cross a map, and how much memory it takes
 lso_bevy bench crowd <name> [km] [players] [teams] [minutes]   one match of many machines, and what goes wrong
+lso_bevy bench world [minutes] [km]             the 64 states by themselves: tension, wars, trade
 lso_bevy controls [sea]                         tries keys and mouse, without a window
 lso_bevy shot <view> <file.png> [seconds] [units] [minutes before]
     views: showcase, base, pit, build, units, army, front, clash, map, works, gate, bridge, borders, sheets,
@@ -91,6 +95,11 @@ fn main() {
             Some(setup) => play(Some(Scenario::Match(setup))),
             None => println!("{USAGE}"),
         },
+        ["world", rest @ ..] => match world(rest) {
+            Some((setup, true)) => play(Some(Scenario::Match(setup))),
+            Some((setup, false)) => choose(setup),
+            None => println!("{USAGE}"),
+        },
         ["clash", rest @ ..] => {
             let units = rest.first().and_then(|n| n.parse().ok()).unwrap_or(20_000);
             play(Some(Scenario::Clash(units / 2)));
@@ -103,6 +112,24 @@ fn main() {
         ["showcase"] => play(Some(Scenario::Showcase)),
         _ => println!("{USAGE}"),
     }
+}
+
+/// The match of the world, and whether a state has been chosen already: its name can be of several words, and its
+/// size comes last.
+fn world(rest: &[&str]) -> Option<(Setup, bool)> {
+    let size = rest.last().and_then(|n| n.parse::<i32>().ok());
+    let words = &rest[..rest.len() - usize::from(size.is_some())];
+    let size = size.unwrap_or(outcome::WORLD);
+    if words.is_empty() {
+        return Some((Setup::of_the_world(&states::ALL[0], size), false));
+    }
+    let name = words.join(" ");
+    let Some(state) = states::find(&name) else {
+        let all: Vec<&str> = states::ALL.iter().map(|s| s.name).collect();
+        println!("no state is called {name}. There are:\n{}\n", all.join(", "));
+        return None;
+    };
+    Some((Setup::of_the_world(state, size), true))
 }
 
 /// A match on the map with this name; `rest` is its size, its number and how many play.
@@ -172,27 +199,20 @@ fn stage(
         });
 }
 
+/// The first screen with this match on it.
+fn choose(setup: Setup) {
+    let mut app = window();
+    app.insert_resource(menu::Plan(setup));
+    app.run();
+}
+
 /// Opens the window: with the first screen, or at once with a battle.
 fn play(scenario: Option<Scenario>) {
-    let mut app = App::new();
-    let window = Window {
-        title: "LSO".into(),
-        resolution: WindowResolution::new(1920, 1080),
-        present_mode: PresentMode::AutoVsync,
-        ..default()
-    };
-    dlss::announce(&mut app);
-    app.add_plugins(
-        DefaultPlugins
-            .set(WindowPlugin {
-                primary_window: Some(window),
-                ..default()
-            })
-            .set(assets())
-            .set(plugin()),
-    );
-    app.add_plugins((GamePlugin, PicturePlugin))
-        .add_systems(Last, quit);
+    let mut app = window();
+    // So that the same can begin again.
+    if let Some(Scenario::Match(setup)) = scenario {
+        app.insert_resource(menu::Plan(setup));
+    }
     if let Some(scenario) = scenario {
         let start = match scenario {
             Scenario::Match(setup) => Rig::new(
@@ -214,6 +234,29 @@ fn play(scenario: Option<Scenario>) {
         });
     }
     app.run();
+}
+
+fn window() -> App {
+    let mut app = App::new();
+    let window = Window {
+        title: "LSO".into(),
+        resolution: WindowResolution::new(1920, 1080),
+        present_mode: PresentMode::AutoVsync,
+        ..default()
+    };
+    dlss::announce(&mut app);
+    app.add_plugins(
+        DefaultPlugins
+            .set(WindowPlugin {
+                primary_window: Some(window),
+                ..default()
+            })
+            .set(assets())
+            .set(plugin()),
+    );
+    app.add_plugins((GamePlugin, PicturePlugin))
+        .add_systems(Last, quit);
+    app
 }
 
 /// Offscreen run: how long it lasts and where the picture goes.
@@ -265,6 +308,15 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
         let setup = named(parts.get(1)?, &parts[2..])?;
         Some((setup, page, parts[0] == "slots"))
     });
+    // The states to choose from, or a match among them.
+    let plan = match view {
+        "states" => Some((
+            Setup::of_the_world(&states::ALL[0], outcome::WORLD),
+            Page::Map,
+            false,
+        )),
+        _ => plan,
+    };
     let view = if plan.is_some() { "menu" } else { view };
     // States of the interface are to be seen on any land.
     let (view, other) = match view.split_once('@') {
@@ -322,6 +374,14 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
             Scenario::Skirmish,
             Rig::new(BASES[0] + Vec2::new(20.0, -30.0), 330.0, -25.0, 42.0),
         ),
+        "world" | "trade" => {
+            let setup = Setup::of_the_world(&states::ALL[0], outcome::WORLD);
+            let home = setup.home(PLAYER as usize);
+            (
+                Scenario::Match(setup),
+                Rig::new(home + Vec2::new(60.0, -40.0), 420.0, -20.0, 48.0),
+            )
+        }
         "players" => (
             Scenario::Match(four()),
             Rig::new(BASES[0] + Vec2::new(20.0, -30.0), 330.0, -25.0, 42.0),
@@ -594,10 +654,10 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
     if bare {
         drill::undress(&mut app);
     }
-    if view == "sheets" {
+    if matches!(view, "sheets" | "trade") {
         app.add_systems(Update, open_sheets);
     }
-    if matches!(view, "research" | "players") {
+    if matches!(view, "research" | "players" | "world") {
         app.add_systems(Update, open_nation);
     }
     app.run();
@@ -785,6 +845,21 @@ fn open_nation(
     let jobs = if view.0 == "research" {
         open.0 = nation::Page::Research;
         [Perk::AIR_SUPREMACY, Perk::QUALITY].map(|perk| Job::Research { owner, perk })
+    } else if view.0 == "world" {
+        open.0 = nation::Page::Players;
+        [
+            Job::Give {
+                owner,
+                to: 2,
+                money: 300,
+                people: 0,
+            },
+            Job::Offer {
+                owner: 1,
+                to: owner,
+                pact: Pact::Alliance,
+            },
+        ]
     } else {
         open.0 = nation::Page::Players;
         let pact = Pact::Peace;

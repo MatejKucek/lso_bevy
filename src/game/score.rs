@@ -82,11 +82,7 @@ pub fn sheet(all: &mut ChildSpawnerCommands, state: &Snapshot, images: &mut Asse
         row(sheet, &heads.map(String::from), FAINT);
         for &o in &listed {
             let (total, side) = (&score.total[o], &state.economy.side[o]);
-            let name = if o == PLAYER as usize {
-                "you".into()
-            } else {
-                format!("no. {}", o + 1)
-            };
+            let name = super::nation::name(state, o as u8);
             let cells = [
                 name,
                 total.made.to_string(),

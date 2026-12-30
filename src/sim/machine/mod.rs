@@ -8,6 +8,7 @@ pub mod affairs;
 pub mod air;
 pub mod drops;
 pub mod economy;
+pub mod envoy;
 pub mod forts;
 pub mod navy;
 pub mod orbit;
@@ -29,7 +30,7 @@ use super::arms::Tasks;
 use super::base::Rules;
 use super::fight::Gun;
 use super::mines::Mines;
-use super::nation::{Nations, powers::Powers};
+use super::nation::{Nations, powers::Powers, regard::Regards};
 use super::orbital::Orbit;
 use super::orders::{Command, Inbox};
 use super::outcome::Outcome;
@@ -38,6 +39,7 @@ use super::transport::{Lift, Passenger};
 use super::travel::{Order, Route};
 use super::vision::Vision;
 use super::work::Work;
+use super::works::barter::Barter;
 use super::works::market::Market;
 use super::works::territory::Territory;
 use super::works::trench::Trenches;
@@ -72,6 +74,9 @@ pub struct View<'w, 's> {
     pub stats: Res<'w, Stats>,
     pub trenches: Res<'w, Trenches>,
     pub mines: Res<'w, Mines>,
+    /// Only in the world.
+    pub regards: Option<Res<'w, Regards>>,
+    pub barter: Option<Res<'w, Barter>>,
     pub buildings: Query<'w, 's, (Entity, &'static Building, &'static Health), Without<Unit>>,
     pub units: Query<'w, 's, Seenable>,
     pub passengers: Query<'w, 's, (Entity, &'static Passenger)>,
@@ -106,6 +111,7 @@ pub struct Mind {
     pub navy: navy::Planner,
     pub forts: forts::Planner,
     pub drops: drops::Planner,
+    pub envoy: envoy::Planner,
     /// How it goes for it, and whether that is the end.
     pub fate: affairs::Fate,
     /// Tick in which it last thought about making friends.
@@ -135,6 +141,7 @@ impl Mind {
             navy: navy::Planner::default(),
             forts: forts::Planner::default(),
             drops: drops::Planner::default(),
+            envoy: envoy::Planner::new(view.regards.is_some()),
             fate: affairs::Fate::default(),
             asked: 0,
             truce: super::Each::default(),

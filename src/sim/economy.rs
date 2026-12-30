@@ -180,7 +180,7 @@ pub fn produce(
             continue;
         }
         let Some(kind) = b.making else {
-            if stats.units[owner] < rules.unit_limit && !economy.side[owner].queue.is_empty() {
+            if stats.units[owner] < rules.limit(owner) && !economy.side[owner].queue.is_empty() {
                 let launches = b.kind.def().makes.contains(&Category::Naval)
                     && base::water_beside(&sea.0.map, b.kind, b.at).is_some();
                 // A plane is only begun if there is a place for it to live.

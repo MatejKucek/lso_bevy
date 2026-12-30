@@ -6,6 +6,7 @@
 
 use super::city::towns;
 use super::earth::{self, Earth};
+use super::states;
 use super::kept::Kept;
 use super::maps::{Choice, Clime, Style};
 use super::terrain::{COVER, Cover, Layers, Terrain, layers, ridges, smooth};
@@ -143,8 +144,8 @@ fn coarse(choice: &Choice, seed: u32, bases: &[Vec2], form: &Form) -> [Grid; 2] 
         // By land only on the same continent.
         let seats = choice.seats(seed);
         let starts = earth::starts(seats.len());
-        for land in [earth::AMERICA, earth::OLD_WORLD, earth::AUSTRALIA] {
-            let on = |seat: usize| starts[seat].3 == land;
+        for land in [states::AMERICA, states::OLD_WORLD] {
+            let on = |seat: usize| starts[seat].land == land;
             let there = |b: &&Vec2| (0..seats.len()).any(|i| on(i) && seats[i] == **b);
             let bases: Vec<Vec2> = bases.iter().filter(there).copied().collect();
             connect(&mut grid, &mut calm, &bases);

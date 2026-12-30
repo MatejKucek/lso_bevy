@@ -149,6 +149,10 @@ pub struct Flight {
 const NO_STATION: u8 = u8::MAX;
 
 impl Flight {
+    pub fn is_parked(&self) -> bool {
+        self.phase == Phase::Parked
+    }
+
     pub fn new(kind: UnitKind) -> Self {
         // It is built to look down from where nobody reaches it.
         let high = kind.def().vision >= 1800.0;

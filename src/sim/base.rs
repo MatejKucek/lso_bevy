@@ -19,7 +19,7 @@ use super::units::{Domain, TICKS, UnitKind};
 use super::work::Work;
 use super::works::{self, garrison::Shelter, territory::Territory};
 use super::{
-    Asleep, Building, Contact, Facing, HEALTH_UNIT, Health, Height, Land, OWNERS, Pos, Prev,
+    Asleep, Building, Contact, Each, Facing, HEALTH_UNIT, Health, Height, Land, OWNERS, Pos, Prev,
     Radius, Relations, Sea, Seen, Unit, Vel,
 };
 use crate::nav::{Nav, NavMap};
@@ -29,6 +29,9 @@ use bevy::prelude::*;
 #[derive(Resource)]
 pub struct Rules {
     pub unit_limit: u32,
+    /// The same of a single owner, if it is less, and how many times the usual income he has.
+    pub limit: Each<u32>,
+    pub wealth: Each<f32>,
     /// Owners that are played by the machine.
     pub machine: [bool; OWNERS],
     pub level: [Level; OWNERS],
@@ -48,6 +51,8 @@ impl Default for Rules {
     fn default() -> Self {
         Self {
             unit_limit: 2000,
+            limit: Each([u32::MAX; OWNERS]),
+            wealth: Each([1.0; OWNERS]),
             machine: [false; OWNERS],
             level: [Level::Medium; OWNERS],
             character: [Character::default(); OWNERS],
@@ -69,11 +74,13 @@ impl Rules {
     /// How many times the money and people of others this owner gets: only the hardest opponent has an advantage
     /// that is not in how it plays.
     pub fn gift(&self, owner: usize) -> f32 {
-        if self.machine[owner] && self.level[owner] == Level::Brutal {
-            1.5
-        } else {
-            1.0
-        }
+        let brutal = self.machine[owner] && self.level[owner] == Level::Brutal;
+        self.wealth[owner] * if brutal { 1.5 } else { 1.0 }
+    }
+
+    /// Units this owner can have.
+    pub fn limit(&self, owner: usize) -> u32 {
+        self.unit_limit.min(self.limit[owner])
     }
 }
 

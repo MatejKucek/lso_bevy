@@ -1,6 +1,7 @@
 //! Before, around and after a match (`FrontEnd/*.cs`, `MatchMenuController.cs`): setting it up, the menu on
 //! Escape with settings and speed, and how it ended.
 
+use super::atlas;
 use super::camera::{Above, Rig, Start};
 use super::keys::Help;
 use super::minimap::{self, Fit};
@@ -18,11 +19,12 @@ use crate::render::weather::Weather;
 use crate::sim::earth;
 use crate::sim::maps;
 use crate::sim::orders::Command;
-use crate::sim::outcome::{Character, Level, Seat, Setup};
+use crate::sim::outcome::{self, Character, Level, Seat, Setup};
 use crate::sim::places;
 use crate::sim::relief;
 use crate::sim::runner::{self, Runner};
 use crate::sim::scenario::Dice;
+use crate::sim::states;
 use crate::sim::units::TICKS;
 use crate::sim::{Scenario, Settings, Sim};
 use bevy::app::AppExit;
@@ -55,6 +57,8 @@ pub enum Choice {
     Level(Level),
     /// Computer players on all free places.
     Everybody,
+    /// To the states of the world, and back to any other match.
+    World,
     Page(Page),
     Map(usize),
     Size,
@@ -170,7 +174,7 @@ fn whole(shade: f32) -> impl Bundle {
     )
 }
 
-fn choice(list: &mut ChildSpawnerCommands, press: Choice, words: impl Into<String>, on: bool) {
+pub(super) fn choice(list: &mut ChildSpawnerCommands, press: Choice, words: impl Into<String>, on: bool) {
     let mut line = list.spawn((button(Press::Menu(press)), card(WIDE, 34.0)));
     line.insert(Button {
         press: Press::Menu(press),
@@ -227,6 +231,8 @@ pub struct Shown {
     pub deals: u32,
     /// The team whose colour is being chosen.
     pub tint: usize,
+    /// The match of the world, while another one is set up, or the other way round.
+    pub other: Option<Setup>,
 }
 
 /// Players that are listed at a time.
@@ -283,7 +289,7 @@ fn wide_card(width: f32) -> Node {
 }
 
 /// A button of any width; `wide` 0 takes what the words need.
-fn small(
+pub(super) fn small(
     list: &mut ChildSpawnerCommands,
     press: Choice,
     words: impl Into<String>,
@@ -299,7 +305,7 @@ fn small(
     line.with_child(text(words, 15.0, TEXT));
 }
 
-fn heading(list: &mut ChildSpawnerCommands, words: &str) {
+pub(super) fn heading(list: &mut ChildSpawnerCommands, words: &str) {
     list.spawn((
         text(words.to_uppercase(), 12.0, FAINT),
         Node {
@@ -309,7 +315,7 @@ fn heading(list: &mut ChildSpawnerCommands, words: &str) {
     ));
 }
 
-fn row() -> Node {
+pub(super) fn row() -> Node {
     Node {
         align_items: AlignItems::Center,
         ..default()
@@ -394,7 +400,7 @@ fn slots(list: &mut ChildSpawnerCommands, map: &maps::Choice, shown: &Shown, wid
 }
 
 /// How large a map is, as one says it.
-fn extent(map: &maps::Choice) -> String {
+pub(super) fn extent(map: &maps::Choice) -> String {
     let size = map.kilometres();
     format!("{} x {} km", size.x, size.y)
 }
@@ -432,11 +438,22 @@ pub fn setup_screen(
     let picture = match known {
         Some((.., picture)) => picture.clone(),
         None => {
-            let picture = images.add(sketch(setup, &bases));
+            let size = if setup.world {
+                [atlas::WIDE, atlas::HIGH]
+            } else {
+                [SKETCH, SKETCH]
+            };
+            let picture = images.add(sketch(setup, &bases, size));
             *last = Some((setup.map, setup.seed, bases, picture.clone()));
             picture
         }
     };
+    if setup.world {
+        commands
+            .spawn(whole(1.0))
+            .with_children(|all| atlas::page(all, setup, picture));
+        return;
+    }
     let players = setup.owners().count();
     let name = setup.map.map().name;
     commands.spawn(whole(1.0)).with_children(|all| {
@@ -453,6 +470,7 @@ pub fn setup_screen(
             choice(line, Choice::Page(Page::Map), map, page(Page::Map));
             let count = format!("Players:  {players} of {}", setup.map.most_players());
             choice(line, Choice::Page(Page::Players), count, page(Page::Players));
+            small(line, Choice::World, "The world, with diplomacy", false, 240.0);
         });
         // Both pages are of the same size, with the picture at the same place.
         let body = Node {
@@ -510,7 +528,7 @@ const BODY: f32 = 690.0;
 const BESIDE: f32 = 610.0;
 
 /// A sheet of this width.
-fn column(
+pub(super) fn column(
     line: &mut ChildSpawnerCommands,
     width: f32,
     fill: impl FnOnce(&mut ChildSpawnerCommands),
@@ -645,7 +663,7 @@ fn players_page(
                 small(line, Choice::Team(i), team, false, 84.0);
                 let place = usize::from(setup.places[i]);
                 let place = match setup.map.map().style {
-                    maps::Style::World => starts[place].0.into(),
+                    maps::Style::World => starts[place].name.into(),
                     _ => format!("place {}", place + 1),
                 };
                 small(line, Choice::Move(i), place, shown.moves == Some(i), 164.0);
@@ -706,7 +724,7 @@ fn players_page(
 }
 
 /// The colour of an owner as it is shown now.
-fn shade(owner: usize) -> Color {
+pub(super) fn shade(owner: usize) -> Color {
     let c = colors::of(owner);
     Color::linear_rgb(c.x, c.y, c.z)
 }
@@ -822,7 +840,7 @@ fn land(
                     ..default()
                 };
                 let tip = match setup.map.map().style {
-                    maps::Style::World => earth::starts(seats.len())[place].0.into(),
+                    maps::Style::World => earth::starts(seats.len())[place].name.into(),
                     _ => format!("Place {}", place + 1),
                 };
                 let mut mark = image.spawn((
@@ -856,21 +874,22 @@ fn land(
 }
 
 /// The map from above.
-fn sketch(setup: &Setup, bases: &[Vec2]) -> Image {
+fn sketch(setup: &Setup, bases: &[Vec2], [wide, high]: [usize; 2]) -> Image {
     let map = &setup.map;
-    let fit = Fit::new(map.extent(), SKETCH);
+    let fit = Fit::new(map.extent(), wide);
     let count = (map.extent() * fit.scale).round().as_ivec2();
     let heights = relief::sketch(map, setup.seed, bases, count);
     let climes = relief::climes(map, setup.seed, count);
     let step = 1.0 / fit.scale;
-    let first = fit.corner.round().as_ivec2();
+    // What is not so high is cut off above and below.
+    let first = fit.corner.round().as_ivec2() - IVec2::new(0, (wide - high) as i32 / 2);
     let at = |c: IVec2| {
         let c = c.clamp(IVec2::ZERO, count - 1);
         heights[(c.y * count.x + c.x) as usize]
     };
-    let texels: Vec<[u8; 4]> = (0..(SKETCH * SKETCH) as i32)
+    let texels: Vec<[u8; 4]> = (0..(wide * high) as i32)
         .map(|i| {
-            let c = IVec2::new(i % SKETCH as i32, i / SKETCH as i32) - first;
+            let c = IVec2::new(i % wide as i32, i / wide as i32) - first;
             if c.cmplt(IVec2::ZERO).any() || c.cmpge(count).any() {
                 return minimap::BESIDE;
             }
@@ -882,8 +901,8 @@ fn sketch(setup: &Setup, bases: &[Vec2]) -> Image {
         })
         .collect();
     let size = Extent3d {
-        width: SKETCH as u32,
-        height: SKETCH as u32,
+        width: wide as u32,
+        height: high as u32,
         depth_or_array_layers: 1,
     };
     Image::new(
@@ -954,6 +973,33 @@ pub fn set_up(
                 plan.0.map.slots = old.slots;
                 plan.0.seed = maps::LIST[i].seed;
                 plan.0.fit();
+            }
+            Choice::Size if plan.0.world => {
+                let room = |size: &i32| {
+                    let map = maps::Choice {
+                        size: *size,
+                        ..plan.0.map
+                    };
+                    map.room() >= crate::sim::OWNERS
+                };
+                let sizes = plan.0.map.sizes().iter().copied().filter(room);
+                plan.0.map.size = next(&sizes.collect::<Vec<i32>>(), plan.0.map.size, back);
+            }
+            Choice::World => {
+                // The other one stays as it is meanwhile.
+                let next = shown.other.take().unwrap_or_else(|| {
+                    if plan.0.world {
+                        Setup::default()
+                    } else {
+                        Setup::of_the_world(&states::ALL[0], outcome::WORLD)
+                    }
+                });
+                shown.other = Some(std::mem::replace(&mut plan.0, next));
+            }
+            Choice::Place(place) if plan.0.world => {
+                if let Some(state) = earth::starts(crate::sim::OWNERS).get(place) {
+                    plan.0.play(state);
+                }
             }
             Choice::Size => {
                 plan.0.map.size = next(plan.0.map.sizes(), plan.0.map.size, back);

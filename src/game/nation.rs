@@ -5,11 +5,13 @@ use super::select::Pointer;
 use super::ui::{
     self, Button, DIM, FAINT, LIVELY, Metal, Press, TEXT, Taps, Tip, WARM, bold, button, card, text,
 };
+use super::world::Deed;
 use super::{Battle, PLAYER};
 use crate::render::colors;
 use crate::sim::OWNERS;
 use crate::sim::buildings::BuildingKind;
 use crate::sim::nation::perks::{FULL, Lane, Perk, Regime, describe};
+use crate::sim::nation::regard::Ask;
 use crate::sim::nation::relations::{Pact, Stance, possible};
 use crate::sim::nation::{Job, Nation, News};
 use crate::sim::orders::Command;
@@ -42,6 +44,8 @@ pub enum Act {
     Goods(u8, Good),
     /// Shows the next players, or those before.
     Turn(bool),
+    /// On the sheet of the world, which `world` has.
+    World(Deed),
 }
 
 /// Players on the sheet at a time, and which of them, if there are more.
@@ -65,11 +69,39 @@ fn color(regime: Regime) -> Color {
     }
 }
 
-fn name(owner: u8) -> String {
+/// What an owner is called: his state in the world, his number in any other match.
+pub fn name(state: &Snapshot, owner: u8) -> String {
+    match &state.nation.regards {
+        _ if owner == PLAYER => "you".into(),
+        Some(regards) => regards.name(owner).into(),
+        None => number(owner),
+    }
+}
+
+fn number(owner: u8) -> String {
     if owner == PLAYER {
         "you".into()
     } else {
         format!("no. {}", owner + 1)
+    }
+}
+
+/// What somebody asks for, and what he has done when he agrees.
+pub fn wants(ask: Ask) -> String {
+    match ask {
+        Ask::Pay { money } => format!("demands ${money}"),
+        Ask::Swap { give, take } => {
+            format!("offers {} for {}", give.def().name, take.def().name)
+        }
+        Ask::Buy { perk, money } => format!("offers ${money} for {}", perk.def().name),
+    }
+}
+
+fn grants(ask: Ask) -> String {
+    match ask {
+        Ask::Pay { .. } => "pays".into(),
+        Ask::Swap { take, .. } => format!("teaches you {}", take.def().name),
+        Ask::Buy { perk, .. } => format!("sells you {}", perk.def().name),
     }
 }
 
@@ -149,6 +181,7 @@ pub fn press(
                 people,
             },
             Act::Goods(to, good) => Job::Load { owner, to, good },
+            Act::World(_) => continue,
         };
         runner.send(Command::Nation(job));
     }
@@ -416,7 +449,7 @@ fn line(sheet: &mut ChildSpawnerCommands, owner: u8) {
         let color = Color::linear_rgb(color.x, color.y, color.z);
         line.spawn((Swatch(owner), card(16.0, 28.0), BackgroundColor(color)));
         line.spawn(card(66.0, 28.0))
-            .with_child((LineText(owner, false), text(name(owner), 14.0, TEXT)));
+            .with_child((LineText(owner, false), text(number(owner), 14.0, TEXT)));
         line.spawn(card(230.0, 28.0))
             .with_child((LineText(owner, true), text("", 13.0, FAINT)));
         if owner == PLAYER {
@@ -603,10 +636,13 @@ pub fn write(
         Query<&mut Text, With<Which>>,
     )>,
 ) {
-    for (frame, mut node) in &mut boxes.p0() {
-        show(&mut node, frame.0 == open.0);
-    }
     let state = &battle.snapshot;
+    // There the states have a sheet of their own.
+    let world = state.nation.regards.is_some();
+    for (frame, mut node) in &mut boxes.p0() {
+        let other = world && frame.0 == Page::Players;
+        show(&mut node, frame.0 == open.0 && !other);
+    }
     let nation = &state.nation.nations.side[PLAYER as usize];
     for mut label in &mut texts.p3() {
         let words = match nation.active {
@@ -632,7 +668,7 @@ pub fn write(
                 };
                 (now == stance, !may)
             }
-            Act::Answer(..) | Act::Turn(_) => (false, false),
+            Act::Answer(..) | Act::Turn(_) | Act::World(_) => (false, false),
             Act::Money(o, money) => (false, !allied(o) || !side.can_pay(money, 0)),
             Act::People(o, people) => (false, !allied(o) || !side.can_pay(0, people)),
             Act::Goods(o, good) => (false, !allied(o) || side.stock[good as usize] < 20),
@@ -643,7 +679,9 @@ pub fn write(
             continue;
         };
         // There are hundreds on the sheet of the players.
-        if open.0 != Page::Players && !matches!(act, Act::Open(_) | Act::Perk(_)) {
+        let hidden = open.0 != Page::Players || world;
+        let own = matches!(act, Act::World(_));
+        if own || hidden && !matches!(act, Act::Open(_) | Act::Perk(_)) {
             continue;
         }
         let (on, off) = now(act);
@@ -676,6 +714,7 @@ pub fn write(
                 }
             }
         }
+        Page::Players if world => {}
         Page::Players => {
             let mut there = state.outcome.played;
             state.buildings.iter().for_each(|b| there |= 1 << b.1.owner);
@@ -736,11 +775,35 @@ pub fn tell(battle: Res<Battle>, mut alerts: ResMut<Alerts>, mut told: Local<(u3
             Pact::Peace => "peace",
             Pact::Alliance => "an alliance",
         };
+        let name = |o: u8| self::name(state, o);
         let who = |o: u8| {
             let name = name(o);
-            format!("N{}", &name[1..])
+            format!("{}{}", name[..1].to_uppercase(), &name[1..])
         };
         let (words, bad) = match *news {
+            News::Threatened { by } => (format!("{} threatens you (U)", who(by)), true),
+            News::Answered { by, bows: true } => (format!("{} gives way to you", who(by)), false),
+            News::Answered { by, .. } => (format!("{} is not afraid of you", who(by)), true),
+            News::Asked { by, ask } => (format!("{} {} (U)", who(by), wants(ask)), false),
+            News::Granted { by, ask } => (format!("{} {}", who(by), grants(ask)), false),
+            News::Denied { by } => (format!("{} says no", who(by)), true),
+            News::Called { by, on } => {
+                let words = format!("{} asks for help against {} (U)", who(by), name(on));
+                (words, true)
+            }
+            News::NoTrade { good, buy } => {
+                let good = GOODS[good as usize].to_lowercase();
+                let words = if buy {
+                    format!("Nobody sells {good} to you")
+                } else {
+                    format!("Nobody buys {good} from you")
+                };
+                (words, true)
+            }
+            News::Goods { by, good, amount } if state.works.barter.is_some() => {
+                let good = GOODS[good as usize].to_lowercase();
+                (format!("{amount} {good} from {}", name(by)), false)
+            }
             News::Researched(perk) => (format!("Researched: {}", perk.def().name), false),
             News::War { by } => (format!("{} declares war", who(by)), true),
             News::Left { by } => (format!("{} leaves the alliance", who(by)), true),

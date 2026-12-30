@@ -3,19 +3,26 @@
 //! `lso_bevy bench crowd <map> [km] [players] [teams] [minutes]`: one match of many machines, minute by minute: what
 //! takes the time, how everybody gets on, and whether anything has got into a state it must not be in.
 //!
+//! `lso_bevy bench world [minutes] [km]`: the 64 states of the world, all played by the machine.
+//!
 //! `spiral` and `goals` are the C# version's `SpiralPush` and `NavGoals` on the same course: 60 ticks to warm
 //! up, 300 measured, budget 50 ms.
 
 use crate::nav::Nav;
 use crate::sim::economy::Economy;
+use crate::sim::buildings::BuildingKind;
 use crate::sim::maps::Choice;
-use crate::sim::outcome::{Character, Level, Outcome, Seat, Setup};
+use crate::sim::nation::regard::{Regards, each};
+use crate::sim::nation::{Nations, perks::Perk, relations::Stance};
+use crate::sim::outcome::{self, Character, Level, Outcome, Seat, Setup};
 use crate::sim::places;
+use crate::sim::states;
+use crate::sim::works::{barter::Barter, market::Market};
 use crate::sim::runner::{self, Snapshot};
 use crate::sim::score::Score;
 use crate::sim::travel::Route;
 use crate::sim::units::{Domain, TICKS};
-use crate::sim::{Building, Health, Height, Land, OWNERS, Pos, Unit};
+use crate::sim::{Building, Health, Height, Land, OWNERS, Pos, Relations, Unit};
 use crate::sim::{Scenario, Settings, Sim, Stats, Timing};
 use bevy::math::Vec2;
 use bevy::prelude::Entity;
@@ -39,6 +46,9 @@ pub fn run(args: &[&str]) {
     }
     if let Some(at) = args.iter().position(|a| *a == "crowd") {
         return crowd(&args[at + 1..]);
+    }
+    if let Some(at) = args.iter().position(|a| *a == "world") {
+        return world(&args[at + 1..]);
     }
     let counts: Vec<usize> = args.iter().filter_map(|a| a.parse().ok()).collect();
     let all = ["spiral", "goals", "clash", "war", "sea", "air"];
@@ -113,6 +123,119 @@ fn map(args: &[&str]) {
         start.elapsed().as_secs_f32(),
         memory()
     );
+}
+
+/// All 64 states played by the machine, minute by minute: how tense it gets, who fights, who trades, and how they get on.
+fn world(args: &[&str]) {
+    let number = |i: usize, or: usize| args.get(i).and_then(|a| a.parse().ok()).unwrap_or(or);
+    let (minutes, size) = (number(0, 10), number(1, outcome::WORLD as usize) as i32);
+    let mut setup = Setup::of_the_world(&states::ALL[0], size);
+    setup.seats[0] = Seat::Machine(Level::Hard);
+    let start = Instant::now();
+    let mut sim = Scenario::Match(setup).start(Settings::default());
+    println!(
+        "the world of {} km, made in {:.1} s, {} MB",
+        setup.map.size,
+        start.elapsed().as_secs_f32(),
+        memory()
+    );
+    println!(
+        "minute  avg ms    p99    max | units buildings  in | tension wars pacts | by truck  rotor  plane   lost | prices | what takes the most"
+    );
+    let (mut seen, mut told, mut inside) = (0, Vec::new(), Vec::new());
+    for minute in 1..=minutes {
+        let mut times = Vec::new();
+        let mut parts: BTreeMap<&str, f32> = BTreeMap::new();
+        for _ in 0..(60.0 * TICKS) as u32 {
+            let start = Instant::now();
+            sim.step();
+            times.push(start.elapsed().as_secs_f32() * 1000.0);
+            for (part, ms) in &sim.world.resource::<Timing>().parts {
+                *parts.entry(part).or_default() += ms;
+            }
+            let regards = sim.world.resource::<Regards>();
+            // The list is cut off at the front.
+            let new = regards.events.iter().filter(|e| e.0 > seen);
+            told.extend(new.copied());
+            seen = sim.world.resource::<Nav>().tick;
+        }
+        let average = times.iter().sum::<f32>() / times.len() as f32;
+        times.sort_by(f32::total_cmp);
+        let buildings = sim.world.query::<&Building>().iter(&sim.world).count();
+        let regards = sim.world.resource::<Regards>();
+        let relations = sim.world.resource::<Relations>();
+        let pairs = |stance| {
+            let all = each(regards.all);
+            let with = |a: u8| each(regards.all).filter(move |b| relations.stance(a, *b) == stance);
+            all.map(|a| with(a).filter(|b| *b > a).count()).sum::<usize>()
+        };
+        let barter = sim.world.resource::<Barter>();
+        let [truck, rotor, plane] = barter.brought;
+        let mut parts: Vec<_> = parts.into_iter().collect();
+        parts.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let parts: Vec<String> = parts
+            .iter()
+            .take(3)
+            .map(|(part, ms)| format!("{part} {:.1}", ms / times.len() as f32))
+            .collect();
+        println!(
+            "{minute:>6} {average:>7.2} {:>6.1} {:>6.1} | {:>5} {buildings:>9} {:>3} | {:>7.1} {:>4} {:>5} | {truck:>8} {rotor:>6} {plane:>6} {:>6} | {:?} | {}",
+            times[(times.len() - 1) * 99 / 100],
+            times[times.len() - 1],
+            sim.world.resource::<Stats>().units.iter().sum::<u32>(),
+            regards.all.count_ones(),
+            regards.tension,
+            pairs(Stance::War),
+            pairs(Stance::Allied),
+            barter.lost,
+            &sim.world.resource::<Market>().price[..3],
+            parts.join("  "),
+        );
+        for wrong in faults(&mut sim, &mut inside) {
+            println!("        !! {wrong}");
+        }
+    }
+    let regards = sim.world.resource::<Regards>().clone();
+    for (tick, event) in told {
+        let second = tick / TICKS as u32;
+        let words = event.words(|o| regards.name(o).into());
+        println!("{:>3}:{:02} {words}", second / 60, second % 60);
+    }
+    let mut own: BTreeMap<u8, [usize; 4]> = BTreeMap::new();
+    for b in sim.world.query::<&Building>().iter(&sim.world) {
+        let count = own.entry(b.owner).or_default();
+        let guns = b.kind.def().weapon.def().range > 0.0 || b.kind == BuildingKind::Bunker;
+        let kind = match b.kind {
+            kind if kind.is_wall() => 1,
+            BuildingKind::ResearchLab => 2,
+            _ if guns => 3,
+            _ => 0,
+        };
+        count[kind] += 1;
+    }
+    println!(
+        "state              tier  power units | houses walls labs guns | money income steel oil chips | known"
+    );
+    let stats = sim.world.resource::<Stats>().units.clone();
+    let nations = sim.world.resource::<Nations>();
+    for owner in each(setup.owners().fold(0, |all, o| all | 1 << o)) {
+        let side = &sim.world.resource::<Economy>().side[owner as usize];
+        let [houses, walls, labs, guns] = own.get(&owner).copied().unwrap_or_default();
+        let known = Perk::all().filter(|p| nations.side[owner as usize].has(*p));
+        println!(
+            "{:<16} {:>6?} {:>6.0} {:>5} | {houses:>6} {walls:>5} {labs:>4} {guns:>4} | {:>5.0} {:>6.1} {:>5} {:>3} {:>5} | {:>5}",
+            regards.name(owner),
+            regards.state(owner).map_or(states::Tier::Small, |s| s.tier),
+            regards.power[owner as usize],
+            stats[owner as usize],
+            side.money,
+            side.income[0],
+            side.stock[0],
+            side.stock[1],
+            side.stock[2],
+            known.count()
+        );
+    }
 }
 
 fn crowd(args: &[&str]) {

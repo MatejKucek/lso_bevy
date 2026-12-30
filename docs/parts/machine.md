@@ -15,6 +15,7 @@
 | Walls, trenches and mines before the base | `forts.rs` | `AiDefense` |
 | Research, offers, rockets, turrets, giving up | `affairs.rs` | `AiDirectorPlanner`, `AiSurrender` |
 | Satellites | `orbit.rs` | `AiOrbitalOps` |
+| Diplomacy among the states of the world ([world](world.md)) | `envoy.rs` | |
 | Levels and characters | `traits.rs` | `AiProfiles` |
 
 It gives the same `Command`s as a player. `Senses` is the only place that looks at things of others, and it takes only

@@ -5,6 +5,7 @@
 //! split. Antarctica is left out.
 
 use super::places;
+use super::states::{self, State};
 use super::terrain::{layers, ridges, smooth};
 use bevy::math::{Vec2, Vec3, vec2, vec3};
 use std::f32::consts::{PI, TAU};
@@ -40,15 +41,12 @@ fn on_map(line: Line, size: Vec2) -> Vec<Vec2> {
     line.iter().map(|p| project(*p, size)).collect()
 }
 
-/// Name, longitude and latitude of a place where one can begin, and the land it lies on.
-pub type Start = (&'static str, f32, f32, u8);
-
-/// Where so many players begin, in the order of the seats.
-pub fn starts(count: usize) -> Vec<Start> {
-    let mut list = STARTS[..count.min(STARTS.len())].to_vec();
+/// The states where so many players begin, in the order of the seats.
+pub fn starts(count: usize) -> Vec<State> {
+    let mut list = states::ALL[..count.min(states::ALL.len())].to_vec();
     if count > 8 {
         // From the west to the east, so that a team has a part of the world.
-        list.sort_by(|a, b| a.1.total_cmp(&b.1));
+        list.sort_by(|a, b| a.lon.total_cmp(&b.lon));
         list = places::dealt(&list);
     }
     list
@@ -57,7 +55,7 @@ pub fn starts(count: usize) -> Vec<Start> {
 /// The bases on a map of this size.
 pub fn seats(size: Vec2, count: usize) -> Vec<Vec2> {
     let starts = starts(count).into_iter();
-    starts.map(|s| project((s.1, s.2), size)).collect()
+    starts.map(|s| project((s.lon, s.lat), size)).collect()
 }
 
 /// Players that find room on a map of this size.
@@ -935,81 +933,6 @@ const RIVERS: &[Line] = &[
     &[
         (139.2, -35.6), (140.8, -34.0), (144.0, -35.4),
     ],
-];
-
-/// Which land one can walk on from a place where people begin.
-pub const AMERICA: u8 = 0;
-pub const OLD_WORLD: u8 = 1;
-pub const AUSTRALIA: u8 = 2;
-
-/// Where one can begin: the first eight are the seats of up to eight players, in their order. The more play, the more
-/// of the list is used.
-#[rustfmt::skip]
-const STARTS: [Start; 64] = [
-    ("United States", -97.0, 39.5, AMERICA),
-    ("Brazil", -53.0, -12.0, AMERICA),
-    ("Western Europe", 9.5, 50.5, OLD_WORLD),
-    ("Central Africa", 22.0, 7.5, OLD_WORLD),
-    ("Russia", 38.0, 53.5, OLD_WORLD),
-    ("China", 113.5, 33.2, OLD_WORLD),
-    ("India", 78.5, 21.5, OLD_WORLD),
-    ("Australia", 143.5, -29.0, AUSTRALIA),
-    ("Argentina", -63.0, -33.0, AMERICA),
-    ("Egypt", 29.0, 27.0, OLD_WORLD),
-    ("Kazakhstan", 68.0, 48.0, OLD_WORLD),
-    ("Quebec", -72.0, 50.0, AMERICA),
-    ("South Africa", 25.0, -28.0, OLD_WORLD),
-    ("Iran", 55.0, 33.0, OLD_WORLD),
-    ("Central Siberia", 93.0, 58.0, OLD_WORLD),
-    ("Western Australia", 122.0, -26.0, AUSTRALIA),
-    ("California", -118.0, 37.0, AMERICA),
-    ("Peru", -75.0, -9.0, AMERICA),
-    ("Spain", -4.0, 40.0, OLD_WORLD),
-    ("Mali", -5.0, 17.0, OLD_WORLD),
-    ("Turkey", 34.0, 39.5, OLD_WORLD),
-    ("Manchuria", 125.0, 46.0, OLD_WORLD),
-    ("Indochina", 103.0, 16.0, OLD_WORLD),
-    ("British Columbia", -122.0, 54.0, AMERICA),
-    ("Mexico", -102.0, 22.0, AMERICA),
-    ("Ethiopia", 40.0, 8.0, OLD_WORLD),
-    ("Scandinavia", 15.0, 62.0, OLD_WORLD),
-    ("Angola", 17.0, -12.0, OLD_WORLD),
-    ("West Siberia", 73.0, 60.0, OLD_WORLD),
-    ("Mongolia", 103.0, 46.0, OLD_WORLD),
-    ("Arabia", 46.0, 23.0, OLD_WORLD),
-    ("New York", -77.0, 41.5, AMERICA),
-    ("Manitoba", -99.0, 54.0, AMERICA),
-    ("Colombia", -73.0, 5.0, AMERICA),
-    ("Algeria", 4.0, 30.0, OLD_WORLD),
-    ("Balkans", 21.0, 44.0, OLD_WORLD),
-    ("Urals", 57.0, 57.0, OLD_WORLD),
-    ("Yakutia", 125.0, 63.0, OLD_WORLD),
-    ("Pakistan", 67.0, 29.0, OLD_WORLD),
-    ("Texas", -100.0, 31.0, AMERICA),
-    ("Sao Paulo", -48.5, -20.0, AMERICA),
-    ("Bahia", -42.0, -9.0, AMERICA),
-    ("Sudan", 31.0, 15.0, OLD_WORLD),
-    ("Zambia", 29.0, -13.0, OLD_WORLD),
-    ("Sichuan", 104.0, 31.0, OLD_WORLD),
-    ("Sinkiang", 85.0, 41.0, OLD_WORLD),
-    ("Alaska", -152.0, 64.0, AMERICA),
-    ("Georgia", -85.0, 33.0, AMERICA),
-    ("Bolivia", -64.0, -17.0, AMERICA),
-    ("Guatemala", -90.4, 15.4, AMERICA),
-    ("Morocco", -6.0, 32.5, OLD_WORLD),
-    ("Nigeria", 7.0, 9.0, OLD_WORLD),
-    ("Ukraine", 31.0, 48.5, OLD_WORLD),
-    ("Baikal", 107.0, 53.0, OLD_WORLD),
-    ("Kenya", 37.0, -2.0, OLD_WORLD),
-    ("Ontario", -86.0, 50.5, AMERICA),
-    ("Northwest Territories", -118.0, 63.0, AMERICA),
-    ("Rocky Mountains", -108.0, 41.0, AMERICA),
-    ("Patagonia", -69.0, -43.0, AMERICA),
-    ("Paraguay", -57.0, -25.0, AMERICA),
-    ("Libya", 17.0, 28.0, OLD_WORLD),
-    ("Congo", 22.0, -3.0, OLD_WORLD),
-    ("Poland", 21.0, 52.0, OLD_WORLD),
-    ("Senegal", -13.0, 14.0, OLD_WORLD),
 ];
 
 /// Cities, the largest first.

@@ -125,6 +125,12 @@ impl Mind {
         } else if self.production.sketch.is_some() {
             self.draw(view, orders);
         }
+        if let Some(quota) = self.envoy.quota(view.rules.limit(owner as usize))
+            && self.senses.men.iter().filter(|m| m.kind.fights()).count() >= quota
+            && !self.war.alarmed
+        {
+            return;
+        }
         let first = self.economy.army_first(self.army_share());
         // Those who wait for a ship are no use until it is there.
         let mut spare = side.money as f32 - self.fare(view);

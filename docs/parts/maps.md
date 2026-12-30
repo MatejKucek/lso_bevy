@@ -38,7 +38,7 @@ the least size that has room, and one that is made smaller again keeps only as m
   the north-east, two seas with small islands, and one bridge of land in the middle. Both halves are the same, turned
   around, so nobody has the better one.
 - "world" is the Earth: outlines, ranges, plateaus, deserts, 22 rivers with fords, straits that stay open for ships,
-  narrow land that stays dry, passes through the mountains, and the cities that find room. Its 64 places have names.
+  narrow land that stays dry, passes through the mountains, and the cities that find room. Its 64 places are states ([world](world.md)).
   One can walk between those on the same continent; whoever has the ocean within 2.2 km begins with a harbour.
 - Four climates, temperate, desert, northern and volcanic, change the ground, the height of the snow, the forests and
   the dunes. They can be chosen on every map but the Earth, which has its own from place to place.

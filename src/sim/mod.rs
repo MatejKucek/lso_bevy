@@ -46,6 +46,7 @@ pub mod ships;
 pub mod showcase;
 pub mod sight;
 pub mod smoke;
+pub mod states;
 pub mod terrain;
 pub mod transport;
 pub mod travel;

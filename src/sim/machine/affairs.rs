@@ -108,7 +108,10 @@ pub fn weight(kind: BuildingKind) -> f32 {
 impl Mind {
     /// Plans the next thing to research when nothing is planned.
     pub fn study(&mut self, view: &View, orders: &mut Orders) {
-        self.talk(view, orders);
+        match &view.regards {
+            Some(regards) => self.negotiate(view, regards, orders),
+            None => self.talk(view, orders),
+        }
         let nation = &view.nations.side[self.owner as usize];
         if nation.labs == 0 || nation.active.is_some() || !nation.queue.is_empty() {
             return;
@@ -332,9 +335,14 @@ impl Mind {
     pub fn guards(&self, view: &View) -> Vec<(f32, BuildingKind)> {
         use BuildingKind::*;
         let mut list = Vec::new();
-        let minutes = self.minutes();
+        let mut minutes = self.minutes();
         let have = |kind| self.senses.have(kind) as f32;
-        let walls = self.traits.walls;
+        let mut walls = self.traits.walls;
+        if view.regards.is_some() {
+            // The worse it stands with a neighbour, the more it wants between them.
+            walls *= 0.5 + 1.3 * self.envoy.heat;
+            minutes *= 0.6 + 0.4 * self.envoy.heat;
+        }
         let flies = self.senses.foes.iter().any(|f| f.kind.flies());
         // They stop rockets as well, which everybody has sooner or later.
         let sky = if minutes < 4.0 && !flies {

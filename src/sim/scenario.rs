@@ -4,14 +4,16 @@ use super::base::{self, Rules};
 use super::buildings::BuildingKind;
 use super::economy::Economy;
 use super::maps::Style;
+use super::nation::{Nations, regard::Regards};
 use super::orders::{Command, Ordered};
 use super::outcome::{Level, Outcome, Seat, Setup};
 use super::pit::{Pit, Pits};
 use super::travel::{Mode, Order, Route};
 use super::units::{Chassis, UnitKind};
 use super::vision::Vision;
+use super::works::barter::Barter;
 use super::{
-    Land, Relations, Sea, Settings, Sim, airfield, city, course, earth, orders, places,
+    Land, Owners, Relations, Sea, Settings, Sim, airfield, city, course, earth, orders, places,
     terrain::Terrain, transport,
 };
 use crate::nav::{CHUNK, Nav, NavMap};
@@ -245,7 +247,16 @@ fn match_of(setup: Setup, settings: Settings) -> Sim {
     }
     sim.install(|world| {
         world.insert_resource(setup.relations());
-        world.resource_mut::<Outcome>().counts = true;
+        let mut outcome = world.resource_mut::<Outcome>();
+        (outcome.counts, outcome.endless) = (true, setup.world);
+        if setup.world {
+            let people = |o: &usize| setup.seats[*o] == Seat::Player;
+            let people = owners.iter().filter(|o| people(o));
+            let people = people.fold(0 as Owners, |bits, o| bits | 1 << o);
+            world.resource_mut::<Nations>().deaf = !people;
+            world.insert_resource(Regards::new(&setup));
+            world.insert_resource(Barter::default());
+        }
         let seats = setup.map.seats(setup.seed);
         if seats.len() > 8 {
             world.resource_mut::<Rules>().seats = seats;
@@ -301,8 +312,16 @@ fn match_of(setup: Setup, settings: Settings) -> Sim {
                 home,
                 !tight && front.dot(vec2(1.0, -1.0)) < 0.0,
             );
-            world.resource_mut::<Economy>().side[owner].money = f64::from(setup.money);
-            army(world, owner as u8, home + front * 230.0, front, 80, None);
+            let side = &mut world.resource_mut::<Economy>().side[owner];
+            side.money = f64::from(setup.money);
+            let mut men = 80;
+            if let Some(state) = setup.state(owner) {
+                let start = state.tier.start();
+                (side.money, side.people, men) = (start.money, start.people, start.army);
+                let mut rules = world.resource_mut::<Rules>();
+                (rules.limit[owner], rules.wealth[owner]) = (start.limit, start.wealth);
+            }
+            army(world, owner as u8, home + front * 230.0, front, men, None);
             if let Some((port, fleet)) = ports.iter().find(|p| p.0.owner as usize == owner) {
                 harbour(world, port, fleet.as_ref());
             }

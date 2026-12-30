@@ -19,6 +19,8 @@ use std::sync::OnceLock;
 /// Minute from which on it digs in, and up to which it waits until it knows where the enemy is.
 const FROM: f32 = 5.0;
 const WAITS: f32 = 8.0;
+/// In the world: how much of a danger somebody has to be.
+const DIGS: f32 = 0.2;
 /// Ticks between two looks, and those a line stays before it is drawn anew on another side.
 const LOOKS: u32 = (6.0 * TICKS) as u32;
 const STAYS: u32 = (180.0 * TICKS) as u32;
@@ -132,7 +134,11 @@ impl Mind {
             return;
         }
         let minutes = self.minutes();
-        let knows = !self.senses.marks.is_empty() || minutes > WAITS;
+        let mut knows = !self.senses.marks.is_empty() || minutes > WAITS;
+        if view.regards.is_some() {
+            // Everybody knows where the others live, but whoever has no reason to fear them does not dig.
+            knows = self.envoy.heat > DIGS;
+        }
         if tick < self.forts.due || minutes < FROM || !knows {
             return;
         }

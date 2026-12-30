@@ -15,6 +15,7 @@
 | Ready-made units, the first row of production | `src/game/presets.rs` | — |
 | Unit designer, for the row of own units | `src/game/designer.rs` | — |
 | Pictures of units, painted on a thread of their own | `src/render/portrait.rs`, `src/game/gallery.rs` | — |
+| Choosing a state of the world, and dealing with the others | `src/game/atlas.rs`, `world.rs` | — |
 | First screen, menu, settings, end with table and graph | `src/game/menu.rs` | `FrontEnd/*`, `MatchMenuController` |
 
 - Units are ordered in two steps: a letter takes one (`Q`…`T` ready-made, `A`…`G` own, each with Shift for the

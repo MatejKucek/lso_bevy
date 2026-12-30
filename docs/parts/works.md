@@ -40,6 +40,7 @@ Code: `src/sim/works/` (rules), `src/game/works.rs` (mouse, market sheet, buildi
   come back to the usual ones; a fee of 10 % (5 % at a trade depot). A truck comes from the nearest edge of the map (from 3 km away, if that is farther), unloads or loads 20 at the store and
   leaves again; who shoots it has the damage done. Stores can buy up to one level and sell above another by
   themselves.
+  Among the states of the world they trade with each other instead ([world](world.md)).
 - **Side by side**: buildings with less than 22 m between them hand goods to each other without workers.
 - **Level ground**: workers take a rectangle (16 to 400 m) to the height at which it was begun. Every building
   levels the ground under it when it is placed; steeper than 30° is refused.

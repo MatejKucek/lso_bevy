@@ -8,6 +8,7 @@ use crate::sim::buildings::BuildingKind;
 use crate::sim::nation::perks::Stat;
 use crate::sim::orders::Command;
 use crate::sim::units::{Chassis, Good, Goods, TICKS, UnitKind};
+use crate::sim::works::barter::{Barter, LEAST};
 use crate::sim::works::{Job, market, near};
 use bevy::math::Vec2;
 use bevy::prelude::Entity;
@@ -67,7 +68,11 @@ impl Mind {
     pub fn army_share(&self) -> f32 {
         let [early, late] = self.traits.army;
         let grown = ((self.minutes() - 2.0) / 6.0).clamp(0.0, 1.0);
-        let share = early + (late - early) * grown;
+        let mut share = early + (late - early) * grown;
+        if let Some(heat) = self.envoy.calm() {
+            // In the world there is a peace to live in as long as nobody near is a danger.
+            share *= 0.35 + 0.65 * heat;
+        }
         // Whoever is attacked needs guns before anything else.
         if self.war.alarmed {
             share.max(0.8)
@@ -115,6 +120,11 @@ impl Mind {
         }
         let owner = self.owner;
         let side = &view.sides.side[owner as usize];
+        if let Some(barter) = &view.barter {
+            self.economy.open = true;
+            self.barter(barter, view.market.price, side.money as f32, orders);
+            return;
+        }
         let (price, runs) = (view.market.price, &view.market.runs);
         // So few at once that the price stays where it is.
         let wants = 14.0 + 10.0 * self.minutes().min(5.0);
@@ -181,6 +191,36 @@ impl Mind {
                 building: Some(store),
                 good,
                 buy,
+            }));
+        }
+    }
+
+    /// In the world it tells the others what it wants of each good, and what it can spare.
+    fn barter(&self, barter: &Barter, price: [i32; 4], money: f32, orders: &mut Orders) {
+        let (stock, owed) = (self.in_stores(), self.owed());
+        let mut takes = [0; 3];
+        for (_, more) in self.stores() {
+            (0..3).for_each(|g| takes[g] += more[g]);
+        }
+        for good in Good::ALL {
+            let g = good as usize;
+            let there = stock[g] + barter.coming(self.owner, good);
+            // The dearer it is, the less it lays in, and the more it gives away.
+            let dear = price[g] as f32 / USUAL[g];
+            let plenty = (money / 500.0).clamp(0.0, 3.0) / dear;
+            let wants = owed[g] + (takes[g] as f32 * plenty) as i32 + [40, 40, 20][g];
+            let keeps = owed[g] + takes[g] * 2 + ([160.0, 120.0, 60.0][g] / dear) as i32;
+            let amount = if there < wants && money > 150.0 {
+                (wants - there).max(LEAST)
+            } else if stock[g] > keeps + LEAST {
+                keeps - stock[g]
+            } else {
+                0
+            };
+            orders.push(Command::Works(Job::Want {
+                owner: self.owner,
+                good,
+                amount,
             }));
         }
     }
@@ -500,11 +540,25 @@ impl Mind {
             Enlistment,
             next(0.5 * gift * power(Stat::People), have(Enlistment)) * head,
         ));
+        // In the world everybody makes more of what his state is known for, and nothing that nobody wants to have.
+        let trade = view.regards.as_ref().map(|r| {
+            let sells = r.state(owner).map(|s| s.sells());
+            [0, 1, 2].map(|g| {
+                let known = sells == Some(Good::ALL[g]);
+                (known, view.market.price[g] as f32 / USUAL[g])
+            })
+        });
         // The market takes only so much oil before it gets cheap.
         let wells = have(Refinery);
-        let sold = if self.cut_off() { 0 } else { 9 };
+        let sold = match trade {
+            _ if self.cut_off() => 0,
+            Some([_, (true, ratio), _]) if ratio > 0.8 => 9,
+            Some([_, (_, ratio), _]) if ratio < 1.3 => 0,
+            _ => 9,
+        };
         let needed = 1 + have(VehicleFactory) / 3 + 2 * have(AerialFactory);
-        let oil = 0.5 * power(Stat::Oil) * USUAL[1] * 0.85;
+        let ratio = trade.map_or(1.0, |t| t[1].1);
+        let oil = 0.5 * power(Stat::Oil) * USUAL[1] * 0.85 * ratio;
         if wells < needed.max(sold) {
             list.extend(pays(Refinery, oil * (1.0 - 0.07 * wells as f32)));
         }
@@ -516,14 +570,21 @@ impl Mind {
             list.push((0.02, SteelMill));
         }
         // Chips are what everything good is made of.
-        let chips = 0.1 * power(Stat::Chips) * (USUAL[2] - USUAL[0]);
+        let gain = match trade {
+            Some([steel, _, chips]) => {
+                (USUAL[2] * chips.1 - USUAL[0] * steel.1).max(USUAL[2] - USUAL[0])
+            }
+            None => USUAL[2] - USUAL[0],
+        };
+        let chips = 0.1 * power(Stat::Chips) * gain;
         let lines = 1 + have(VehicleFactory) / 2 + have(AerialFactory) / 2;
         let scarce = if stock[2] < 20 { 3.0 } else { 1.0 };
-        // Nobody sells it any.
-        let more = if self.cut_off() && stock[2] < 60 {
-            6
-        } else {
-            0
+        // Nobody sells it any, or others wait for them.
+        let more = match trade {
+            _ if self.cut_off() && stock[2] < 60 => 6,
+            Some([.., (true, ratio)]) if ratio > 0.8 => 6,
+            Some([.., (_, ratio)]) if ratio > 1.5 => 3,
+            _ => 0,
         };
         if have(ChipFactory) < lines.min(6) + more {
             list.extend(pays(ChipFactory, chips * 2.5 * scarce));
@@ -595,7 +656,11 @@ impl Mind {
             }
         }
         list.extend(self.guards(view));
-        let labs = [2.5, 6.0, 10.0].iter().filter(|m| minutes > **m).count() as i32;
+        let mut labs = [2.5, 6.0, 10.0].iter().filter(|m| minutes > **m).count() as i32;
+        if view.regards.is_some() {
+            // There is time to learn something.
+            labs += [8.0, 15.0].iter().filter(|m| minutes > **m).count() as i32;
+        }
         if have(ResearchLab) < labs {
             list.push((0.012, ResearchLab));
         }
