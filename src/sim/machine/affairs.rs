@@ -89,7 +89,7 @@ const OVERRUN: f32 = 5.0;
 const REMNANT: f32 = 250.0;
 
 /// How it goes for a side.
-#[derive(Default)]
+#[derive(Default, serde::Serialize)]
 pub struct Fate {
     /// The most buildings it has ever had.
     most: usize,

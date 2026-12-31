@@ -10,7 +10,7 @@ use bevy::math::Vec2;
 use bevy::prelude::*;
 use std::sync::Arc;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct Front {
     pub owner: u8,
     /// The group that holds it, whose new units take part.
@@ -30,7 +30,7 @@ pub struct Front {
     changed: bool,
 }
 
-#[derive(Resource, Default, Clone)]
+#[derive(Resource, Default, Clone, serde::Serialize)]
 pub struct Fronts {
     pub all: Vec<Front>,
 }

@@ -48,7 +48,7 @@ use territory::Territory;
 use trench::Trenches;
 
 /// How a building is run, and what has happened to it.
-#[derive(Clone, Copy, Default, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq, serde::Serialize)]
 pub struct Care {
     /// Tick in which it was last hit.
     pub hurt: u32,
@@ -82,7 +82,7 @@ impl Building {
 }
 
 /// What a player can order besides moving, fighting and plain buildings.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub enum Job {
     /// A road through all these places.
     Road { owner: u8, through: Vec<Vec2> },
@@ -154,7 +154,7 @@ pub enum Job {
     Leave { owner: u8, building: Entity },
 }
 
-#[derive(Resource, Default)]
+#[derive(Resource, Default, serde::Serialize)]
 pub struct Jobs(pub Vec<Job>);
 
 /// All of this, for the picture.

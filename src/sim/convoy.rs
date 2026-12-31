@@ -49,7 +49,7 @@ const HANDLE: u16 = 30;
 const TRIES: u8 = 5;
 
 /// What is spent on having goods brought to a building, or taken away from one that makes them.
-#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Rides {
     /// When there is enough for it to be worth the fee, or somebody has waited for long.
     #[default]
@@ -84,7 +84,7 @@ impl Rides {
 }
 
 /// Why goods that are wanted somewhere do not come.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize)]
 pub enum Why {
     /// Nobody has any to give, or there is no way.
     Nobody,
@@ -101,7 +101,7 @@ pub enum Why {
 }
 
 /// Goods that wait.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize)]
 pub struct Held {
     pub owner: u8,
     /// Where they are wanted, or the producer that wants to get rid of them.
@@ -113,7 +113,7 @@ pub struct Held {
 }
 
 /// A place where a side has lost a convoy.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize)]
 pub struct Grave {
     pub owner: u8,
     pub at: Vec2,
@@ -121,7 +121,7 @@ pub struct Grave {
 }
 
 /// A way on which nothing goes.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize)]
 pub struct Shut {
     pub from: Entity,
     pub to: Entity,
@@ -131,7 +131,7 @@ pub struct Shut {
 }
 
 /// Goods on their way.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize)]
 pub struct Convoy {
     pub owner: u8,
     pub good: Good,
@@ -151,7 +151,7 @@ pub struct Convoy {
 }
 
 /// What has become of the convoys of one side since the start.
-#[derive(Clone, Copy, Default, Debug)]
+#[derive(Clone, Copy, Default, Debug, serde::Serialize)]
 pub struct Tally {
     pub trips: u32,
     pub fees: f64,
@@ -164,7 +164,7 @@ pub struct Tally {
     pub unpaid: u32,
 }
 
-#[derive(Resource, Clone)]
+#[derive(Resource, Clone, serde::Serialize)]
 pub struct Convoys {
     /// Who has them.
     pub on: Each<bool>,

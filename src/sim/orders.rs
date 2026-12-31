@@ -36,7 +36,7 @@ use bevy::math::Vec2;
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub enum Command {
     /// Sends the units to `goal`, in a block that faces the way they go.
     Go {
@@ -229,7 +229,7 @@ impl Command {
     }
 }
 
-#[derive(Resource, Default)]
+#[derive(Resource, Default, serde::Serialize)]
 pub struct Inbox(pub Vec<Command>);
 
 /// What it takes to send units somewhere.

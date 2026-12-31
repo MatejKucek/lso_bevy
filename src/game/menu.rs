@@ -21,6 +21,7 @@ use crate::sim::maps;
 use crate::sim::orders::Command;
 use crate::sim::outcome::{self, Character, Level, Seat, Setup};
 use crate::sim::places;
+use crate::sim::record;
 use crate::sim::relief;
 use crate::sim::runner::{self, Runner};
 use crate::sim::scenario::Dice;
@@ -1102,7 +1103,7 @@ fn begin(coming: &mut Coming, scenario: Scenario) {
     let (ready, wait) = channel();
     std::thread::spawn(move || {
         // Nobody waits any more if the game has been closed meanwhile.
-        ready.send(scenario.start(Settings::default())).ok();
+        ready.send(record::start(scenario, Settings::default())).ok();
     });
     coming.0 = Some(Mutex::new(wait));
 }

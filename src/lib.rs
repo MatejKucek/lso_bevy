@@ -6,4 +6,5 @@ pub mod game;
 pub mod matches;
 pub mod nav;
 pub mod render;
+pub mod replay;
 pub mod sim;

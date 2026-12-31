@@ -53,7 +53,7 @@ const AHEAD: [f32; 2] = [230.0, 480.0];
 const BEHIND: f32 = 220.0;
 const LED: usize = 8;
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize)]
 pub enum Plan {
     /// On its way to a place of the enemy, or fighting there.
     Attack,
@@ -67,6 +67,7 @@ pub enum Plan {
 }
 
 /// A place where an enemy may live.
+#[derive(serde::Serialize)]
 struct Guess {
     at: Vec2,
     /// Looks at it in a row in which nothing stood there; with two of them it is ruled out for a while.
@@ -78,6 +79,7 @@ struct Guess {
 }
 
 /// Units that have left together.
+#[derive(serde::Serialize)]
 pub struct Squad {
     pub number: u8,
     pub units: Vec<Entity>,
@@ -89,7 +91,7 @@ pub struct Squad {
     pub(super) across: bool,
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize)]
 pub struct Planner {
     /// Somebody is at the base, and where.
     pub alarmed: bool,
@@ -117,6 +119,7 @@ pub struct Planner {
     /// How it would end if those who are free attacked now.
     odds: f32,
     /// Everybody who is in a squad, looks around, crosses the sea, is about to jump or sits in a trench.
+    #[serde(serialize_with = "crate::sim::sums::sorted")]
     pub(super) taken: EntityHashSet,
 }
 

@@ -34,7 +34,7 @@ use powers::Powers;
 use regard::{Ask, Regards};
 use relations::{Offer, Pact, Stance};
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Job {
     /// Researches this when its turn comes, and before it whatever it needs.
     Research { owner: u8, perk: Perk },
@@ -64,11 +64,11 @@ pub enum Job {
     Reply { owner: u8, by: u8, yes: bool },
 }
 
-#[derive(Resource, Default)]
+#[derive(Resource, Default, serde::Serialize)]
 pub struct Jobs(pub Vec<Job>);
 
 /// Science of a side, and what it has made of it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct Nation {
     pub science: f32,
     /// Per second, from the labs that have chips; and how many labs there are.
@@ -138,7 +138,7 @@ impl Nation {
 }
 
 /// Something the players want to know.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize)]
 pub enum News {
     Researched(Perk),
     War {
@@ -213,7 +213,7 @@ pub enum News {
 /// News that are kept.
 const PAPERS: usize = 32;
 
-#[derive(Resource, Clone, Default)]
+#[derive(Resource, Clone, Default, serde::Serialize)]
 pub struct Nations {
     pub side: super::Each<Nation>,
     /// Offers without an answer.

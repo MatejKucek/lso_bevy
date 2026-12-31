@@ -53,8 +53,38 @@ pub struct Terrain {
     pub riches: Arc<Riches>,
 }
 
+/// Heights of each piece, and those before anybody dug if they are others.
+#[derive(serde::Serialize)]
+struct Pieces<'a>(
+    #[serde(serialize_with = "super::sums::many")] Vec<(&'a [f32], Option<&'a [f32]>)>,
+);
+
+impl serde::Serialize for Terrain {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        // What is not looked at follows from the rest.
+        let Self {
+            steps,
+            across: _,
+            groups_across: _,
+            groups,
+            flat,
+            cover,
+            riches,
+        } = self;
+        let pieces = groups.iter();
+        let pieces = pieces.flat_map(|g| g.heights.iter().zip(&g.natural));
+        // Most of the land is as it was made, and shares both.
+        let pieces = pieces.map(|(now, natural)| {
+            let dug = !Arc::ptr_eq(now, natural) && now != natural;
+            (&now[..], dug.then_some(&natural[..]))
+        });
+        let pieces = Pieces(pieces.collect());
+        (steps, flat, pieces, cover, riches).serialize(to)
+    }
+}
+
 /// What grows on the land; only the picture shows it.
-#[derive(Default)]
+#[derive(Default, serde::Serialize)]
 pub struct Cover {
     /// Cells of `COVER` metres along each side, and how dense the forest is in each.
     pub across: IVec2,

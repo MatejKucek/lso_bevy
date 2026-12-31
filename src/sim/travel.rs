@@ -13,7 +13,7 @@ use bevy::math::Vec2;
 use bevy::prelude::*;
 use rayon::prelude::*;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Mode {
     /// On the way, whatever happens.
     Move,
@@ -24,7 +24,7 @@ pub enum Mode {
 }
 
 /// Where the unit has been told to be. It keeps this after it has arrived.
-#[derive(Component, Clone, Copy)]
+#[derive(Component, Clone, Copy, serde::Serialize)]
 pub struct Order {
     pub mode: Mode,
     pub goal: Vec2,
@@ -33,7 +33,7 @@ pub struct Order {
     pub reach: f32,
 }
 
-#[derive(Component, Clone, Copy)]
+#[derive(Component, Clone, Copy, serde::Serialize)]
 pub struct Route {
     pub path: Slot,
     pub flow: Slot,

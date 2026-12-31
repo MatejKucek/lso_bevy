@@ -18,7 +18,7 @@ pub enum Stance {
     Allied,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Pact {
     Peace,
     Alliance,
@@ -33,7 +33,7 @@ impl Pact {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize)]
 pub struct Offer {
     pub by: u8,
     pub to: u8,

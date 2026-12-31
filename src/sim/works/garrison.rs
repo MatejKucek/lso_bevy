@@ -9,7 +9,7 @@ use bevy::math::Vec2;
 use bevy::prelude::*;
 
 /// What protects a unit.
-#[derive(Component, Clone, Copy, Default)]
+#[derive(Component, Clone, Copy, Default, serde::Serialize)]
 pub struct Shelter {
     /// In a bunker, where nobody can hit or push it.
     pub inside: bool,
@@ -30,6 +30,7 @@ impl Shelter {
 
 pub const ROOM: usize = 8;
 
+#[derive(serde::Serialize)]
 struct Guest {
     unit: Entity,
     post: Entity,
@@ -41,7 +42,7 @@ struct Guest {
 }
 
 /// Everybody who is in a bunker or on his way into one.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, serde::Serialize)]
 pub struct Posts(Vec<Guest>);
 
 fn place(b: &Building, slot: u8) -> Vec2 {

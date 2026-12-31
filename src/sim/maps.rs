@@ -41,7 +41,7 @@ pub enum Style {
 }
 
 /// What the ground is like and what grows on it.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub enum Clime {
     #[default]
     Temperate,
@@ -223,7 +223,7 @@ pub const LIST: [Map; 15] = [
 pub const SIZES: [i32; 7] = [2, 4, 8, 16, 32, 64, 128];
 
 /// A map as it is to be made.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Choice {
     /// Place in `LIST`.
     pub map: usize,

@@ -48,6 +48,30 @@ pub struct Chunk {
     solid: bool,
 }
 
+impl serde::Serialize for Chunk {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        let Self {
+            detail,
+            labels,
+            road,
+            gate,
+            solid,
+        } = self;
+        let detail = detail.as_ref().map(|d| {
+            let Detail { blocked, label } = &**d;
+            let label = match label {
+                Labels::One => Vec::new(),
+                Labels::Few(all) => all.iter().map(|l| u16::from(*l)).collect(),
+                Labels::Many(all) => all.to_vec(),
+            };
+            (&blocked[..], label)
+        });
+        let road = road.as_ref().map(|r| &r[..]);
+        let gate = gate.as_ref().map(|g| &g[..]);
+        (detail, labels, road, gate, solid).serialize(to)
+    }
+}
+
 struct Detail {
     blocked: Bits,
     label: Labels,
@@ -182,7 +206,7 @@ pub fn get(bits: &Bits, cell: usize) -> bool {
 }
 
 /// An opening between chunk `a` and the next one to the right or below, `b`.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize)]
 pub struct Portal {
     pub a: u32,
     pub b: u32,
@@ -204,7 +228,7 @@ const BLOCK: i32 = 16;
 const PER_BLOCK: usize = (BLOCK * BLOCK) as usize;
 
 /// The chunks of a block, row by row. Those beyond the edge of the map are closed.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize)]
 struct Block {
     chunk: Vec<Arc<Chunk>>,
     paved: u32,
@@ -223,13 +247,17 @@ impl Block {
 }
 
 /// The openings of a block and what hangs together within it.
+#[derive(serde::Serialize)]
 struct Links {
     /// To the right and lower neighbours of its chunks, chunk by chunk. Those of chunk `c` that lead to the right are
     /// `start[c]..down[c]`, and those that lead down `down[c]..start[c + 1]`.
     portals: Vec<Portal>,
+    #[serde(skip)]
     start: [u32; PER_BLOCK + 1],
+    #[serde(skip)]
     down: [u32; PER_BLOCK],
     /// Areas that hang together without leaving the block, by chunk and label.
+    #[serde(skip)]
     label_start: [u32; PER_BLOCK + 1],
     area: Vec<u32>,
     areas: u32,
@@ -238,12 +266,15 @@ struct Links {
 /// An area of a block that hangs together with one of another block.
 type Door = (u32, u32, u32);
 
+#[derive(serde::Serialize)]
 pub struct NavMap {
     /// Chunks in each direction.
     pub chunks: IVec2,
     /// Blocks from left to right.
     across: i32,
+    #[serde(serialize_with = "crate::sim::sums::many")]
     block: Vec<Arc<Block>>,
+    #[serde(serialize_with = "crate::sim::sums::many")]
     links: Vec<Arc<Links>>,
     /// How the areas of each block hang together with those to its right and below: own area, block, area there.
     doors: Vec<Arc<[Door]>>,
@@ -251,6 +282,7 @@ pub struct NavMap {
     portal_start: Vec<u32>,
     area_start: Vec<u32>,
     /// Areas of the whole map that hang together.
+    #[serde(serialize_with = "crate::sim::sums::many")]
     region: Vec<u32>,
     /// Cells with a road, and whether there is any gate.
     pub paved: u32,
@@ -913,7 +945,7 @@ fn openings(
 }
 
 /// Outline of something that blocks the ground.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub enum Shape {
     Circle {
         middle: Vec2,

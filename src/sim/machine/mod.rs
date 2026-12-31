@@ -99,6 +99,7 @@ type Seenable = (
 );
 
 /// What one side thinks.
+#[derive(serde::Serialize)]
 pub struct Mind {
     pub owner: u8,
     pub traits: Traits,
@@ -164,7 +165,7 @@ impl Mind {
     }
 }
 
-#[derive(Resource, Default)]
+#[derive(Resource, Default, serde::Serialize)]
 pub struct Machine {
     pub minds: super::Each<Option<Box<Mind>>>,
 }

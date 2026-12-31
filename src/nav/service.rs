@@ -4,9 +4,11 @@
 use super::flow::{self, Flow, Side, Target};
 use super::grid::{CHUNK, NavMap};
 use super::path::{self, Step};
+use crate::sim::sums::of;
 use bevy::math::{IVec2, Vec2};
 use bevy::platform::collections::HashMap;
 use bevy::prelude::Resource;
+use rayon::prelude::*;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::hash::Hash;
@@ -24,6 +26,13 @@ pub struct Slot {
     turn: u32,
 }
 
+/// Only the place in a table: the way itself is looked at there.
+impl serde::Serialize for Slot {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        to.serialize_bool(*self == NONE)
+    }
+}
+
 pub const NONE: Slot = Slot {
     index: u32::MAX,
     turn: 0,
@@ -34,7 +43,7 @@ const KEEP_FLOWS: usize = 6144;
 const KEEP_PATHS: usize = 16384;
 const IDLE_TICKS: u32 = 100;
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
 pub struct PathKey {
     pub from: (u32, u16),
     pub to: (u32, u16),
@@ -42,7 +51,7 @@ pub struct PathKey {
     pub near: IVec2,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, serde::Serialize)]
 pub struct FlowKey {
     pub chunk: u32,
     pub target: Target,
@@ -154,6 +163,31 @@ impl<K: Copy + Eq + Hash, T> Store<K, T> {
     }
 }
 
+impl<K: serde::Serialize + Sync, T: Sync> Store<K, T> {
+    /// How many results there are, and a sum over them, whatever places they have.
+    fn sum<V: serde::Serialize>(&self, value: impl Fn(&T) -> V + Sync) -> (usize, u64) {
+        let sums = self.entries.par_iter().filter_map(|entry| {
+            // The turn only tells whether a slot is an old one.
+            let Entry {
+                key,
+                state,
+                used,
+                turn: _,
+                asked,
+                lo,
+                hi,
+            } = entry;
+            let state = match state {
+                State::Working => (0, None),
+                State::Ready(result) => (1, Some(value(result))),
+                State::Failed => (2, None),
+            };
+            Some(of(&(key.as_ref()?, state, used, asked, lo, hi)))
+        });
+        (self.of.len(), sums.reduce(|| 0, u64::wrapping_add))
+    }
+}
+
 enum Done {
     Path(Slot, Option<Vec<Step>>),
     Flow(Slot, Flow),
@@ -191,6 +225,31 @@ pub struct Nav {
 
 /// Changes that are remembered for the sake of searches that run meanwhile.
 const RECENT: usize = 512;
+
+impl serde::Serialize for Nav {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        let Self {
+            map,
+            paths,
+            flows,
+            threads: _,
+            pool: _,
+            repeatable: _,
+            // Empty between two ticks, because each waits for its own.
+            done: _,
+            waiting: _,
+            tick,
+            paths_made,
+            flows_made,
+            changes,
+            recent,
+        } = self;
+        let paths = paths.sum(|steps| steps.clone());
+        let flows = flows.sum(|flow| flow.dirs.to_vec());
+        let changes = (changes, recent);
+        (map, tick, paths, flows, paths_made, flows_made, changes).serialize(to)
+    }
+}
 
 impl Nav {
     pub fn new(map: NavMap, threads: usize, repeatable: bool) -> Self {

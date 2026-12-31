@@ -15,7 +15,7 @@ use bevy::math::Vec2;
 use bevy::prelude::*;
 use std::sync::Arc;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize)]
 pub enum Phase {
     /// The groups are on their way to the first place, or all there.
     Gathering,
@@ -25,7 +25,7 @@ pub enum Phase {
     Holding,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize)]
 pub enum Step {
     Gathering,
     Ready,
@@ -36,7 +36,7 @@ pub enum Step {
 }
 
 /// The arrow of one group.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize)]
 pub struct Arrow {
     pub group: u8,
     pub places: Arc<Vec<Vec2>>,
@@ -48,7 +48,7 @@ pub struct Arrow {
     until: u32,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize)]
 pub struct Operation {
     pub owner: u8,
     pub number: u8,
@@ -58,7 +58,7 @@ pub struct Operation {
     pub arrows: Vec<Arrow>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Job {
     /// The groups among these units get this arrow; if there is none, they become one.
     Draw {
@@ -97,7 +97,7 @@ impl Job {
     }
 }
 
-#[derive(Resource, Default, Clone)]
+#[derive(Resource, Default, Clone, serde::Serialize)]
 pub struct Operations {
     pub all: Vec<Operation>,
     /// What has been ordered since the last tick.

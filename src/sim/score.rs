@@ -27,7 +27,7 @@ pub struct Note {
 }
 
 /// One side since the start.
-#[derive(Clone, Copy, Default, PartialEq, Debug)]
+#[derive(Clone, Copy, Default, PartialEq, Debug, serde::Serialize)]
 pub struct Total {
     /// Units it was given or has made.
     pub made: u32,
@@ -41,13 +41,15 @@ pub struct Total {
     pub peak: f32,
 }
 
-#[derive(Resource, Clone, Default)]
+#[derive(Resource, Clone, Default, serde::Serialize)]
 pub struct Score {
     /// Shared with the picture, which only reads it.
+    #[serde(skip)]
     pub notes: Arc<Vec<[Note; OWNERS]>>,
     pub total: super::Each<Total>,
     ticks: u32,
     /// All that has been brought forth, at each note of the last minute.
+    #[serde(skip)]
     output: Vec<[f64; OWNERS]>,
 }
 

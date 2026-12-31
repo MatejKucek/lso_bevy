@@ -45,7 +45,7 @@ const EVERY: u32 = 20;
 const AT_ONCE: u8 = 8;
 
 /// A truck on its way.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize)]
 pub struct Run {
     pub owner: u8,
     pub good: Good,
@@ -65,7 +65,7 @@ pub struct Run {
     tries: u8,
 }
 
-#[derive(Resource, Clone)]
+#[derive(Resource, Clone, serde::Serialize)]
 pub struct Market {
     /// Money for one of each good, and for one person.
     pub price: [i32; 4],

@@ -16,7 +16,7 @@ use bevy::math::{IVec2, Vec2, Vec3, Vec3Swizzles, vec3};
 use bevy::prelude::*;
 
 /// A missile in the air that is worth shooting at.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize)]
 pub struct Threat {
     pub number: u32,
     pub at: Vec3,
@@ -31,7 +31,7 @@ pub struct Threat {
 }
 
 /// All of them at the start of the shooting, also sorted into cells of 256 m.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, serde::Serialize)]
 pub struct Threats {
     /// By number.
     pub all: Vec<Threat>,
@@ -165,7 +165,7 @@ pub fn catches(def: &WeaponDef, threat: &Threat) -> f32 {
 }
 
 /// What a unit has left against missiles. Times are the ticks at which something is ready again.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize)]
 pub struct Guards {
     flares: u8,
     /// When the last one was refilled.

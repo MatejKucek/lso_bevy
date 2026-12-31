@@ -18,7 +18,7 @@ use bevy::prelude::*;
 use std::collections::HashMap;
 
 /// Somebody who shall be taken somewhere.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize)]
 pub struct Ride {
     pub guest: Entity,
     pub owner: u8,
@@ -28,7 +28,7 @@ pub struct Ride {
     factory: Option<Entity>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize)]
 pub enum Leg {
     /// Waits until everybody is in.
     Loading,
@@ -37,7 +37,7 @@ pub enum Leg {
 }
 
 /// A carrier on its way for others.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize)]
 pub struct Trip {
     pub carrier: Entity,
     pub owner: u8,
@@ -54,14 +54,14 @@ pub struct Trip {
 }
 
 /// A carrier that stays at a factory.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize)]
 pub struct Crew {
     pub carrier: Entity,
     pub factory: Entity,
     pub owner: u8,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Job {
     /// These go there by transport.
     Go {
@@ -77,7 +77,7 @@ pub enum Job {
     },
 }
 
-#[derive(Resource, Default, Clone)]
+#[derive(Resource, Default, Clone, serde::Serialize)]
 pub struct Ferries {
     pub rides: Vec<Ride>,
     pub trips: Vec<Trip>,

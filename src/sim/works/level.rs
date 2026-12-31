@@ -22,7 +22,7 @@ const EVERY: u32 = 40;
 const RAMP: f32 = 0.5;
 
 /// A rectangle that is made level, for the picture.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize)]
 pub struct Area {
     pub owner: u8,
     pub min: Vec2,
@@ -31,6 +31,7 @@ pub struct Area {
     pub share: f32,
 }
 
+#[derive(serde::Serialize)]
 pub struct Level {
     /// Workers know it by this.
     pub id: u16,
@@ -46,7 +47,7 @@ pub struct Level {
     loose: f32,
 }
 
-#[derive(Resource, Default)]
+#[derive(Resource, Default, serde::Serialize)]
 pub struct Levels(pub Vec<Level>, u16);
 
 pub fn area(owner: u8, from: Vec2, to: Vec2) -> Area {

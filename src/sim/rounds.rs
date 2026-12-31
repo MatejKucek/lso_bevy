@@ -19,7 +19,7 @@ use bevy::prelude::*;
 use rayon::prelude::*;
 use std::sync::atomic::Ordering::Relaxed;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Target {
     Unit(Entity),
     Building(Entity),
@@ -33,7 +33,7 @@ impl Target {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize)]
 pub struct Round {
     pub at: Vec3,
     pub last: Vec3,
@@ -68,7 +68,7 @@ pub struct Round {
     guided: f32,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize)]
 enum End {
     None,
     /// Went off, or came to nothing.
@@ -78,7 +78,7 @@ enum End {
     Shot,
 }
 
-#[derive(Resource, Default)]
+#[derive(Resource, Default, serde::Serialize)]
 pub struct Rounds {
     pub all: Vec<Round>,
     /// Weapons that have gone off in this tick.

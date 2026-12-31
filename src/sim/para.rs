@@ -23,6 +23,7 @@ const DRIFT: f32 = 4.0;
 const LOWEST: f32 = 20.0;
 
 /// An aircraft whose men are to jump.
+#[derive(serde::Serialize)]
 struct Jump {
     plane: Entity,
     at: Vec2,
@@ -32,7 +33,7 @@ struct Jump {
     wait: u8,
 }
 
-#[derive(Resource, Default)]
+#[derive(Resource, Default, serde::Serialize)]
 pub struct Jumps(Vec<Jump>);
 
 impl Jumps {

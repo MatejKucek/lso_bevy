@@ -2,7 +2,7 @@
 
 use super::weapons::{DEFS, Warhead, Weapon, WeaponDef};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
 #[repr(u8)]
 pub enum Ammo {
     #[default]

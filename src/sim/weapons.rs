@@ -2,7 +2,7 @@
 
 use super::units::Goods;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize)]
 #[repr(u8)]
 pub enum Armor {
     None,
@@ -130,7 +130,7 @@ pub enum Pass {
     Glide,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, serde::Serialize, serde::Deserialize)]
 #[repr(u8)]
 pub enum Weapon {
     None,

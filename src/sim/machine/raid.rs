@@ -84,12 +84,13 @@ const SPARE: f32 = 100.0;
 const ENOUGH: f32 = 4.0;
 const TOO_FEW: f32 = 1.4;
 
+#[derive(serde::Serialize)]
 struct Sight {
     at: Vec2,
     heat: f32,
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize)]
 pub struct Planner {
     /// Somebody has convoys to go for.
     pub(super) on: bool,

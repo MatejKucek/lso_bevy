@@ -35,7 +35,7 @@ fn bombards(kind: UnitKind) -> f32 {
 }
 
 /// An own unit that does no work.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize)]
 pub struct Man {
     pub id: Entity,
     pub kind: UnitKind,
@@ -58,7 +58,7 @@ pub struct Man {
 }
 
 /// An own building.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize)]
 pub struct House {
     pub id: Entity,
     pub b: Building,
@@ -66,7 +66,7 @@ pub struct House {
 }
 
 /// A unit of an enemy, as it was when it was last seen.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize)]
 pub struct Foe {
     pub id: Entity,
     pub kind: UnitKind,
@@ -76,7 +76,7 @@ pub struct Foe {
 }
 
 /// A building of an enemy.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize)]
 pub struct Mark {
     pub id: Entity,
     pub kind: BuildingKind,
@@ -87,14 +87,14 @@ pub struct Mark {
 }
 
 /// Own things that carry something, by what they can do.
-#[derive(Clone, Copy, Default, Debug)]
+#[derive(Clone, Copy, Default, Debug, serde::Serialize)]
 pub struct Carriers {
     pub workers: u32,
     pub trucks: u32,
     pub ships: u32,
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize)]
 pub struct Senses {
     /// Tick of the last look; 0 before the first.
     pub tick: u32,
@@ -131,7 +131,7 @@ pub struct Senses {
 }
 
 /// Enemies that are close to each other.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize)]
 struct Clump {
     /// Their middle.
     at: Vec2,

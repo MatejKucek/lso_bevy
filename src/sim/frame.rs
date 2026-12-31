@@ -3,7 +3,7 @@
 use crate::nav::Shape;
 use bevy::math::Vec2;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize)]
 pub struct Frame {
     pub at: Vec2,
     pub half: Vec2,

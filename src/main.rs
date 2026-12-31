@@ -30,12 +30,14 @@ use lso_bevy::sim::maps;
 use lso_bevy::sim::nation::{Job, advance, perks::Perk, relations::Pact};
 use lso_bevy::sim::outcome::{self, Level, Seat, Setup};
 use lso_bevy::sim::places;
+use lso_bevy::sim::record;
 use lso_bevy::sim::states;
 use lso_bevy::sim::runner::{self, Runner};
 use lso_bevy::sim::scenario::{BASES, SHORES};
 use lso_bevy::sim::units::{Category, Chassis, TICKS, UnitKind};
 use lso_bevy::sim::weapons::Weapon;
 use lso_bevy::sim::{Command, Scenario, Settings, Sim, groups, operations, range, showcase};
+use std::path::Path;
 use std::time::Duration;
 
 mod compare;
@@ -64,6 +66,11 @@ lso_bevy bench balance [words ...] [prices]     what each unit is worth in a mix
 lso_bevy bench map <name> [km] [units]          armies that cross a map, and how much memory it takes
 lso_bevy bench crowd <name> [km] [players] [teams] [minutes]   one match of many machines, and what goes wrong
 lso_bevy bench world [minutes] [km]             the 64 states by themselves: tension, wars, trade
+lso_bevy record <file> [map ...]                play as above, and write down how the match goes
+lso_bevy bench record <file> [map|states] [km] [players] [minutes] [seed:7] [threads:14] [nav:4]
+    a match of machines and one player who gives orders at random, written down in the same way
+lso_bevy bench replay <file> [threads:14] [nav:4] [until:tick] [nudge:tick]
+    plays it again, here or on another machine, and tells whether and where it goes another way
 lso_bevy controls [sea]                         tries keys and mouse, without a window
 lso_bevy shot <view> <file.png> [seconds] [units] [minutes before]
     views: showcase, base, pit, build, units, army, front, clash, map, works, gate, bridge, borders, sheets,
@@ -84,7 +91,19 @@ lso_bevy shot menu:<map|slots|players>:<name>[:km[:number[:players]]] <file.png>
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    match args.as_slice() {
+    let args = match args.as_slice() {
+        // These change the match by hand, which no recording knows of.
+        ["record", _, "bench" | "shot" | "controls" | "showcase", ..] => {
+            eprintln!("only what somebody plays can be recorded; for a match without a window: bench record <file>");
+            std::process::exit(2);
+        }
+        ["record", file, rest @ ..] => {
+            record::record_to(Path::new(file));
+            rest
+        }
+        all => all,
+    };
+    match args {
         ["bench", rest @ ..] => lso_bevy::bench::run(rest),
         ["shot", view, file, rest @ ..] => shot(view, file, rest),
         ["controls"] => shot("controls", "", &[]),
@@ -183,7 +202,7 @@ fn stage(
     minutes: f32,
     prepare: impl FnOnce(&mut Sim),
 ) {
-    let mut sim = scenario.start(Settings::default());
+    let mut sim = record::start(scenario, Settings::default());
     prepare(&mut sim);
     if minutes > 0.0 {
         let world = &mut sim.world;

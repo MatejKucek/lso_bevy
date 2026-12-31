@@ -49,6 +49,7 @@ const THERE: f32 = 12.0;
 const SAPPERS: usize = 2;
 
 /// A straight piece of something.
+#[derive(serde::Serialize)]
 struct Strip {
     from: Vec2,
     to: Vec2,
@@ -71,6 +72,7 @@ impl Strip {
     }
 }
 
+#[derive(serde::Serialize)]
 struct Line {
     front: Vec2,
     since: u32,
@@ -80,7 +82,7 @@ struct Line {
     rows: Vec<Vec<Vec2>>,
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize)]
 pub struct Planner {
     line: Option<Line>,
     due: u32,

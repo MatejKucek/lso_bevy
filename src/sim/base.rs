@@ -27,15 +27,18 @@ use crate::nav::{Nav, NavMap};
 use bevy::math::{IVec2, Vec2};
 use bevy::prelude::*;
 
-#[derive(Resource)]
+#[derive(Resource, serde::Serialize)]
 pub struct Rules {
     pub unit_limit: u32,
     /// The same of a single owner, if it is less, and how many times the usual income he has.
     pub limit: Each<u32>,
     pub wealth: Each<f32>,
     /// Owners that are played by the machine.
+    #[serde(serialize_with = "crate::sim::sums::wide::serialize")]
     pub machine: [bool; OWNERS],
+    #[serde(serialize_with = "crate::sim::sums::wide::serialize")]
     pub level: [Level; OWNERS],
+    #[serde(serialize_with = "crate::sim::sums::wide::serialize")]
     pub character: [Character; OWNERS],
     /// Seconds between two waves, and units a wave needs.
     pub wave_every: f32,
@@ -43,6 +46,7 @@ pub struct Rules {
     /// How many times the money of the C# version everybody gets.
     pub pace: f32,
     /// Where new factories send what they make, if not in front of their door.
+    #[serde(serialize_with = "crate::sim::sums::wide::serialize")]
     pub rally: [Option<Vec2>; OWNERS],
     /// Where somebody may begin on this map, if there are more places than can be guessed.
     pub seats: Vec<Vec2>,

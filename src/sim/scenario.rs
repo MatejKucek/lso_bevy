@@ -22,7 +22,7 @@ use bevy::math::{IVec2, Vec2, vec2};
 use bevy::prelude::*;
 use std::sync::Arc;
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Scenario {
     /// A base each, a pit beside it, and an opponent who builds up and attacks in waves.
     Skirmish,

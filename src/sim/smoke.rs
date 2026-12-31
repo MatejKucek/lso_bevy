@@ -5,7 +5,7 @@ use crate::nav::Nav;
 use bevy::math::Vec2;
 use bevy::prelude::*;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize)]
 pub struct Cloud {
     pub at: Vec2,
     pub radius: f32,
@@ -14,7 +14,7 @@ pub struct Cloud {
     pub until: u32,
 }
 
-#[derive(Resource, Default)]
+#[derive(Resource, Default, serde::Serialize)]
 pub struct Smoke {
     pub clouds: Vec<Cloud>,
 }

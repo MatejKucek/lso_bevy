@@ -30,7 +30,7 @@ const CHIPS_EVERY: u32 = 200;
 /// volumes; both come to a few units per trip.
 pub const ORE: f32 = 50.0;
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize)]
 pub struct Side {
     pub money: f64,
     pub people: f64,
@@ -48,7 +48,7 @@ pub struct Side {
 }
 
 /// What workers and trucks are doing.
-#[derive(Clone, Copy, Default, Debug)]
+#[derive(Clone, Copy, Default, Debug, serde::Serialize)]
 pub struct Crew {
     pub digging: u32,
     pub hauling: u32,
@@ -80,7 +80,7 @@ impl Side {
     }
 }
 
-#[derive(Resource, Clone, Default)]
+#[derive(Resource, Clone, Default, serde::Serialize)]
 pub struct Economy {
     pub side: super::Each<Side>,
 }

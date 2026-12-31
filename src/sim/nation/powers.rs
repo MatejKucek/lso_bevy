@@ -19,7 +19,7 @@ const LEAST: f32 = 0.10;
 const HIDDEN: f32 = 0.90;
 
 /// How much better or worse than usual a unit is.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize)]
 pub struct Skill {
     pub speed: f32,
     pub damage: f32,
@@ -42,7 +42,7 @@ pub static USUAL: Skill = Skill {
     stealth: 0.0,
 };
 
-#[derive(Resource, Clone)]
+#[derive(Resource, Clone, serde::Serialize)]
 pub struct Powers {
     /// Somebody has researched something. As long as nobody has, nothing else is asked.
     pub any: bool,
@@ -50,10 +50,13 @@ pub struct Powers {
     home: bool,
     pub stealth: bool,
     pub repair: bool,
+    #[serde(serialize_with = "crate::sim::sums::wide::serialize")]
     units: [[Skill; CLASSES]; OWNERS],
     /// The same on the owner's land.
+    #[serde(serialize_with = "crate::sim::sums::wide::serialize")]
     at_home: [[Skill; CLASSES]; OWNERS],
     /// By `Stat`: factors, or shares where the usual is nothing.
+    #[serde(serialize_with = "crate::sim::sums::wide::serialize")]
     nation: [[f32; STATS]; OWNERS],
 }
 

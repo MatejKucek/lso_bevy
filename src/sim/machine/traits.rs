@@ -2,7 +2,7 @@
 
 use super::super::outcome::{Character, Level};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize)]
 pub struct Traits {
     pub level: Level,
     pub character: Character,

@@ -25,7 +25,7 @@ const COVERS: f32 = 3500.0;
 const PAIR: usize = 2;
 const CHASED: usize = 12;
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize)]
 pub struct Planner {
     /// What those that hover, and those that need a runway, are after.
     aim: [Option<Entity>; 2],

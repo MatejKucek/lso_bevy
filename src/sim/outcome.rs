@@ -12,7 +12,7 @@ use crate::nav::Nav;
 use bevy::math::Vec2;
 use bevy::prelude::*;
 
-#[derive(Resource, Clone, Copy, Default, Debug)]
+#[derive(Resource, Clone, Copy, Default, Debug, serde::Serialize)]
 pub struct Outcome {
     /// Somebody can win; not so in battles that only show armies.
     pub counts: bool,
@@ -122,7 +122,7 @@ pub fn judge(
 }
 
 /// A side of the match before it begins.
-#[derive(Clone, Copy, PartialEq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub enum Seat {
     #[default]
     Empty,
@@ -130,7 +130,9 @@ pub enum Seat {
     Machine(Level),
 }
 
-#[derive(Clone, Copy, PartialEq, PartialOrd, Debug, Default)]
+#[derive(
+    Clone, Copy, PartialEq, PartialOrd, Debug, Default, serde::Serialize, serde::Deserialize,
+)]
 pub enum Level {
     Easy,
     #[default]
@@ -144,7 +146,7 @@ impl Level {
 }
 
 /// What kind of opponent a machine is. How good it is at that is its `Level`.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub enum Character {
     /// A bit of everything.
     #[default]
@@ -174,14 +176,18 @@ impl Character {
 }
 
 /// What a match is to be like.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Setup {
+    #[serde(with = "crate::sim::sums::wide")]
     pub seats: [Seat; OWNERS],
     /// Only of those that the machine plays.
+    #[serde(with = "crate::sim::sums::wide")]
     pub characters: [Character; OWNERS],
     /// Owners with the same number above 0 are allies.
+    #[serde(with = "crate::sim::sums::wide")]
     pub teams: [u8; OWNERS],
     /// At which of the places of the map each owner begins.
+    #[serde(with = "crate::sim::sums::wide")]
     pub places: [u8; OWNERS],
     pub map: Choice,
     pub seed: u32,
@@ -191,6 +197,7 @@ pub struct Setup {
     /// The states of the Earth, each as strong as it is, who begin at peace with each other and trade.
     pub world: bool,
     /// Whose goods go with convoys instead of trucks of his own (`convoy`).
+    #[serde(with = "crate::sim::sums::wide")]
     pub convoys: [bool; OWNERS],
 }
 

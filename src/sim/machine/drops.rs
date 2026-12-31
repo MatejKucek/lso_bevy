@@ -41,12 +41,13 @@ const SURE: f32 = 2.0;
 const ASIDE: [f32; 3] = [0.0, 450.0, 850.0];
 const MARKS: usize = 12;
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize)]
 enum Stage {
     Board,
     Fly,
 }
 
+#[derive(serde::Serialize)]
 struct Drop {
     planes: Vec<Entity>,
     men: Vec<Entity>,
@@ -59,7 +60,7 @@ struct Drop {
     goal: Option<Vec2>,
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize)]
 pub struct Planner {
     drop: Option<Drop>,
     due: u32,

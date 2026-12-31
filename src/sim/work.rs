@@ -18,7 +18,7 @@ use crate::nav::{Nav, NavMap};
 use bevy::math::Vec2;
 use bevy::prelude::*;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize)]
 pub enum Task {
     /// Waits for an errand.
     Idle,
@@ -40,7 +40,7 @@ pub enum Task {
     Trade,
 }
 
-#[derive(Component, Clone, Copy)]
+#[derive(Component, Clone, Copy, serde::Serialize)]
 pub struct Work {
     pub task: Task,
     pub good: Good,

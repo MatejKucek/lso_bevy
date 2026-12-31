@@ -26,7 +26,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 /// When a unit shoots by itself. What it has been told to attack it always attacks.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
 #[repr(u8)]
 pub enum Stance {
     /// At every enemy.
@@ -53,7 +53,7 @@ impl Stance {
 }
 
 /// A place that is to be shelled until another order comes.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize)]
 pub struct Strike {
     pub at: Vec2,
     pub radius: f32,
@@ -70,7 +70,7 @@ impl Strike {
 }
 
 /// What a unit has besides its weapons. Times are numbers of ticks.
-#[derive(Component, Clone, Copy, Default)]
+#[derive(Component, Clone, Copy, Default, serde::Serialize)]
 pub struct Arms {
     pub stance: Stance,
     /// Points for what it has destroyed.
@@ -160,7 +160,7 @@ pub fn chance(tick: u32, a: Entity, b: u64) -> f32 {
 }
 
 /// Lists of the few who have something special to do, so that nobody has to look for them.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, serde::Serialize)]
 pub struct Tasks {
     /// Units that shell a place, and those that lay or clear mines.
     pub shelling: Vec<Entity>,
@@ -220,7 +220,7 @@ impl View {
 }
 
 /// What units can be told to do with their weapons.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Act {
     Stance(Stance),
     /// Loads this; weapons that do not have it keep what they have.

@@ -50,7 +50,7 @@ const AFLOAT: f32 = 0.3;
 const PAGES: usize = 60;
 
 /// Something one nation asks of another.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Ask {
     /// Money, for nothing.
     Pay { money: i32 },
@@ -60,7 +60,7 @@ pub enum Ask {
     Buy { perk: Perk, money: i32 },
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize)]
 pub struct Request {
     pub by: u8,
     pub to: u8,
@@ -69,7 +69,7 @@ pub struct Request {
 }
 
 /// What the whole world hears of.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize)]
 pub enum Event {
     War { by: u8, on: u8 },
     /// Goes to war for an ally.
@@ -128,7 +128,7 @@ impl Event {
 }
 
 /// Something for each pair of owners.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize)]
 struct Table<T>(Vec<T>);
 
 impl<T: Copy + Default> Table<T> {
@@ -151,7 +151,7 @@ impl<T: Copy + Default> Table<T> {
 }
 
 /// An ally has been attacked and waits for help.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize)]
 struct Call {
     who: u8,
     ally: u8,
@@ -159,10 +159,12 @@ struct Call {
     until: u32,
 }
 
-#[derive(Resource, Clone)]
+#[derive(Resource, Clone, serde::Serialize)]
 pub struct Regards {
     /// Which state each owner is; `states::ALL.len()` for nobody.
+    #[serde(serialize_with = "crate::sim::sums::wide::serialize")]
     state: [u8; OWNERS],
+    #[serde(serialize_with = "crate::sim::sums::wide::serialize")]
     homes: [Vec2; OWNERS],
     /// Width of the map.
     wide: f32,
@@ -187,6 +189,7 @@ pub struct Regards {
     pub asks: Vec<Request>,
     calls: Vec<Call>,
     /// Worth of the army and the buildings of each, which everybody knows.
+    #[serde(serialize_with = "crate::sim::sums::wide::serialize")]
     pub power: [f32; OWNERS],
     /// 0 to 100.
     pub tension: f32,

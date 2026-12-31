@@ -23,14 +23,14 @@ pub fn name(number: u8) -> &'static str {
     ][number as usize % GROUPS]
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize)]
 pub enum Doing {
     Waiting,
     Going,
     Fighting,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct Group {
     pub owner: u8,
     pub number: u8,
@@ -53,20 +53,20 @@ pub struct Group {
 }
 
 /// Units of this factory go to the group with this number.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
 pub struct Feed {
     pub building: Entity,
     pub owner: u8,
     pub number: u8,
 }
 
-#[derive(Resource, Default, Clone)]
+#[derive(Resource, Default, Clone, serde::Serialize)]
 pub struct Groups {
     pub all: Vec<Group>,
     pub feeds: Vec<Feed>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Job {
     /// The group consists of these units from now on, or gets them, too. They leave the groups they were in.
     Form {

@@ -82,7 +82,7 @@ const HOVER_BANK: f32 = 0.45;
 /// Ticks between two looks for a target or a free place to live.
 const LOOK_EVERY: u32 = 10;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize)]
 #[repr(u8)]
 pub enum Phase {
     /// Stands on the ground or on a deck.
@@ -102,7 +102,7 @@ pub enum Phase {
     Down,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize)]
 pub enum Duty {
     #[default]
     Rest,
@@ -113,7 +113,7 @@ pub enum Duty {
 }
 
 /// How an aircraft flies. Every unit has it, since they all lie in one table.
-#[derive(Component, Clone, Copy, Debug)]
+#[derive(Component, Clone, Copy, Debug, serde::Serialize)]
 pub struct Flight {
     pub phase: Phase,
     pub duty: Duty,

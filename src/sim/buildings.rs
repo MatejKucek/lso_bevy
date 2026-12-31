@@ -4,7 +4,7 @@ use super::units::{Category, Class, Cost, Good, Goods, UnitKind, cost};
 use super::weapons::Weapon;
 use bevy::math::Vec2;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, serde::Serialize, serde::Deserialize)]
 #[repr(u8)]
 pub enum BuildingKind {
     /// Stores everything and trains workers. There is no such building in the C# version.

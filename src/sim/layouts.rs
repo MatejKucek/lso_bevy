@@ -127,7 +127,7 @@ impl Layout {
 }
 
 /// A building that is still to come.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize)]
 pub struct Part {
     pub kind: BuildingKind,
     pub at: Vec2,
@@ -137,7 +137,7 @@ pub struct Part {
 }
 
 /// A layout that has been ordered.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize)]
 pub struct Ordered {
     pub owner: u8,
     pub layout: u8,
@@ -145,7 +145,7 @@ pub struct Ordered {
     pub left: Vec<Part>,
 }
 
-#[derive(Resource, Default, Clone)]
+#[derive(Resource, Default, Clone, serde::Serialize)]
 pub struct Layouts {
     pub open: Vec<Ordered>,
 }

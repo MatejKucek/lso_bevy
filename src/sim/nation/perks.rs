@@ -292,7 +292,7 @@ pub struct Def {
 }
 
 /// Something to research, by its number in the table.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Perk(pub u8);
 
 const PUSH: [f32; 4] = [0.18, 0.14, 0.12, 0.12];

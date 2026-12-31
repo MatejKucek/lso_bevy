@@ -27,7 +27,7 @@ const STEPS: [(i32, i32); 8] = [
 ];
 
 /// Where a chunk is left: over a border, or not at all because the goal is inside.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Serialize)]
 #[repr(u8)]
 pub enum Side {
     Right,
@@ -50,7 +50,7 @@ impl Side {
 }
 
 /// What a flow field leads to. Coordinates are relative to the chunk.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Serialize)]
 pub struct Target {
     pub side: Side,
     /// Open cells of the border.

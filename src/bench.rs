@@ -32,6 +32,11 @@ use std::time::Instant;
 const BUDGET: f32 = 50.0;
 
 pub fn run(args: &[&str]) {
+    match args {
+        ["record", file, rest @ ..] => return crate::replay::record(file, rest),
+        ["replay", file, rest @ ..] => return crate::replay::replay(file, rest),
+        _ => {}
+    }
     if args.contains(&"duel") {
         return crate::matches::duels(args);
     }

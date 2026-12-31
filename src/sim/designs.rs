@@ -6,7 +6,9 @@ use super::weapons::{SLOTS, Weapon};
 use bevy::prelude::*;
 
 /// Equipment that takes one of the places inside.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(
+    Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, serde::Serialize, serde::Deserialize,
+)]
 #[repr(u8)]
 pub enum Module {
     Cargo,
@@ -83,7 +85,7 @@ impl Module {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Design {
     pub chassis: Chassis,
     /// The most important first.
@@ -277,7 +279,7 @@ pub fn category(chassis: Chassis) -> Category {
     all.find(has).expect("every chassis is in a category")
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Job {
     /// Adds it to the list under a name, or puts it in the place of another one.
     Keep {
@@ -293,7 +295,7 @@ pub enum Job {
 }
 
 /// What each side has put together, oldest first.
-#[derive(Resource, Default, Clone)]
+#[derive(Resource, Default, Clone, serde::Serialize)]
 pub struct Designs {
     pub own: super::Each<Vec<UnitKind>>,
     /// What the side calls them, in the same order.

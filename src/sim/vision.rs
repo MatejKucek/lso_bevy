@@ -33,11 +33,13 @@ pub const TILE: i32 = 32;
 /// How far a building site sees.
 const SITE_VISION: f32 = 100.0;
 
-#[derive(Resource)]
+#[derive(Resource, serde::Serialize)]
 pub struct Vision {
     pub size: IVec2,
     /// Bits of the owners who see each cell now, and of those who have ever seen it.
+    #[serde(serialize_with = "crate::sim::sums::many")]
     pub visible: Vec<Owners>,
+    #[serde(serialize_with = "crate::sim::sums::many")]
     pub known: Vec<Owners>,
     /// Everybody sees everything.
     pub open: bool,
@@ -49,18 +51,24 @@ pub struct Vision {
     /// The tick of the last change of each tile.
     pub changed: Vec<u32>,
     /// Height of the ground in the middle of each cell.
+    #[serde(serialize_with = "crate::sim::sums::many")]
     ground: Vec<f32>,
     /// The farthest that anybody sees from each cell, in eighths of a metre, and the height of those eyes.
+    #[serde(serialize_with = "crate::sim::sums::many")]
     eyes: Vec<AtomicU32>,
     /// Bits of the owners who have found a cell in the view that is being worked out.
+    #[serde(serialize_with = "crate::sim::sums::many")]
     mark: Vec<AtomicU64>,
     /// For each owner the cells somebody looks from, how far and from what height; and how many of them are done.
+    #[serde(serialize_with = "crate::sim::sums::wide::serialize")]
     viewers: [Vec<(u32, f32, f32)>; OWNERS],
+    #[serde(serialize_with = "crate::sim::sums::wide::serialize")]
     done: [usize; OWNERS],
     /// Bits of the owners whose view is being worked out.
     busy: Owners,
     /// Bits of the owners who see anything at all.
     awake: Owners,
+    #[serde(skip)]
     disc: Vec<Ray>,
 }
 

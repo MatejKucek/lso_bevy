@@ -42,7 +42,7 @@ const IDLE: f64 = 400.0;
 /// Whoever has none of something that is worth so much cannot do without it.
 const VITAL: f32 = 0.05;
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize)]
 pub struct Planner {
     /// Money that has gone into the base, and into units that fight.
     pub spent: [f32; 2],

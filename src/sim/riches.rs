@@ -64,11 +64,13 @@ const START: f32 = 1.0;
 const COURT: [f32; 2] = [300.0, 420.0];
 
 /// Empty where everything is the same everywhere.
-#[derive(Default)]
+#[derive(Default, serde::Serialize)]
 pub struct Riches {
     across: IVec2,
     cell: f32,
+    #[serde(serialize_with = "crate::sim::sums::many")]
     oil: Vec<u8>,
+    #[serde(serialize_with = "crate::sim::sums::many")]
     ore: Vec<u8>,
 }
 

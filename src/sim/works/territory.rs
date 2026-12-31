@@ -20,11 +20,13 @@ const KEEPS: f32 = 0.85;
 const FLIP: f32 = 1.3;
 const MOST: f32 = 50.0;
 
-#[derive(Resource)]
+#[derive(Resource, serde::Serialize)]
 pub struct Territory {
     pub size: IVec2,
     /// Owner of each cell, or `NOBODY`, and how strong the claim is.
+    #[serde(serialize_with = "crate::sim::sums::many")]
     pub owner: Vec<u8>,
+    #[serde(serialize_with = "crate::sim::sums::many")]
     strength: Vec<f32>,
     /// Grows whenever a cell changes hands.
     pub changes: u32,

@@ -43,7 +43,7 @@ pub const SPOT: f32 = 40.0;
 /// Where the rocket stands on its pad.
 pub const PAD_HEIGHT: f32 = 3.5;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum SatKind {
     Recon,
     Laser,
@@ -90,7 +90,7 @@ impl SatKind {
 }
 
 /// What a launch pad can build.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Payload {
     Sat(SatKind),
     /// New ammunition for an own satellite of this kind.
@@ -233,7 +233,7 @@ fn window(line: &Line, at: Vec2) -> Option<(u32, u32)> {
     (first <= last).then_some((first as u32, last as u32))
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize)]
 pub enum Phase {
     /// Rides on the rocket with this number.
     Climbs(u32),
@@ -243,7 +243,7 @@ pub enum Phase {
     Pass(u32),
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize)]
 pub enum Task {
     /// The laser burns this place as soon as it is within reach.
     Burn(Vec2),
@@ -253,7 +253,7 @@ pub enum Task {
     Attack { target: u32, left: u32, ram: bool },
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize)]
 pub struct Sat {
     /// Never used twice.
     pub id: u32,
@@ -307,7 +307,7 @@ impl Sat {
 }
 
 /// What a pad builds, or has built.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize)]
 pub struct Pad {
     pub id: Entity,
     pub owner: u8,
@@ -325,7 +325,7 @@ impl Pad {
 }
 
 /// A rocket on its way to a satellite.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize)]
 pub struct Climb {
     pub number: u32,
     pub payload: Payload,
@@ -334,7 +334,7 @@ pub struct Climb {
 }
 
 /// What a player can order.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Job {
     Build {
         owner: u8,
@@ -396,7 +396,7 @@ pub enum Job {
 }
 
 /// Why an order is not carried out.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize)]
 pub enum No {
     Research,
     Pad,
@@ -423,7 +423,7 @@ impl No {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize)]
 pub enum News {
     Refused(No),
     /// There is a finished launch pad again, or none any more.
@@ -446,7 +446,7 @@ pub const EVERYBODY: u8 = u8::MAX;
 /// News that are kept.
 const PAPERS: usize = 32;
 
-#[derive(Resource, Clone, Default)]
+#[derive(Resource, Clone, Default, serde::Serialize)]
 pub struct Orbit {
     pub sats: Vec<Sat>,
     /// Pads that have something on them.

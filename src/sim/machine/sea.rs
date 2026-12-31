@@ -50,6 +50,7 @@ const SHARES: [f32; 3] = [0.1, 0.25, 0.45];
 const FLEET: usize = 5;
 
 /// Units on their way over the water.
+#[derive(serde::Serialize)]
 struct Landing {
     /// Where they get out.
     at: Vec2,
@@ -62,7 +63,7 @@ struct Landing {
     begun: bool,
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize)]
 pub struct Planner {
     /// One cannot walk to where the enemy is, or probably is.
     pub across: bool,

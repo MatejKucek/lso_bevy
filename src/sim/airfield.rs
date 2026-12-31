@@ -32,7 +32,7 @@ pub const OUT: usize = 0;
 pub const IN: usize = 1;
 
 /// How a place is joined to a runway: from its gate straight to the foot on the line.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize)]
 pub struct Link {
     pub strip: Entity,
     pub gate: Vec2,
@@ -41,6 +41,7 @@ pub struct Link {
     pub side: f32,
 }
 
+#[derive(serde::Serialize)]
 pub struct Strip {
     pub id: Entity,
     pub owner: u8,
@@ -120,6 +121,7 @@ impl Strip {
 }
 
 /// A parking place or hangar. An aircraft keeps it for as long as it lives.
+#[derive(serde::Serialize)]
 pub struct Spot {
     pub id: Entity,
     pub owner: u8,
@@ -138,6 +140,7 @@ impl Spot {
 }
 
 /// An aerial factory, whose planes roll out of it.
+#[derive(serde::Serialize)]
 pub struct Work {
     pub id: Entity,
     pub owner: u8,
@@ -152,6 +155,7 @@ pub const SLOTS: usize = 8;
 const CARRIER_DECK: f32 = 12.43;
 const BESIDE_ISLANDS: [f32; 4] = [-0.83, -0.60, 0.0, 0.59];
 
+#[derive(serde::Serialize)]
 pub struct Deck {
     pub id: Entity,
     pub owner: u8,
@@ -221,13 +225,13 @@ impl Deck {
 }
 
 /// Where an aircraft lives: a spot, or a slot of a deck.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize)]
 pub struct Home {
     pub id: Entity,
     pub slot: u8,
 }
 
-#[derive(Resource, Default)]
+#[derive(Resource, Default, serde::Serialize)]
 pub struct Airfields {
     pub strips: Vec<Strip>,
     pub spots: Vec<Spot>,

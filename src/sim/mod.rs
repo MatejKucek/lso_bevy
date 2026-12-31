@@ -38,6 +38,7 @@ pub mod places;
 pub mod plans;
 pub mod push;
 pub mod range;
+pub mod record;
 pub mod relief;
 pub mod rounds;
 pub mod runner;
@@ -48,6 +49,7 @@ pub mod showcase;
 pub mod sight;
 pub mod smoke;
 pub mod states;
+pub mod sums;
 pub mod riches;
 pub mod terrain;
 pub mod transport;
@@ -130,13 +132,13 @@ impl<'a, T> IntoIterator for &'a mut Each<T> {
     }
 }
 
-#[derive(Component, Clone, Copy)]
+#[derive(Component, Clone, Copy, serde::Serialize)]
 pub struct Unit {
     pub kind: UnitKind,
     pub owner: u8,
 }
 
-#[derive(Component, Clone, Copy)]
+#[derive(Component, Clone, Copy, serde::Serialize)]
 pub struct Pos(pub Vec2);
 
 /// Row of a unit in the table of all units, if it still lives and is not aboard another one.
@@ -146,18 +148,18 @@ pub fn row_of(entities: &Entities, all: &[Entity], id: Entity) -> Option<usize> 
 }
 
 /// Position at the start of the tick.
-#[derive(Component, Clone, Copy)]
+#[derive(Component, Clone, Copy, serde::Serialize)]
 pub struct Prev(pub Vec2);
 
 /// Metres above the ground or the sea, now and at the start of the tick; below 0 for divers.
-#[derive(Component, Clone, Copy, Default)]
+#[derive(Component, Clone, Copy, Default, serde::Serialize)]
 pub struct Height {
     pub now: f32,
     pub last: f32,
 }
 
 /// Bits of the owners who see the unit with their eyes, and with radar or sonar.
-#[derive(Component, Clone, Copy, Default)]
+#[derive(Component, Clone, Copy, Default, serde::Serialize)]
 pub struct Seen {
     pub eyes: Owners,
     pub found: Owners,
@@ -167,22 +169,22 @@ pub struct Seen {
 }
 
 /// Velocity the unit wants, without the pushing of others.
-#[derive(Component, Clone, Copy)]
+#[derive(Component, Clone, Copy, serde::Serialize)]
 pub struct Vel(pub Vec2);
 
-#[derive(Component, Clone, Copy)]
+#[derive(Component, Clone, Copy, serde::Serialize)]
 pub struct Radius(pub f32);
 
 /// Nothing touches the unit and it does not move.
-#[derive(Component, Clone, Copy)]
+#[derive(Component, Clone, Copy, serde::Serialize)]
 pub struct Asleep(pub bool);
 
 /// Who the unit bumped into in the last tick (flags of `push`).
-#[derive(Component, Clone, Copy)]
+#[derive(Component, Clone, Copy, serde::Serialize)]
 pub struct Contact(pub u8);
 
 /// Angles of body and turret, now and at the start of the tick.
-#[derive(Component, Clone, Copy, Default)]
+#[derive(Component, Clone, Copy, Default, serde::Serialize)]
 pub struct Facing {
     pub body: f32,
     pub turret: f32,
@@ -191,12 +193,12 @@ pub struct Facing {
 }
 
 /// Health in sixteenths, so that adding up damage in any order gives the same sum.
-#[derive(Component, Clone, Copy)]
+#[derive(Component, Clone, Copy, serde::Serialize)]
 pub struct Health(pub i32);
 
 pub const HEALTH_UNIT: f32 = 16.0;
 
-#[derive(Component, Clone, Copy)]
+#[derive(Component, Clone, Copy, serde::Serialize)]
 pub struct Building {
     pub kind: BuildingKind,
     pub owner: u8,
@@ -252,11 +254,13 @@ impl Building {
 }
 
 /// Who is with whom, as bits of owners. Everybody else is an enemy.
-#[derive(Resource, Clone, Copy)]
+#[derive(Resource, Clone, Copy, serde::Serialize)]
 pub struct Relations {
     /// Itself and its allies: they share what they see.
+    #[serde(serialize_with = "crate::sim::sums::wide::serialize")]
     pub friends: [Owners; OWNERS],
     /// Those it leaves alone.
+    #[serde(serialize_with = "crate::sim::sums::wide::serialize")]
     pub peace: [Owners; OWNERS],
 }
 
@@ -277,8 +281,13 @@ impl Relations {
 
 type Roofs = [f32; (TILE * TILE) as usize];
 
+fn write_roofs<S: serde::Serializer>(all: &[Option<Box<Roofs>>], to: S) -> Result<S::Ok, S::Error> {
+    let all: Vec<_> = all.iter().map(|tile| tile.as_ref().map(|r| &r[..])).collect();
+    sums::many(&all, to)
+}
+
 /// The ground and everything that stands on it.
-#[derive(Resource)]
+#[derive(Resource, serde::Serialize)]
 pub struct Land {
     pub terrain: Arc<Terrain>,
     /// Obstacles that are always there.
@@ -292,6 +301,7 @@ pub struct Land {
     pub flat: Vec<(Entity, Frame)>,
     /// Heights of the roofs above the sea on the corners of the terrain, for the tiles of it that have any, and how
     /// many buildings have one.
+    #[serde(serialize_with = "write_roofs")]
     roofs: Vec<Option<Box<Roofs>>>,
     houses: u32,
 }
@@ -483,11 +493,11 @@ impl Land {
 }
 
 /// Ways over the water. It is a map of its own, because ships can go exactly where land units cannot.
-#[derive(Resource)]
+#[derive(Resource, serde::Serialize)]
 pub struct Sea(pub Nav);
 
 /// A shot. Heights are those above the sea.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize)]
 pub struct Shot {
     pub from: Vec3,
     pub to: Vec3,
@@ -531,7 +541,7 @@ pub struct Events {
     pub flares: Vec<Vec3>,
 }
 
-#[derive(Resource, Default, Clone)]
+#[derive(Resource, Default, Clone, serde::Serialize)]
 pub struct Stats {
     pub units: Each<u32>,
     pub lost: Each<u32>,
@@ -603,6 +613,7 @@ pub struct Sim {
     schedule: Schedule,
     pool: rayon::ThreadPool,
     pub tick: u32,
+    recorder: Option<record::Recorder>,
 }
 
 impl Sim {
@@ -741,6 +752,7 @@ impl Sim {
             schedule,
             pool,
             tick: 0,
+            recorder: None,
         }
     }
 
@@ -753,6 +765,20 @@ impl Sim {
             ..
         } = self;
         pool.install(|| schedule.run(world));
+        self.write_down();
+    }
+
+    /// Writes down everything from now on.
+    pub fn record(&mut self, recorder: record::Recorder) {
+        self.recorder = Some(recorder);
+        self.write_down();
+    }
+
+    fn write_down(&mut self) {
+        if let Some(mut recorder) = self.recorder.take() {
+            recorder.state(self);
+            self.recorder = Some(recorder);
+        }
     }
 
     /// Runs `job` on the simulation's threads.
@@ -761,7 +787,11 @@ impl Sim {
         self.pool.install(|| job(world))
     }
 
+    /// An order from outside; the computer players put theirs into the inbox themselves.
     pub fn send(&mut self, command: Command) {
+        if let Some(recorder) = &mut self.recorder {
+            recorder.command(self.tick, &command);
+        }
         self.world.resource_mut::<orders::Inbox>().0.push(command);
     }
 }

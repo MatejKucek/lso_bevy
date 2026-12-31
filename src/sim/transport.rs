@@ -22,7 +22,7 @@ use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 
 /// A unit that is aboard another one, with what it brings along.
-#[derive(Component, Clone, Copy)]
+#[derive(Component, Clone, Copy, serde::Serialize)]
 pub struct Passenger {
     pub carrier: Entity,
     pub(super) unit: Unit,
@@ -32,7 +32,7 @@ pub struct Passenger {
 }
 
 /// What a carrier has aboard.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize)]
 pub struct Load {
     pub carrier: Entity,
     owner: u8,
@@ -41,7 +41,7 @@ pub struct Load {
     pub heads: u16,
 }
 
-#[derive(Resource, Default)]
+#[derive(Resource, Default, serde::Serialize)]
 pub struct Lift {
     /// Who is on his way into what.
     boarding: Vec<(Entity, Entity)>,

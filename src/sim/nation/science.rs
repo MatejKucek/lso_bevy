@@ -165,7 +165,7 @@ pub fn choose(
 }
 
 /// Tick in which a unit was last hurt; only kept while somebody can repair in the field.
-#[derive(Component, Clone, Copy, Default)]
+#[derive(Component, Clone, Copy, Default, serde::Serialize)]
 pub struct Rest(u32);
 
 /// Ticks without a hit, and those between two repairs.

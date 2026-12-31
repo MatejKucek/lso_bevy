@@ -11,7 +11,7 @@ pub const TICKS: f32 = 20.0;
 pub const DT: f32 = 1.0 / TICKS;
 
 /// What buildings and units are made of. Unlike money it lies somewhere and has to be carried.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 #[repr(u8)]
 pub enum Good {
     Steel,
@@ -165,7 +165,7 @@ impl Class {
 }
 
 /// The bodies units are built on.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash, serde::Serialize, serde::Deserialize)]
 #[repr(u8)]
 pub enum Chassis {
     Worker,
@@ -815,6 +815,36 @@ mod presets {
 /// One combination of chassis and equipment: its place in the catalog.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub struct UnitKind(u16);
+
+/// How a kind is written down. Which number a player's own design gets depends on what this program has seen before,
+/// so for others only the design itself tells which one is meant.
+#[derive(serde::Serialize, serde::Deserialize)]
+enum Written {
+    Listed(u16),
+    Own(Design),
+}
+
+impl serde::Serialize for UnitKind {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        match self.design() {
+            Some(design) => Written::Own(*design),
+            None => Written::Listed(self.0),
+        }
+        .serialize(to)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for UnitKind {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        let kind = match Written::deserialize(from)? {
+            Written::Listed(number) => {
+                (usize::from(number) < Self::count()).then_some(UnitKind(number))
+            }
+            Written::Own(design) => Self::own(&design),
+        };
+        kind.ok_or_else(|| serde::de::Error::custom("no such unit"))
+    }
+}
 
 pub struct UnitDef {
     pub name: &'static str,

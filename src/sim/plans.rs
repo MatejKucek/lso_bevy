@@ -7,13 +7,13 @@ use bevy::ecs::entity::EntityHashSet;
 use bevy::math::Vec2;
 use bevy::prelude::*;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
 pub struct Stop {
     pub at: Vec2,
     pub mode: Mode,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub enum Aim {
     /// Through these places; `again` from the beginning, for ever.
     Way {
@@ -25,13 +25,13 @@ pub enum Aim {
     Guard { whom: Entity, last: Vec2 },
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct Plan {
     pub units: Vec<Entity>,
     pub aim: Aim,
 }
 
-#[derive(Resource, Default, Clone)]
+#[derive(Resource, Default, Clone, serde::Serialize)]
 pub struct Plans {
     pub all: Vec<Plan>,
 }

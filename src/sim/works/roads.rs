@@ -12,7 +12,7 @@ use bevy::math::{IVec2, Vec2};
 use std::sync::Arc;
 
 /// A straight piece of road from `a` to `b`.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize)]
 pub struct Road {
     pub a: Vec2,
     pub b: Vec2,

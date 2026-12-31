@@ -17,7 +17,7 @@ use bevy::prelude::*;
 use rayon::prelude::*;
 
 /// What only ships need to remember.
-#[derive(Component, Clone, Copy, Default)]
+#[derive(Component, Clone, Copy, Default, serde::Serialize)]
 pub struct Helm {
     /// A submarine that is to be under water.
     pub dives: bool,

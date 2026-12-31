@@ -51,7 +51,7 @@ pub enum Need {
     Deep,
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize)]
 pub struct Planner {
     /// The best kinds for each need, with their worth. The sum of each is 1.
     pub best: [Vec<(UnitKind, f32)>; 9],
@@ -68,6 +68,7 @@ pub struct Planner {
 }
 
 /// The best way to arm one of these bodies against such an enemy, as far as it has got.
+#[derive(serde::Serialize)]
 struct Sketch {
     bodies: &'static [Chassis],
     enemy: Mix,

@@ -52,7 +52,7 @@ const WINGS: usize = 4;
 /// How far off the harbour they wait, so that new ships get out.
 const OFF: f32 = 260.0;
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize)]
 pub struct Planner {
     pub(super) due: u32,
     /// Where the carrier is to be.

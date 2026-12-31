@@ -24,6 +24,7 @@ const TRIES: u8 = 5;
 /// Ticks more for each metre.
 const SLOWLY: f32 = 5.0;
 
+#[derive(serde::Serialize)]
 pub struct Convoy {
     owner: u8,
     to: u8,
@@ -39,7 +40,7 @@ pub struct Convoy {
     tries: u8,
 }
 
-#[derive(Resource, Default)]
+#[derive(Resource, Default, serde::Serialize)]
 pub struct Convoys(pub Vec<Convoy>);
 
 impl Convoys {

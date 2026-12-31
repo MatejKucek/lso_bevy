@@ -16,7 +16,7 @@ use bevy::math::{Vec2, Vec3Swizzles, vec3};
 use bevy::prelude::*;
 use std::sync::atomic::Ordering::Relaxed;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize)]
 pub struct Mine {
     pub at: Vec2,
     pub owner: u8,
@@ -28,7 +28,7 @@ pub struct Mine {
     power: f32,
 }
 
-#[derive(Resource, Default)]
+#[derive(Resource, Default, serde::Serialize)]
 pub struct Mines {
     pub all: Vec<Mine>,
 }
@@ -84,7 +84,7 @@ impl Mines {
 }
 
 /// What a sapper has been told to do.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize)]
 pub enum Chore {
     /// So many mines, the next one here and each after that a step farther.
     Lay {

@@ -35,7 +35,7 @@ const QUIET: f32 = 0.25;
 const HEARD: f32 = 0.85;
 const HEARD_FAR: f32 = 0.45;
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize)]
 pub struct Planner {
     /// Tick from which on it does something again.
     due: u32,

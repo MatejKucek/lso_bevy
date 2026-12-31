@@ -50,7 +50,7 @@ const HIGH: f32 = 160.0;
 /// The prices everything goes back to, and how far from them they can get.
 const USUAL: Goods = [8, 9, 20];
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize)]
 pub enum Means {
     Truck,
     Helicopter,
@@ -81,7 +81,7 @@ impl Means {
 }
 
 /// Goods on their way from one nation to another.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize)]
 pub struct Haul {
     pub seller: u8,
     pub buyer: u8,
@@ -103,7 +103,7 @@ pub struct Haul {
 }
 
 /// What somebody wants to have, or to get rid of if it is less than nothing.
-#[derive(Clone, Copy, Default, PartialEq, Debug)]
+#[derive(Clone, Copy, Default, PartialEq, Debug, serde::Serialize)]
 pub struct Wish {
     pub amount: i32,
     until: u32,
@@ -111,7 +111,7 @@ pub struct Wish {
     asked: bool,
 }
 
-#[derive(Resource, Clone, Default)]
+#[derive(Resource, Clone, Default, serde::Serialize)]
 pub struct Barter {
     pub wishes: Each<[Wish; 3]>,
     pub hauls: Vec<Haul>,

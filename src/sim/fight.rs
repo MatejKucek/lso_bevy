@@ -28,7 +28,7 @@ use rayon::prelude::*;
 use std::sync::atomic::Ordering::Relaxed;
 
 /// The weapons of a unit or a building at work.
-#[derive(Component, Clone, Copy, Default)]
+#[derive(Component, Clone, Copy, Default, serde::Serialize)]
 pub struct Gun {
     /// What each weapon aims at, and which of those are buildings, as bits.
     pub targets: [Option<Entity>; SLOTS],
@@ -104,7 +104,7 @@ const KEEP: f32 = 1.05;
 const BUILT: u8 = layer::GROUND;
 
 /// A weapon has gone off.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize)]
 pub struct Fired {
     pub shot: Shot,
     pub by: Entity,

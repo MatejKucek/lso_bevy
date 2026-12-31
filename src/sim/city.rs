@@ -23,7 +23,7 @@ const CELL: f32 = 64.0;
 /// A house lies in all cells that far around its middle.
 const LARGEST: f32 = 45.0;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize)]
 pub struct House {
     pub frame: Frame,
     pub height: f32,
@@ -31,11 +31,12 @@ pub struct House {
     pub health: f32,
 }
 
-#[derive(Resource, Default)]
+#[derive(Resource, Default, serde::Serialize)]
 pub struct City {
     pub houses: Arc<Vec<House>>,
     /// Grows whenever a house falls.
     pub fallen: u32,
+    #[serde(skip)]
     cells: HashMap<IVec2, Vec<u32>>,
 }
 

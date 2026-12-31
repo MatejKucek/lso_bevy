@@ -25,7 +25,7 @@ const LONGEST: f32 = 400.0;
 /// Ticks between two looks at who is in it.
 const EVERY: u32 = 10;
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize)]
 pub struct Trench {
     pub owner: u8,
     pub a: Vec2,
@@ -34,7 +34,7 @@ pub struct Trench {
     work: f32,
 }
 
-#[derive(Resource, Default)]
+#[derive(Resource, Default, serde::Serialize)]
 pub struct Trenches(pub Vec<Trench>);
 
 impl Trench {

@@ -14,7 +14,7 @@ use bevy::prelude::*;
 use std::f32::consts::PI;
 use std::sync::Arc;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize)]
 pub struct Pit {
     pub owner: u8,
     pub at: Vec2,
@@ -27,7 +27,7 @@ pub struct Pit {
     loose: f32,
 }
 
-#[derive(Resource, Default)]
+#[derive(Resource, Default, serde::Serialize)]
 pub struct Pits(pub Vec<Pit>);
 
 pub const SMALLEST: f32 = 40.0;

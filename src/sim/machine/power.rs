@@ -140,7 +140,7 @@ impl Punch {
 }
 
 /// Many of them together.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
 pub struct Mix {
     pub health: [f32; ARMORS],
     pub bite: [f32; ARMORS],
