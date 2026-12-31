@@ -178,7 +178,8 @@ pub fn survey(
                 outline(low, terrain, DANGER, lines);
                 outline(high, terrain, DANGER_ABOVE, lines);
             }
-            Layer::Supply => {}
+            // These are colours, not lines (`heat`).
+            Layer::Supply | Layer::Oil | Layer::Ore => {}
             Layer::Front => front(state, terrain, lines),
         }
     }
@@ -373,6 +374,25 @@ fn supply(state: &Snapshot, terrain: &Terrain, seconds: f32, gizmos: &mut Gizmos
         while d < long {
             gizmos.line(place(d), place((d + dash).min(long)), good);
             d += APART;
+        }
+    }
+    // Ways that are shut because a convoy was lost there, as red dashes that stand still.
+    let place = |id: Entity| {
+        let b = state.buildings.iter().find(|b| b.0 == id)?;
+        (b.1.owner == PLAYER).then_some(b.1.at)
+    };
+    let shut = state.works.convoys.shut.iter();
+    for way in shut.filter(|s| s.until > state.tick) {
+        let (Some(a), Some(b)) = (place(way.from), place(way.to)) else {
+            continue;
+        };
+        let parts = (a.distance(b) / 12.0).ceil().max(1.0) as i32;
+        let on = |i: i32| {
+            let p = a.lerp(b, i as f32 / parts as f32);
+            p.extend(terrain.top(p) + 2.5).xzy()
+        };
+        for i in (0..parts).step_by(2) {
+            gizmos.line(on(i), on(i + 1), DANGER);
         }
     }
 }

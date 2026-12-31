@@ -5,6 +5,7 @@ use super::camera::Rig;
 use super::select::Pointer;
 use super::{Battle, PLAYER, orbital, ui};
 use crate::render::colors;
+use crate::render::heat::Heat;
 use crate::sim::OWNERS;
 use crate::sim::terrain::Terrain;
 use bevy::asset::RenderAssetUsages;
@@ -212,7 +213,7 @@ pub fn draw(
     time: Res<Time<Real>>,
     battle: Res<Battle>,
     camera: Single<(&Camera, &GlobalTransform), With<Rig>>,
-    space: Res<orbital::Space>,
+    (space, heat): (Res<orbital::Space>, Res<Heat>),
     mut map: ResMut<Minimap>,
     mut images: ResMut<Assets<Image>>,
 ) {
@@ -227,7 +228,7 @@ pub fn draw(
     if map.part == 0 {
         map.since = 0.0;
         map.part = 1;
-        draw_land(&battle, map);
+        draw_land(&battle, map, heat.small());
         return;
     }
     let colors: [_; OWNERS] = std::array::from_fn(|owner| shine(owner, 1.25));
@@ -277,7 +278,7 @@ pub fn draw(
 }
 
 /// The land, darker where nobody looks, with its pits and buildings.
-fn draw_land(battle: &Battle, map: &mut Minimap) {
+fn draw_land(battle: &Battle, map: &mut Minimap, heat: Option<&[[u8; 4]]>) {
     if map.land.is_empty() {
         map.land.resize(SIDE * SIDE, [0; 4]);
         paint(&battle.terrain, 0, &mut map.land);
@@ -301,7 +302,14 @@ fn draw_land(battle: &Battle, map: &mut Minimap) {
                 (_, true) => 180,
                 _ => 120,
             };
-            let c = land[x].map(|v| ((u32::from(v) * light) >> 8) as u8);
+            let mut c = land[x].map(|v| ((u32::from(v) * light) >> 8) as u8);
+            if let Some(heat) = heat {
+                let hot = heat[y * SIDE + x];
+                let much = u32::from(hot[3]);
+                for (c, hot) in c.iter_mut().zip(hot) {
+                    *c = ((u32::from(*c) * (255 - much) + u32::from(hot) * much) / 255) as u8;
+                }
+            }
             *texel = [c[0], c[1], c[2], 255];
         }
     }

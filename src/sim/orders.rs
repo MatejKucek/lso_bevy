@@ -550,7 +550,7 @@ pub fn obey(
                 let radius = radius.clamp(pit::SMALLEST, pit::LARGEST);
                 let standing = buildings.iter().map(|(_, b)| b.frame());
                 if pit::fits(&nav.map, &land.terrain, &pits.0, standing, at, radius) {
-                    pits.0.push(Pit::new(owner, at, radius));
+                    pits.0.push(Pit::staked(owner, at, radius, &land.terrain));
                 }
             }
             Command::Make { owner, kind, count } => {

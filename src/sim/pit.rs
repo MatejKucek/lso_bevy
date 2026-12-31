@@ -21,6 +21,8 @@ pub struct Pit {
     pub radius: f32,
     /// Depth of the floor below the natural ground.
     pub depth: f32,
+    /// How many times the usual ore there is in this ground (`riches`).
+    pub rich: f32,
     /// Loosened, but not yet missing in the land, in m³.
     loose: f32,
 }
@@ -49,7 +51,16 @@ impl Pit {
             at,
             radius,
             depth: 0.0,
+            rich: 1.0,
             loose: 0.0,
+        }
+    }
+
+    /// A pit in the ground that is really there.
+    pub fn staked(owner: u8, at: Vec2, radius: f32, terrain: &Terrain) -> Self {
+        Self {
+            rich: terrain.pit_ore(at, radius),
+            ..Self::new(owner, at, radius)
         }
     }
 
@@ -85,7 +96,7 @@ impl Pit {
     /// Takes one load out of the ground and returns the ore in it.
     pub fn dig(&mut self) -> f32 {
         self.loose += LOAD;
-        LOAD * (POOR + MORE * (self.depth / RICH).min(1.0))
+        LOAD * self.rich * (POOR + MORE * (self.depth / RICH).min(1.0))
     }
 
     /// The floor sinks by what has been taken from it.

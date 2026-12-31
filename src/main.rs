@@ -46,7 +46,7 @@ mod space;
 
 const USAGE: &str = "lso_bevy                                        play a match
 lso_bevy strait                                 play a match with the sea between the bases
-lso_bevy map <name> [km] [number] [players]     play on another land
+lso_bevy map <name> [km] [number] [players] [convoys]   play on another land; with convoys nobody builds trucks for goods
     names: plains, random, quad, strait, islands, highland, valley, metropolis, \"red canyon\",
     \"frozen crown\", \"emerald fjords\", \"crater lake\", \"fire isles\", \"supreme isthmus\", world; km: 2, 4, 8, 16, 32, 64, 128;
     players: up to 64
@@ -67,7 +67,7 @@ lso_bevy bench world [minutes] [km]             the 64 states by themselves: ten
 lso_bevy controls [sea]                         tries keys and mouse, without a window
 lso_bevy shot <view> <file.png> [seconds] [units] [minutes before]
     views: showcase, base, pit, build, units, army, front, clash, map, works, gate, bridge, borders, sheets,
-    strait, harbour, sea, air, raid, drop, arms, sky, ranges, supply, danger, signs, ruins, hangar, crossing, stands,
+    convoys, oil, ore, drill, dig, strait, harbour, sea, air, raid, drop, arms, sky, ranges, supply, danger, signs, ruins, hangar, crossing, stands,
     research, players, menu, escape, settings, stats, end, command, designs, infantry, ships, planes, designer, soldier, warship, fighter, bomber,
     pad, liftoff, release, foe, laser, space; the interface: hover, hover-order, hover-building, off, poor, queue, mixed, flood, factory,
     place, busy, each also on another land: \"busy@frozen crown\"
@@ -136,6 +136,7 @@ fn world(rest: &[&str]) -> Option<(Setup, bool)> {
 fn named(name: &str, rest: &[&str]) -> Option<Setup> {
     let number = |i: usize| rest.get(i).and_then(|n| n.parse::<u32>().ok());
     let mut setup = Setup::default();
+    setup.convoys.fill(rest.contains(&"convoys"));
     setup.map = maps::Choice::named(name, number(0).map(|s| s as i32))?;
     setup.seed = number(1).unwrap_or(setup.map.map().seed);
     let players = number(2).unwrap_or(2) as usize;
@@ -407,6 +408,23 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
             Scenario::Skirmish,
             Rig::new(BASES[0] + Vec2::new(-20.0, 0.0), 480.0, -25.0, 50.0),
         ),
+        "convoys" => {
+            let mut setup = Setup::default();
+            setup.convoys.fill(true);
+            let home = setup.home(PLAYER as usize);
+            (
+                Scenario::Match(setup),
+                Rig::new(home + Vec2::new(-20.0, 0.0), 420.0, -25.0, 50.0),
+            )
+        }
+        "oil" | "ore" | "drill" | "dig" => {
+            let mut setup = Setup::default();
+            setup.convoys.fill(true);
+            let home = setup.home(PLAYER as usize);
+            let near = matches!(view, "drill" | "dig");
+            let (middle, far) = if near { (home, 900.0) } else { (middle, 4300.0) };
+            (Scenario::Match(setup), Rig::new(middle, far, 0.0, 62.0))
+        }
         "danger" => (
             Scenario::Clash(units / 2),
             Rig::new(middle, 1900.0, 45.0, 52.0),
@@ -630,8 +648,10 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
     let mut layers = Layers::default();
     let on: &[Layer] = match view {
         "ranges" => &[Layer::Sensors],
-        "supply" => &[Layer::Supply],
+        "supply" | "convoys" => &[Layer::Supply],
         "danger" => &[Layer::Danger, Layer::Front],
+        "oil" | "drill" => &[Layer::Oil],
+        "ore" | "dig" => &[Layer::Ore],
         _ => &[],
     };
     on.iter().for_each(|layer| layers.flip(*layer));
@@ -654,7 +674,7 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
     if bare {
         drill::undress(&mut app);
     }
-    if matches!(view, "sheets" | "trade") {
+    if matches!(view, "sheets" | "trade" | "convoys") {
         app.add_systems(Update, open_sheets);
     }
     if matches!(view, "research" | "players" | "world") {
@@ -814,14 +834,19 @@ fn give_orders(
 
 /// The market, and the card of a store.
 fn open_sheets(
+    view: Res<View>,
     battle: Res<Battle>,
     mut selection: ResMut<Selection>,
     mut open: ResMut<lso_bevy::game::works::Open>,
 ) {
     open.0 = true;
+    let kind = match view.0.as_str() {
+        "convoys" => BuildingKind::VehicleFactory,
+        _ => BuildingKind::Storage,
+    };
     let mut all = battle.snapshot.buildings.iter();
     selection.building = all
-        .find(|(_, b, _)| b.owner == PLAYER && b.kind == BuildingKind::Storage)
+        .find(|(_, b, _)| b.owner == PLAYER && b.kind == kind)
         .map(|b| b.0);
 }
 

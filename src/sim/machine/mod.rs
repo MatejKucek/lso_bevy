@@ -14,6 +14,7 @@ pub mod navy;
 pub mod orbit;
 pub mod power;
 pub mod production;
+pub mod raid;
 pub mod repair;
 pub mod sea;
 pub mod senses;
@@ -66,6 +67,7 @@ pub struct View<'w, 's> {
     pub nations: Res<'w, Nations>,
     pub vision: Res<'w, Vision>,
     pub market: Res<'w, Market>,
+    pub convoys: Res<'w, super::convoy::Convoys>,
     pub fields: Res<'w, Airfields>,
     pub tasks: Res<'w, Tasks>,
     pub outcome: Res<'w, Outcome>,
@@ -106,6 +108,7 @@ pub struct Mind {
     pub economy: economy::Planner,
     pub production: production::Planner,
     pub war: war::Planner,
+    pub raid: raid::Planner,
     pub air: air::Planner,
     pub sea: sea::Planner,
     pub navy: navy::Planner,
@@ -136,6 +139,7 @@ impl Mind {
             economy: economy::Planner::default(),
             production: production::Planner::default(),
             war: war::Planner::default(),
+            raid: raid::Planner::default(),
             air: air::Planner::default(),
             sea: sea::Planner::default(),
             navy: navy::Planner::default(),
@@ -193,6 +197,7 @@ pub fn think(mut machine: ResMut<Machine>, view: View, mut inbox: ResMut<Inbox>)
             5 => {
                 mind.keep_up(&view, orders);
                 mind.mend(&view, orders);
+                mind.spend_on_convoys(&view, orders);
             }
             6 => mind.study(&view, orders),
             7 => mind.fly(orders),

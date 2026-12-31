@@ -386,6 +386,121 @@ fn alive(sim: &Sim, units: &[Entity]) -> usize {
     units.iter().filter(|id| at(sim, **id).is_some()).count()
 }
 
+/// Two bases far from each other with convoys, and fast vehicles of the machine at its own.
+fn with_convoys(units: usize) -> (Sim, Vec<Entity>, [Vec2; 2]) {
+    let (home, there) = (vec2(500.0, 1500.0), vec2(2600.0, 1100.0));
+    let mill = there + vec2(0.0, 1000.0);
+    let list = [
+        (BuildingKind::Headquarters, 0, home),
+        (BuildingKind::VehicleFactory, 1, there),
+        (BuildingKind::SteelMill, 1, mill),
+        // Where he lives nobody lies in wait.
+        (BuildingKind::Headquarters, 1, vec2(2600.0, 250.0)),
+    ];
+    let mut sim = camp(24, &list);
+    sim.world.resource_mut::<convoy::Convoys>().on[..2].fill(true);
+    let units = put(&mut sim, UnitKind::CAR, 0, units, home + vec2(120.0, 60.0));
+    show(&mut sim);
+    run(&mut sim, 3.0);
+    // Long after the start.
+    sim.world.resource_mut::<Nav>().tick += 5 * 1200;
+    run(&mut sim, 2.0);
+    (sim, units, [there, mill])
+}
+
+#[test]
+fn a_band_lies_in_wait_between_a_mill_and_a_factory() {
+    let (mut sim, _, [there, mill]) = with_convoys(12);
+    run(&mut sim, 10.0);
+    let squads = &mind(&mut sim).war.squads;
+    let band = squads
+        .iter()
+        .find(|s| s.plan == Plan::Raid)
+        .expect("a band");
+    let middle = there.midpoint(mill);
+    assert!(band.goal.distance(middle) < 100.0, "{}", band.goal);
+    assert!(band.units.len() < 12, "somebody stays at home");
+    run(&mut sim, 90.0);
+    let truck = put(&mut sim, UnitKind::TRUCK, 1, 1, middle + vec2(0.0, 330.0));
+    sim.send(Command::Go {
+        units: truck.clone(),
+        goal: there + vec2(0.0, 120.0),
+        mode: Mode::Move,
+    });
+    run(&mut sim, 40.0);
+    assert_eq!(alive(&sim, &truck), 0, "it does not get past them");
+}
+
+/// The ground at home is nothing special, so everybody soon drills and digs where there is more.
+#[test]
+fn it_goes_where_the_ground_is_rich() {
+    let mut setup = Setup::default();
+    setup.map.map = maps::find("plains").unwrap();
+    setup.seed = 5;
+    for seat in 0..2 {
+        setup.seats[seat] = Seat::Machine(Level::Medium);
+    }
+    setup.convoys.fill(true);
+    let mut sim = Scenario::Match(setup).start(Settings {
+        threads: 2,
+        nav_threads: 1,
+        repeatable: true,
+        ..Settings::default()
+    });
+    run(&mut sim, 270.0);
+    let terrain = sim.world.resource::<Land>().terrain.clone();
+    let pits = sim.world.resource::<pit::Pits>().0.clone();
+    let mut houses = sim.world.query::<&Building>();
+    for owner in 0..2 {
+        let own = houses.iter(&sim.world).filter(|b| b.owner == owner);
+        let wells = own.filter(|b| b.kind == BuildingKind::Refinery);
+        let oil = wells.map(|b| terrain.oil(b.at)).fold(0.0, f32::max);
+        let own = pits.iter().filter(|p| p.owner == owner);
+        let ore = own.map(|p| p.rich).fold(0.0, f32::max);
+        assert!(oil > 2.0 && ore > 1.4, "{owner}: oil {oil}, ore {ore}");
+    }
+}
+
+#[test]
+fn whoever_does_not_care_or_has_no_convoys_to_go_for_stays_at_home() {
+    for tame in [true, false] {
+        let (mut sim, _, _) = with_convoys(12);
+        let mut convoys = sim.world.resource_mut::<convoy::Convoys>();
+        if tame {
+            convoys.tame[0] = true;
+        } else {
+            convoys.on.fill(false);
+        }
+        mind(&mut sim).war.squads.clear();
+        let before = mind(&mut sim).raid.raids;
+        run(&mut sim, 60.0);
+        assert_eq!(mind(&mut sim).raid.raids, before);
+    }
+}
+
+#[test]
+fn guards_go_where_a_convoy_was_lost_and_come_back() {
+    let (mut sim, _, _) = with_convoys(7);
+    let at = vec2(1500.0, 2200.0);
+    let tick = sim.world.resource::<Nav>().tick;
+    let grave = convoy::Grave { owner: 0, at, tick };
+    sim.world
+        .resource_mut::<convoy::Convoys>()
+        .graves
+        .push(grave);
+    run(&mut sim, 5.0);
+    let guards = |sim: &mut Sim| {
+        let squads = &mind(sim).war.squads;
+        squads
+            .iter()
+            .find(|s| s.plan == Plan::Watch)
+            .map(|s| s.goal)
+    };
+    assert!(guards(&mut sim).expect("guards").distance(at) < 100.0);
+    run(&mut sim, 200.0);
+    assert!(guards(&mut sim).is_none(), "nobody has come back there");
+}
+
 /// What it orders when it does this one step of its thinking.
 fn ask(
     sim: &mut Sim,

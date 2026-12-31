@@ -7,6 +7,7 @@ use super::{Mind, Orders, View};
 use crate::sim::buildings::BuildingKind;
 use crate::sim::nation::perks::Stat;
 use crate::sim::orders::Command;
+use crate::sim::pit::Pit;
 use crate::sim::units::{Chassis, Good, Goods, TICKS, UnitKind};
 use crate::sim::works::barter::{Barter, LEAST};
 use crate::sim::works::{Job, market, near};
@@ -18,8 +19,18 @@ const USUAL: [f32; 4] = [8.0, 9.0, 20.0, 7.0];
 /// Radius of a pit, and of those that come later. Where that finds no room, smaller ones are better than none.
 const PIT: f32 = 90.0;
 const LATER: [f32; 4] = [108.0, 90.0, 75.0, 60.0];
+/// Metres from the headquarters beyond which goods are long on their way.
+const REMOTE: f32 = 420.0;
+/// Ground that is good enough to stay in, the radius of a pit in it, for which there is more room in the mountains, the
+/// minute from which on it looks for one, and the ticks between two looks.
+const SOSO: f32 = 1.4;
+const RICH: f32 = 75.0;
+const SETTLES: f32 = 0.5;
+const LOOKS: u32 = (10.0 * TICKS) as u32;
 /// Something that takes longer than this many seconds to pay for itself is not built for its own sake.
 const HORIZON: f32 = 420.0;
+/// Goods below which it buys some, whatever for.
+const SHORT: Goods = [60, 40, 20];
 /// Trucks and money for the people who go on hauling.
 const TRUCKS: u32 = 3;
 /// Units for each cargo ship that can wait for it before more are bought first of all, and the minute from which on
@@ -42,6 +53,11 @@ pub struct Planner {
     pub pit_tries: usize,
     /// The size it looks for, of those that come later.
     pit_size: usize,
+    /// How many times the usual oil the last refinery was to bring.
+    pub well: f32,
+    /// Tick from which on it looks for better ground to dig in.
+    richer: u32,
+    rich_tries: usize,
     /// It has seen a truck from outside come to it.
     open: bool,
     /// Pits that have their roads.
@@ -149,7 +165,9 @@ impl Mind {
             let bought = |r: &&market::Run| r.good as usize == g && r.buy && !r.back;
             let coming = own().filter(bought).count() as i32 * market::LOAD;
             // What a building site waits for, and with money to spare what the factories beside a store take.
-            let site = owed[g] > stock[g] + coming;
+            // So it does when there is hardly any left, and enough to pay for it.
+            let short = stock[g] + coming < SHORT[g] && money > 400.0;
+            let site = owed[g] > stock[g] + coming || short;
             let plenty = (money as f32 / 700.0).min(4.0);
             let kept = [120, 80, 40][g] + owed[g];
             // The more money there is, the less it needs to sell anything.
@@ -285,13 +303,15 @@ impl Mind {
     /// Cargo ships it wants: one for the rigs, and some for those who go across. They cost little next to the army that
     /// waits for them.
     fn boats_wanted(&self, view: &View) -> u32 {
+        // Convoys go to the rigs by themselves.
+        let rigs = u32::from(!view.convoys.on[self.owner as usize]);
         if !self.sea.across {
-            return 1;
+            return rigs;
         }
         let grown = 1 + (self.minutes() / 2.5) as u32;
         let wait = self.free().len() as u32 / 20;
         let rich = view.sides.side[self.owner as usize].money as u32 / 400;
-        1 + grown.min(5).max(wait.min(8)) + rich.min(6)
+        rigs + grown.min(5).max(wait.min(8)) + rich.min(6)
     }
 
     /// Money that is kept for the next cargo ship as long as more wait at the shore than there is room for. Where the enemy
@@ -377,7 +397,11 @@ impl Mind {
         } else {
             (self.senses.houses.len() as u32 / 4).min(12) + rich
         };
-        let trucks = TRUCKS + more;
+        let trucks = if view.convoys.on[owner as usize] {
+            0
+        } else {
+            TRUCKS + more
+        };
         let coming = queued(truck) + making(truck);
         if there.trucks + coming < trucks && coming == 0 && self.minutes() > 1.5 {
             orders.push(Command::Make {
@@ -400,8 +424,35 @@ impl Mind {
             .filter(|p| p.owner == owner && !p.is_empty())
             .copied()
             .collect();
-        let room: u32 = own.iter().map(|p| p.crew()).sum();
         let diggers = side.crew.digging + side.crew.idle;
+        let terrain = &*view.land.terrain;
+        let even = terrain.riches.is_even();
+        let tick = self.senses.tick;
+        let room: u32 = own.iter().map(|p| p.crew()).sum();
+        // The ground at home is nothing special, so everybody goes to a better one as soon as there is a mill for it.
+        let good: u32 = own
+            .iter()
+            .filter(|p| p.rich >= SOSO)
+            .map(|p| p.crew())
+            .sum();
+        let seeks = !even && good < diggers && self.minutes() > SETTLES;
+        if seeks && tick >= self.economy.richer && !self.lacks_mill(view) && !self.war.alarmed {
+            let tries = std::mem::replace(&mut self.economy.pit_tries, self.economy.rich_tries);
+            let at = self.pit_site(view, RICH);
+            self.economy.rich_tries = std::mem::replace(&mut self.economy.pit_tries, tries);
+            // The best comes first, so nothing after a poor one is any better.
+            let rich = at.filter(|p| terrain.pit_ore(*p, RICH) >= SOSO);
+            let again = at.is_none() && self.economy.rich_tries > 0;
+            self.economy.richer = tick + if again { LOOKS / 10 } else { 3 * LOOKS };
+            if let Some(at) = rich {
+                orders.push(Command::Pit {
+                    owner,
+                    at,
+                    radius: RICH,
+                });
+                return true;
+            }
+        }
         if diggers + 12 > room && room < self.most_workers(view) {
             let size = self.economy.pit_size;
             let radius = if size == 0 && own.len() < 2 {
@@ -450,7 +501,9 @@ impl Mind {
     pub(super) fn raise(&mut self, view: &View, orders: &mut Orders) {
         let owner = self.owner;
         self.economy.saves = 0;
-        let sites = self.senses.houses.iter().filter(|h| !h.b.done).count();
+        // The one far out takes long, and nothing else is to wait for it.
+        let sites = self.senses.houses.iter().filter(|h| !h.b.done);
+        let sites = sites.filter(|h| !self.is_remote(view, h)).count();
         let side = &view.sides.side[owner as usize];
         // Who has money to spare builds more at the same time.
         if sites >= self.traits.sites + (side.money as usize / 700).min(6) {
@@ -465,7 +518,9 @@ impl Mind {
         for (worth, kind) in wishes {
             let cost = &kind.def().cost;
             let (money, people) = view.powers.price(owner, cost.money, cost.people);
-            let missing = worth >= VITAL && self.senses.have(kind) == 0;
+            // So is a mill for a pit where nobody can dig without one.
+            let first = self.senses.have(kind) == 0 || kind == BuildingKind::SteelMill;
+            let missing = worth >= VITAL && first;
             // Without the goods it would only be one more site that waits.
             if (0..3).any(|g| cost.goods[g] > (stock[g] - owed[g]).max(0)) {
                 // Nothing that matters less takes away what the first factory waits for.
@@ -499,6 +554,20 @@ impl Mind {
             self.economy.spent[0] += money as f32;
             return;
         }
+    }
+
+    /// A building so far out that without convoys it takes minutes until its goods are there.
+    fn is_remote(&self, view: &View, house: &House) -> bool {
+        let carried = !view.convoys.on[self.owner as usize];
+        carried && house.b.at.distance(self.senses.home) > REMOTE
+    }
+
+    /// It has staked a good pit far from all mills, where nobody digs as long as that is so.
+    fn lacks_mill(&self, view: &View) -> bool {
+        let own = view.pits.0.iter().filter(|p| p.owner == self.owner);
+        let mills = || self.senses.own(BuildingKind::SteelMill).map(|h| h.b.at);
+        let alone = |p: &Pit| mills().all(|m| m.distance(p.at) > p.radius + 70.0);
+        own.filter(|p| !p.is_empty() && p.rich >= SOSO).any(alone)
     }
 
     /// Everything that would be good to have, with what it brings each second for the money it takes.
@@ -549,7 +618,13 @@ impl Mind {
             })
         });
         // The market takes only so much oil before it gets cheap.
-        let wells = have(Refinery);
+        let terrain = &*view.land.terrain;
+        let wells: f32 = senses.own(Refinery).map(|h| terrain.oil(h.b.at)).sum();
+        let well = if self.economy.well > 0.0 {
+            self.economy.well
+        } else {
+            1.0
+        };
         let sold = match trade {
             _ if self.cut_off() => 0,
             Some([_, (true, ratio), _]) if ratio > 0.8 => 9,
@@ -559,8 +634,12 @@ impl Mind {
         let needed = 1 + have(VehicleFactory) / 3 + 2 * have(AerialFactory);
         let ratio = trade.map_or(1.0, |t| t[1].1);
         let oil = 0.5 * power(Stat::Oil) * USUAL[1] * 0.85 * ratio;
-        if wells < needed.max(sold) {
-            list.extend(pays(Refinery, oil * (1.0 - 0.07 * wells as f32)));
+        // One after the other where people have to carry everything there.
+        let waits = senses
+            .own(Refinery)
+            .any(|h| !h.b.done && self.is_remote(view, h));
+        if wells < needed.max(sold) as f32 && !waits {
+            list.extend(pays(Refinery, oil * well * (1.0 - 0.07 * wells)));
         }
         let mills = have(SteelMill);
         let diggers = side.crew.digging as i32;
@@ -568,6 +647,8 @@ impl Mind {
             list.push((1.0, SteelMill));
         } else if diggers > mills * 45 {
             list.push((0.02, SteelMill));
+        } else if self.lacks_mill(view) {
+            list.push((0.07, SteelMill));
         }
         // Chips are what everything good is made of.
         let gain = match trade {
@@ -651,7 +732,9 @@ impl Mind {
             if have(Shipyard) == 0 && self.sea.across && lines > 0 {
                 list.push((0.055, Shipyard));
             }
-            if have(Shipyard) > 0 && have(OilRig) < 1 {
+            // Another one when that is not enough.
+            let more = i32::from(stock[1] < 100 && minutes > 3.0 && !terrain.riches.is_even());
+            if have(Shipyard) > 0 && have(OilRig) < 1 + 2 * more {
                 list.push((0.03, OilRig));
             }
         }
@@ -685,7 +768,11 @@ impl Mind {
         for h in sites.filter(|h| !h.b.care.first) {
             let factory = BuildingKind::VehicleFactory;
             let lost = h.b.kind == factory && self.senses.done(factory) == 0;
-            if lost || matches!(h.b.kind, BuildingKind::ChipFactory | BuildingKind::Shipyard) {
+            let well = h.b.kind == BuildingKind::Refinery && self.is_remote(view, h);
+            if lost
+                || well
+                || matches!(h.b.kind, BuildingKind::ChipFactory | BuildingKind::Shipyard)
+            {
                 orders.push(Command::Works(Job::First {
                     owner: self.owner,
                     building: h.id,

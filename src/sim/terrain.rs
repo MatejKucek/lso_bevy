@@ -3,6 +3,7 @@
 use super::frame::Frame;
 use super::pit::Pit;
 use super::relief::{Lane, nearest_lane, toward};
+use super::riches::Riches;
 use crate::nav::grid::{self, Bits, CHUNK, Shape};
 use bevy::math::{IVec2, Vec2, Vec3, ivec2, vec2};
 use rayon::prelude::*;
@@ -48,6 +49,8 @@ pub struct Terrain {
     groups: Vec<Arc<Group>>,
     flat: bool,
     pub cover: Arc<Cover>,
+    /// Oil and ore in the ground.
+    pub riches: Arc<Riches>,
 }
 
 /// What grows on the land; only the picture shows it.
@@ -185,6 +188,7 @@ impl Terrain {
             groups: Vec::new(),
             flat: true,
             cover: Arc::default(),
+            riches: Arc::default(),
         }
     }
 
@@ -352,6 +356,7 @@ impl Terrain {
             groups: vec![group; groups.element_product() as usize],
             flat: false,
             cover: Arc::default(),
+            riches: Arc::default(),
         }
     }
 

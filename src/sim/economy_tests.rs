@@ -394,3 +394,189 @@ fn trips_name_every_carrier_on_its_way() {
     let places: Vec<Vec2> = buildings(&mut sim).iter().map(|b| b.1.at).collect();
     assert!(list.iter().all(|t| places.contains(&t.to)));
 }
+
+/// Headquarters full of goods and a factory 424 m away that has none, with convoys, and one soldier but nobody who works.
+fn far_apart() -> Sim {
+    let (mut sim, _) = camp(0);
+    let far = HOME + vec2(-300.0, 0.0);
+    sim.world.resource_mut::<convoy::Convoys>().on[0] = true;
+    let guard = base::unit(UnitKind::RIFLEMAN, 0, HOME + vec2(60.0, -60.0), 0.0);
+    sim.world.spawn(guard);
+    scenario::build(
+        &mut sim.world,
+        &[(BuildingKind::VehicleFactory, 0, far + vec2(0.0, 300.0))],
+    );
+    for mut b in sim.world.query::<&mut Building>().iter_mut(&mut sim.world) {
+        if b.kind == BuildingKind::Headquarters {
+            b.stock = [100, 50, 20];
+        }
+    }
+    sim
+}
+
+fn on_the_road(sim: &Sim) -> Vec<convoy::Convoy> {
+    sim.world.resource::<convoy::Convoys>().runs.clone()
+}
+
+fn tally(sim: &Sim) -> convoy::Tally {
+    sim.world.resource::<convoy::Convoys>().tally[0]
+}
+
+#[test]
+fn a_convoy_comes_by_itself_and_is_gone_when_it_has_unloaded() {
+    let mut sim = far_apart();
+    let money = side(&sim).money;
+    run(&mut sim, 5.0);
+    assert!(!on_the_road(&sim).is_empty());
+    run(&mut sim, 90.0);
+    let factory = the(&mut sim, BuildingKind::VehicleFactory);
+    assert_eq!(factory.stock, [36, 18, 12]);
+    assert_eq!(the(&mut sim, BuildingKind::Headquarters).stock, [64, 32, 8]);
+    assert!(on_the_road(&sim).is_empty());
+    assert_eq!(works(&mut sim).len(), 1, "only the soldier is left");
+    let tally = tally(&sim);
+    // One for each good, 424 m away.
+    assert_eq!((tally.trips, tally.fees), (3, 24.0));
+    assert_eq!(side(&sim).money, money - 24.0);
+    assert_eq!((tally.delivered, tally.lost), ([36, 18, 12], [0; 3]));
+}
+
+#[test]
+fn a_lost_convoy_takes_its_goods_along_and_shuts_the_way() {
+    let mut sim = far_apart();
+    run(&mut sim, 6.0);
+    let first = on_the_road(&sim)[0];
+    sim.world.get_mut::<Health>(first.unit).unwrap().0 = 0;
+    run(&mut sim, 1.0);
+    let lost = tally(&sim);
+    assert_eq!(lost.shot, 1);
+    assert_eq!(lost.lost[first.good as usize], first.load);
+    // The others that were on their way arrive, and only then does the next one leave.
+    let trips = lost.trips;
+    run(&mut sim, 20.0);
+    assert_eq!(tally(&sim).trips, trips);
+    run(&mut sim, 90.0);
+    assert!(tally(&sim).trips > trips);
+    let factory = the(&mut sim, BuildingKind::VehicleFactory);
+    assert_eq!(factory.stock, [36, 18, 12]);
+}
+
+#[test]
+fn without_money_goods_wait_unless_workers_are_to_carry_them() {
+    let mut sim = far_apart();
+    sim.world.resource_mut::<Economy>().side[0].money = 0.0;
+    for i in 0..6 {
+        let at = HOME + vec2(-20.0 + 2.0 * i as f32, 30.0);
+        sim.world.spawn(base::unit(UnitKind::WORKER, 0, at, 0.0));
+    }
+    run(&mut sim, 60.0);
+    assert_eq!(tally(&sim).trips, 0);
+    assert!(tally(&sim).unpaid > 0);
+    let held = &sim.world.resource::<convoy::Convoys>().held;
+    assert!(held.iter().any(|h| h.why == convoy::Why::Money));
+    let factory = the(&mut sim, BuildingKind::VehicleFactory);
+    assert_eq!(factory.stock, [0; 3], "nobody carries it for nothing");
+
+    let order = spend(&mut sim, convoy::Rides::Never);
+    sim.send(order);
+    let mut brought = 0;
+    for _ in 0..33 {
+        run(&mut sim, 10.0);
+        let factory = the(&mut sim, BuildingKind::VehicleFactory);
+        brought = factory.stock.iter().sum::<i32>();
+        if brought > 20 {
+            break;
+        }
+    }
+    assert_eq!(tally(&sim).trips, 0);
+    assert!(brought > 20, "{brought}");
+}
+
+/// The order that says what is spent on convoys for the factory.
+fn spend(sim: &mut Sim, rides: convoy::Rides) -> Command {
+    let all = buildings(sim);
+    let mut all = all.iter();
+    let factory = all.find(|b| b.1.kind == BuildingKind::VehicleFactory);
+    Command::Works(works::Job::Convoys {
+        owner: 0,
+        building: factory.unwrap().0,
+        rides,
+    })
+}
+
+#[test]
+fn a_convoy_waits_for_a_load_that_is_worth_the_fee() {
+    // Steel for the factory is there, but only a little, and it wants a lot.
+    let trips = |rides, seconds| {
+        let mut sim = far_apart();
+        for mut b in sim.world.query::<&mut Building>().iter_mut(&mut sim.world) {
+            if b.kind == BuildingKind::Headquarters {
+                b.stock = [8, 0, 0];
+            }
+        }
+        let order = spend(&mut sim, rides);
+        sim.send(order);
+        run(&mut sim, seconds);
+        tally(&sim).trips
+    };
+    assert_eq!(trips(convoy::Rides::Usual, 12.0), 0);
+    assert_eq!(
+        trips(convoy::Rides::Usual, 25.0),
+        1,
+        "it has waited for long"
+    );
+    assert_eq!(trips(convoy::Rides::Swift, 12.0), 1);
+    assert_eq!(trips(convoy::Rides::Full, 40.0), 0);
+    assert_eq!(trips(convoy::Rides::Never, 40.0), 0);
+}
+
+#[test]
+fn a_way_is_shut_for_longer_after_each_loss() {
+    let mut sim = far_apart();
+    let mut shut = Vec::new();
+    for _ in 0..2 {
+        // Until one is on the road, which is lost.
+        for _ in 0..200 {
+            run(&mut sim, 1.0);
+            if !on_the_road(&sim).is_empty() {
+                break;
+            }
+        }
+        for run in on_the_road(&sim) {
+            sim.world.get_mut::<Health>(run.unit).unwrap().0 = 0;
+        }
+        run(&mut sim, 1.0);
+        let tick = sim.world.resource::<Nav>().tick;
+        let convoys = sim.world.resource::<convoy::Convoys>();
+        assert!(!convoys.graves.is_empty());
+        shut.push(convoys.shut[0].until - tick);
+    }
+    assert!(shut[1] > shut[0] * 3 / 2, "{shut:?}");
+}
+
+#[test]
+fn a_convoy_is_called_off_when_its_goods_are_gone_before_it_leaves() {
+    let mut sim = far_apart();
+    let money = side(&sim).money;
+    while on_the_road(&sim).is_empty() {
+        sim.step();
+    }
+    let from = on_the_road(&sim)[0].from;
+    sim.world.despawn(from);
+    run(&mut sim, 1.0);
+    assert!(on_the_road(&sim).is_empty());
+    assert_eq!(side(&sim).money, money, "the fee comes back");
+}
+
+#[test]
+fn no_convoy_goes_where_the_player_wants_none() {
+    let mut sim = far_apart();
+    let order = spend(&mut sim, convoy::Rides::Never);
+    sim.send(order);
+    run(&mut sim, 20.0);
+    assert_eq!(tally(&sim).trips, 0);
+    let order = spend(&mut sim, convoy::Rides::Usual);
+    sim.send(order);
+    run(&mut sim, 20.0);
+    assert_eq!(tally(&sim).trips, 3);
+}

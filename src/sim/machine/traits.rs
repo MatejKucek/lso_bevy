@@ -26,6 +26,9 @@ pub struct Traits {
     pub wings: f32,
     /// How much it likes to dig in.
     pub walls: f32,
+    /// Bands that lie in wait for the goods of the enemy at once, and groups that guard its own.
+    pub raids: usize,
+    pub watches: usize,
 }
 
 impl Traits {
@@ -44,6 +47,8 @@ impl Traits {
                 rockets: None,
                 wings: 0.5,
                 walls: 0.5,
+                raids: 0,
+                watches: 0,
             },
             Level::Medium => Self {
                 level,
@@ -58,6 +63,8 @@ impl Traits {
                 rockets: Some(900.0),
                 wings: 1.0,
                 walls: 1.0,
+                raids: 1,
+                watches: 1,
             },
             Level::Hard | Level::Brutal => Self {
                 level,
@@ -72,6 +79,8 @@ impl Traits {
                 rockets: Some(600.0),
                 wings: 1.0,
                 walls: 1.0,
+                raids: 2,
+                watches: 2,
             },
         };
         match character {
@@ -79,10 +88,13 @@ impl Traits {
                 t.army[0] += 0.2;
                 t.nerve *= 0.8;
                 t.walls *= 0.4;
+                t.raids += 1;
             }
             Character::Warden => {
                 t.nerve *= 1.5;
                 t.walls *= 2.5;
+                t.raids = t.raids.saturating_sub(1);
+                t.watches += 1;
                 t.rockets = t.rockets.map(|r| r * 0.7);
             }
             Character::Airman => t.wings *= 3.0,

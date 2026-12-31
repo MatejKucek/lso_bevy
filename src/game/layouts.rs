@@ -73,7 +73,8 @@ pub fn show(battle: Res<Battle>, pointer: Res<Pointer>, mut gizmos: Gizmos) {
         let shape = base::site(kind, at, angle);
         let fits = base::fits_turned((map, sea), terrain, &state.pits, state.paved(), kind, shape)
             && !works::is_foreign(state, at)
-            && level_enough(terrain, at, kind.def().half);
+            && level_enough(terrain, at, kind.def().half)
+            && terrain.has_oil_for(kind, at);
         frame(shape, if fits { FITS } else { BLOCKED });
     }
 }

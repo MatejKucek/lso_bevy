@@ -4,11 +4,15 @@
 //! Options: `maps:plains,quad` `seeds:1,2` `size:4` `a:General` `b:Old` (characters) `la:Medium` `lb:Hard` (levels)
 //! `both` (also with the places of the two sides swapped) `players:2` `teams:2` (1: everybody for himself) `jobs:6`
 //! `log` (how each side gets on, every other minute) `units:2500` (so many more tanks for everybody, to see what large
-//! armies cost).
+//! armies cost) `convoys:a` (whose goods go with convoys: `a`, `b` or `all`) `near:200` (metres that workers still carry
+//! goods with them) `sites:200` (the same for building sites) `dear:1` (how many times the usual fee) `tame:a` (who neither
+//! goes for convoys nor guards his own) `even` (oil and ore are the same
+//! everywhere) `data` (a line of numbers for each side and minute, for a table).
 
 use crate::nav::Nav;
 use crate::sim::OWNERS;
 use crate::sim::base::{self, Rules};
+use crate::sim::convoy::{Convoys, NEAR, SITES};
 use crate::sim::economy::Economy;
 use crate::sim::machine::Machine;
 use crate::sim::maps::Choice;
@@ -18,10 +22,10 @@ use crate::sim::outcome::{Character, Level, Outcome, Seat, Setup};
 use crate::sim::pit::Pits;
 use crate::sim::places;
 use crate::sim::units::{TICKS, UnitKind};
-use crate::sim::{Building, Scenario, Settings, Sim, Stats, Timing, Unit};
+use crate::sim::{Building, Land, Scenario, Settings, Sim, Stats, Timing, Unit};
 use bevy::math::Vec2;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Copy)]
 struct Fight {
@@ -30,6 +34,13 @@ struct Fight {
     extra: usize,
     /// The second kind of player has the first seat.
     swapped: bool,
+    /// Metres that workers carry goods, though there are convoys.
+    near: [f32; 3],
+    /// Who does not care about convoys.
+    tame: [bool; OWNERS],
+    /// Oil and ore are the same everywhere.
+    even: bool,
+    data: bool,
 }
 
 struct End {
@@ -84,6 +95,7 @@ pub fn run(args: &[&str]) {
                     continue;
                 }
                 let mut setup = Setup::default();
+                let mut tame = [false; OWNERS];
                 let size = number("size", 4) as i32;
                 setup.map =
                     Choice::named(map, Some(size)).unwrap_or_else(|| panic!("no map {map}"));
@@ -96,17 +108,34 @@ pub fn run(args: &[&str]) {
                     // The two kinds fight each other, however many there are of each.
                     let alone = players <= 2 || teams < 2;
                     setup.teams[seat] = if alone { 0 } else { 1 + (seat % teams) as u8 };
+                    let whose = |name| match option(args, name) {
+                        Some("all") => true,
+                        Some("a") => (seat + usize::from(swapped)).is_multiple_of(2),
+                        Some("b") => !(seat + usize::from(swapped)).is_multiple_of(2),
+                        _ => false,
+                    };
+                    setup.convoys[seat] = whose("convoys");
+                    tame[seat] = whose("tame");
                 }
                 setup.fit();
                 fights.push(Fight {
                     setup,
                     extra: number("units", 0),
                     swapped,
+                    near: [("near", NEAR), ("sites", SITES), ("dear", 1.0)].map(|(name, or)| {
+                        option(args, name).map_or(or, |v| v.parse().expect("a number"))
+                    }),
+                    tame,
+                    even: args.contains(&"even"),
+                    data: args.contains(&"data"),
                 });
             }
         }
     }
     let log = args.contains(&"log");
+    if args.contains(&"data") {
+        println!("DATA,map,kind,{DATA}");
+    }
     let jobs = number("jobs", 6).clamp(1, 6).min(fights.len());
     let next = AtomicUsize::new(0);
     let ends: Mutex<Vec<(usize, End)>> = Mutex::default();
@@ -193,6 +222,16 @@ fn play(fight: Fight, minutes: u32, threads: usize, log: bool) -> End {
     if fight.extra > 0 {
         reinforce(&mut sim, &fight);
     }
+    let mut convoys = sim.world.resource_mut::<Convoys>();
+    [convoys.near, convoys.sites, convoys.dear] = fight.near;
+    (0..OWNERS).for_each(|o| convoys.tame[o] = fight.tame[o]);
+    if fight.even {
+        let mut land = sim.world.resource_mut::<Land>();
+        Arc::make_mut(&mut land.terrain).riches = Arc::default();
+        let mut pits = sim.world.resource_mut::<Pits>();
+        pits.0.iter_mut().for_each(|p| p.rich = 1.0);
+    }
+    let mut hunger = Hunger::default();
     let (mut tick, mut machine) = ([0.0f32; 2], [0.0f32; 2]);
     let ticks = (minutes as f32 * 60.0 * TICKS) as u32;
     let (mut done, mut over) = (0, 0);
@@ -211,6 +250,14 @@ fn play(fight: Fight, minutes: u32, threads: usize, log: bool) -> End {
             sum[1] = sum[1].max(ms);
         }
         winners = sim.world.resource::<Outcome>().winners;
+        if fight.data {
+            if done.is_multiple_of(20) {
+                hunger.note(&mut sim);
+            }
+            if done.is_multiple_of(1200) {
+                print!("{}", numbers(&mut sim, &fight, &hunger, done, tick[0]));
+            }
+        }
         if log && (done.is_multiple_of(2400) || winners != 0) {
             lines += &report(&mut sim, &fight, done);
         }
@@ -244,6 +291,119 @@ fn play(fight: Fight, minutes: u32, threads: usize, log: bool) -> End {
     }
     end
 }
+
+/// Factories that could begin something, had anybody brought the goods: looks at all, at those that work, and at those
+/// that wait for nothing but goods.
+#[derive(Default)]
+struct Hunger([[u32; 3]; 8]);
+
+impl Hunger {
+    fn note(&mut self, sim: &mut Sim) {
+        let world = &mut sim.world;
+        let factories: Vec<Building> = world
+            .query::<&Building>()
+            .iter(world)
+            .filter(|b| b.done && b.kind.is_factory() && usize::from(b.owner) < self.0.len())
+            .copied()
+            .collect();
+        let economy = world.resource::<Economy>();
+        let powers = world.resource::<crate::sim::nation::powers::Powers>();
+        for b in factories {
+            let side = &economy.side[b.owner as usize];
+            let mut own = side
+                .queue
+                .iter()
+                .filter(|k| b.kind.can_make(**k) && b.only.is_none_or(|only| only == **k));
+            let waits = b.making.is_none()
+                && own.next().is_some_and(|k| {
+                    let cost = &k.def().cost;
+                    let (money, people) = powers.price(b.owner, cost.money, cost.people);
+                    side.can_pay(money, people) && (0..3).any(|g| b.stock[g] < cost.goods[g])
+                });
+            let sum = &mut self.0[b.owner as usize];
+            sum[0] += 1;
+            sum[1] += u32::from(b.making.is_some());
+            sum[2] += u32::from(waits);
+        }
+    }
+}
+
+/// One line for each side: see `DATA` for what stands in it.
+fn numbers(sim: &mut Sim, fight: &Fight, hunger: &Hunger, tick: u32, ms: f32) -> String {
+    use crate::sim::score::worth;
+    use crate::sim::works::territory::Territory;
+    let world = &mut sim.world;
+    let mut army = [[0.0f64; 2]; OWNERS];
+    for unit in world.query::<&Unit>().iter(world) {
+        if unit.kind.fights() {
+            army[unit.owner as usize][0] += 1.0;
+            army[unit.owner as usize][1] += worth(&unit.kind.def().cost);
+        }
+    }
+    let mut houses = [0; OWNERS];
+    for b in world.query::<&Building>().iter(world) {
+        houses[b.owner as usize] += u32::from(b.done && !b.kind.is_wall());
+    }
+    let mut land = [0u32; OWNERS];
+    let claims = &world.resource::<Territory>().owner;
+    for owner in claims.iter().filter(|o| usize::from(**o) < OWNERS) {
+        land[*owner as usize] += 1;
+    }
+    let stats = world.resource::<Stats>();
+    let score = &world.resource::<crate::sim::score::Score>().total;
+    let convoys = world.resource::<Convoys>();
+    let mut text = String::new();
+    for owner in fight.setup.owners() {
+        let side = &world.resource::<Economy>().side[owner];
+        let t = &convoys.tally[owner];
+        let [looks, busy, waits] = hunger.0.get(owner).copied().unwrap_or_default();
+        let parts: Vec<String> = [
+            f64::from(fight.setup.seed),
+            owner as f64,
+            f64::from(tick / 1200),
+            f64::from(u8::from(convoys.on[owner])),
+            army[owner][0],
+            army[owner][1],
+            f64::from(stats.lost[owner]),
+            score[owner].lost,
+            f64::from(land[owner]),
+            f64::from(houses[owner]),
+            f64::from(side.made[0]),
+            f64::from(side.made[1]),
+            f64::from(side.made[2]),
+            side.money,
+            score[owner].earned,
+            f64::from(side.crew.digging),
+            f64::from(side.crew.hauling),
+            f64::from(looks),
+            f64::from(busy),
+            f64::from(waits),
+            f64::from(t.trips),
+            t.fees,
+            f64::from(t.delivered.iter().sum::<i32>()),
+            f64::from(t.lost.iter().sum::<i32>()),
+            f64::from(t.shot),
+            f64::from(t.stuck),
+            f64::from(t.unpaid),
+            f64::from(world.resource::<crate::sim::works::market::Market>().shot[owner]),
+            f64::from(ms / tick as f32),
+        ]
+        .iter()
+        .map(|v| format!("{v:.2}"))
+        .collect();
+        text += &format!(
+            "DATA,{},{},{}\n",
+            fight.setup.map.map().name,
+            ["A", "B"][kind_of(fight, owner)],
+            parts.join(",")
+        );
+    }
+    text
+}
+
+/// What stands behind the map and the kind of player in a line of `data`.
+pub const DATA: &str = "seed,owner,minute,convoys,units,army,fallen,lost,land,houses,steel,oil,chips,money,earned,\
+    digging,hauling,looks,busy,waits,trips,fees,delivered,gone,shot,stuck,unpaid,trade,ms";
 
 /// How every side gets on.
 fn report(sim: &mut Sim, fight: &Fight, tick: u32) -> String {
@@ -286,6 +446,22 @@ fn report(sim: &mut Sim, fight: &Fight, tick: u32) -> String {
         };
         let runs: Vec<_> = (0..3).map(|g| (runs(g, true), runs(g, false))).collect();
         text += &format!("        # runs, bought and sold {runs:?}\n");
+        // Where it digs and drills: how rich it is there, how far from home, and how deep the pit is.
+        let (home, land) = (fight.setup.home(owner), world.resource::<Land>());
+        for p in pits.iter().filter(|p| p.owner as usize == owner) {
+            let far = p.at.distance(home);
+            text += &format!(
+                "        @ pit {:.1} at {far:.0} m, {:.0} m deep\n",
+                p.rich, p.depth
+            );
+        }
+        for b in own().filter(|b| b.kind.gives() == Some(crate::sim::units::Good::Oil)) {
+            let (much, far) = (land.terrain.yields(b.kind, b.at), b.at.distance(home));
+            text += &format!(
+                "        @ {:?} {much:.1} at {far:.0} m, done {}\n",
+                b.kind, b.done
+            );
+        }
         for b in own().filter(|b| b.kind.is_factory() || b.kind.stores() || !b.done) {
             text += &format!(
                 "        # {:?} done {} at {:.0} stock {:?} making {:?} made {} queue {}\n",

@@ -63,6 +63,23 @@ On the first screen every computer player has a level and a character (the last 
   across the sea it stays close to the base, out of the reach of warships.
 - From the sixth minute on it has two radar cars. One drives 220 m behind each of the largest groups that are out, so that their
   artillery reaches as far as that of the base they go for; the others wait where everybody gathers.
+- Oil and ore (`maps.md`): it reads the same numbers as the colours show. Refineries go where the oil, less for each metre of
+  the way and for enemies nearby, is worth the most, up to 1500 m out; a rig where the water is deep and a field below it. Half
+  a minute after the start it stakes a pit in the best ground within 1500 m that is at least 1.4 times the usual, and builds
+  a mill beside it before most other things. Until that stands the workers dig at home. Without convoys only one refinery far
+  out is begun at a time, and gets its goods first: once three of them waited for steel for four minutes, and nothing else was
+  built meanwhile.
+- In matches with convoys (`works.md`, `raid.rs`): four fast vehicles lie in wait where the enemy's goods come by, from the third
+  minute on. It goes where it has seen trucks, between a producer and a factory it knows of, on the way from the best oil
+  around him, or to where the trucks of the market must come from the edge of the map. Never within 750 m of a headquarters or
+  barracks, and to the side of him that faces its own base only while his army is over here. They drive around the middle of
+  the map and stop for nobody on the way, shoot at trucks first, leave when somebody stronger comes, and try up to five places. After each band that did not come back it waits twice as long. Easy sends none, Medium one at a time, Hard and
+  Brutal two; a Raider one more, a Warden one less.
+- Where an own convoy or truck of the market was shot or is in danger, at least three vehicles go and stay for a minute, if they
+  are strong enough. Medium sends one such group, Hard and Brutal two, a Warden one more, Easy none. Nobody goes where
+  warships reach, and where the enemy lives across the sea only when somebody has landed.
+- While it is attacked its factories get their goods at once, whatever that costs. Without money and income its workers carry them.
+- Attack helicopters and planes that find no building weakly guarded enough go for trucks and cargo ships.
 - An ally among whose houses more than four tanks' worth of enemies stand gets up to half of those who are free, if they can
   walk there. They come back when it is quiet.
 - Vehicles below 60 % of their health go to engineers beside that place. A point of health costs one money, so this is for

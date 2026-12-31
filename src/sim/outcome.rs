@@ -190,6 +190,8 @@ pub struct Setup {
     pub pace: f32,
     /// The states of the Earth, each as strong as it is, who begin at peace with each other and trade.
     pub world: bool,
+    /// Whose goods go with convoys instead of trucks of his own (`convoy`).
+    pub convoys: [bool; OWNERS],
 }
 
 impl Default for Setup {
@@ -207,6 +209,7 @@ impl Default for Setup {
             money: 300.0,
             pace: 4.0,
             world: false,
+            convoys: [false; OWNERS],
         }
     }
 }

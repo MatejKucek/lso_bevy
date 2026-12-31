@@ -59,6 +59,9 @@ pub enum Plan {
     Attack,
     /// To an ally who is attacked.
     Aid,
+    /// Lies in wait for goods of the enemy, or guards a way of own ones (`raid`).
+    Raid,
+    Watch,
     /// Back to the others.
     Retreat,
 }
@@ -135,7 +138,7 @@ impl Mind {
         let count = |is: fn(UnitKind) -> bool| men.iter().filter(|m| is(m.kind)).count();
         format!(
             "free {free}, fear {:.0}, foes {}, marks {}, alarmed {}, odds {:.2}, crossing {afloat}, walls {}, in trenches {}, \
-             submarines {}, carriers {}, drops {}, squads: {}",
+             submarines {}, carriers {}, drops {}, raids {}, guards of ways {}, squads: {}",
             self.war.fear.strength(),
             self.senses.foes.len(),
             self.senses.marks.len(),
@@ -146,6 +149,8 @@ impl Mind {
             count(super::navy::is_sub),
             count(super::navy::is_carrier),
             self.drops.made,
+            self.raid.raids,
+            self.raid.watches,
             squads.join("; "),
         )
     }
@@ -167,10 +172,13 @@ impl Mind {
         self.count_taken();
         self.gather(view, orders);
         self.scout(view, orders);
+        self.follow_goods(view);
         self.lead(view, orders);
         self.spot(view, orders);
         self.defend(orders);
+        self.watch(view, orders);
         self.aid(view, orders);
+        self.raid(view, orders);
         self.attack(view, orders);
         self.muster(view, orders);
     }
@@ -488,7 +496,7 @@ impl Mind {
         }
     }
 
-    fn mix_of(&self, units: &[usize]) -> Mix {
+    pub(super) fn mix_of(&self, units: &[usize]) -> Mix {
         let mut mix = Mix::default();
         for i in units {
             let man = &self.senses.men[*i];
@@ -650,7 +658,7 @@ impl Mind {
         };
         self.war.call = Some(at);
         let helps = self.war.squads.iter().any(|s| s.plan == Plan::Aid);
-        if helps || self.war.squads.len() >= 3 {
+        if helps || self.armies().count() >= 3 {
             return;
         }
         let rally = self.war.rally.unwrap_or(self.senses.home);
@@ -678,8 +686,14 @@ impl Mind {
         }
     }
 
+    /// Squads that go to a place of the enemy or to an ally, or come from there.
+    pub(super) fn armies(&self) -> impl Iterator<Item = &Squad> {
+        let small = |s: &&Squad| !matches!(s.plan, Plan::Raid | Plan::Watch);
+        self.war.squads.iter().filter(small)
+    }
+
     /// Those among the free ones who can go far away and fight there.
-    fn ready(&self) -> Vec<usize> {
+    pub(super) fn ready(&self) -> Vec<usize> {
         let mut free = self.free();
         free.retain(|i| {
             let m = &self.senses.men[*i];
@@ -746,6 +760,9 @@ impl Mind {
             squad.units = men.iter().map(|i| self.senses.men[*i].id).collect();
             if men.is_empty() {
                 middles.push(Vec2::ZERO);
+                if squad.plan == Plan::Raid {
+                    self.lose_band(squad.goal);
+                }
                 continue;
             }
             let count = men.len() as f32;
@@ -757,6 +774,10 @@ impl Mind {
                 if middle.distance(rally) < 250.0 || resting * 2 > men.len() {
                     squad.units.clear();
                 }
+                continue;
+            }
+            if squad.plan == Plan::Raid {
+                self.lurk(view, squad, (&men, middle), orders);
                 continue;
             }
             // Whoever else of ours is there helps.
@@ -779,6 +800,10 @@ impl Mind {
                     goal: rally,
                     mode: Mode::Move,
                 });
+                continue;
+            }
+            if squad.plan == Plan::Watch {
+                self.stand_guard(squad, (&men, middle), orders);
                 continue;
             }
             if squad.plan == Plan::Aid {
@@ -914,11 +939,15 @@ impl Mind {
 
     /// Sends those who have gathered, if they are strong enough.
     fn attack(&mut self, view: &View, orders: &mut Orders) {
-        if self.war.alarmed || self.war.squads.len() >= 3 {
+        if self.war.alarmed || self.armies().count() >= 3 {
             return;
         }
         let free = self.ready();
-        let least = if self.war.squads.is_empty() { 16 } else { 8 };
+        let least = if self.armies().next().is_none() {
+            16
+        } else {
+            8
+        };
         if free.len() < least {
             return;
         }
@@ -928,11 +957,7 @@ impl Mind {
             Some((goal, odds)) => {
                 self.war.odds = odds;
                 // More of them follow those who are there already.
-                let helps = self
-                    .war
-                    .squads
-                    .iter()
-                    .any(|s| s.goal.distance(goal) < 900.0);
+                let helps = self.armies().any(|s| s.goal.distance(goal) < 900.0);
                 let nerve = self.traits.nerve * if helps { 0.5 } else { 1.0 };
                 let full = free.len() > 80;
                 (odds > nerve * nerve || full).then_some(goal)
@@ -963,7 +988,7 @@ impl Mind {
     }
 
     /// Lets these units leave together.
-    fn send(&mut self, units: Vec<Entity>, goal: Vec2, plan: Plan, orders: &mut Orders) {
+    pub(super) fn send(&mut self, units: Vec<Entity>, goal: Vec2, plan: Plan, orders: &mut Orders) {
         let used = |n: &u8| self.war.squads.iter().any(|s| s.number == *n);
         let number = (1..=9).find(|n| !used(n)).unwrap_or(1);
         let owner = self.owner;

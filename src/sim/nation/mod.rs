@@ -198,6 +198,11 @@ pub enum News {
         by: u8,
         on: u8,
     },
+    /// A convoy was shot, with all that was on it.
+    Waylaid {
+        good: Good,
+        amount: i32,
+    },
     /// Goods that nobody wants to sell, or to buy.
     NoTrade {
         good: Good,

@@ -183,6 +183,19 @@ impl Mind {
         let aim = aim.copied();
         self.air.aim[slot] = aim.map(|a| a.id);
         let Some(aim) = aim else {
+            // Goods on their way are better than nothing.
+            let from = ready.iter().map(|m| m.at).sum::<Vec2>() / ready.len() as f32;
+            // A truck is not worth as much as a building.
+            let safe = |p: Vec2| self.flak(p, GUARDED) * EXPOSED < health * 0.15;
+            if let Some(prey) = self.easy_prey(from, safe) {
+                let target = Target::Unit(prey);
+                let units = ready.iter().filter(|m| m.prey != Some(target));
+                let units: Vec<Entity> = units.map(|m| m.id).collect();
+                if !units.is_empty() {
+                    orders.push(Command::Attack { units, target });
+                }
+                return;
+            }
             // Nothing they could do: back, those who are still out there.
             let home = self.senses.home;
             let out = flock

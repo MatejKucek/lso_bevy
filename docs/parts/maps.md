@@ -57,6 +57,42 @@ the least size that has room, and one that is made smaller again keeps only as m
 - Forests are only there to look at, as in the original. They make room for houses, roads and pits.
 - On "metropolis" houses stop units, views and shots, and fall when enough shells burst beside them.
 
+## Oil and ore
+
+Code: `sim/riches.rs`; the colours are in `render/heat.rs`. All of it follows from the land and its number, and everybody may
+see it: overlays "Oil" (`[`) and "Ore" (`]`). They come by themselves while one looks for a place for a refinery, a rig or a
+pit, and the line beside the mouse says how much there is.
+
+**Oil**, as a multiple of what a refinery brought everywhere before (0.5 a second):
+
+| Where | Times the usual |
+|---|---|
+| Most of the land, and whole regions | nothing: no refinery can be built there |
+| Within 170 m of every place where somebody could begin, fading out up to 300 m | 0.75 |
+| One field for everybody who plays, 800 to 1100 m from the base, 520 to 650 m on small maps | 2.5 in the middle |
+| Fields of chance, 1000 m or more from every base, less on small maps | 1.5 to 4.5 in the middle |
+
+A rig brings 5 a second times this: 0.16 in shallow water up to 0.8 from 22 m of depth on, and more above a field, up to
+about 2.4. So a rig in the deep brings more than the best refinery. Who begins on an island has his own field below the sea,
+if there is deep water in reach.
+
+**Ore**, as a multiple of the steel from a load before:
+
+| Where | Times the usual |
+|---|---|
+| Within 300 m of every place where somebody could begin | 1.0 |
+| Flat land | 0.4 to 0.85 |
+| Lodes in flat land; everybody who plays has one, 250 to 660 m from the base | up to 2.2 |
+| Mountains, by height and by how steep the land is around the place | up to 4.2 |
+
+A deep pit brings more than a shallow one everywhere, as before.
+
+- The place counts for a building, and for a pit the mean of what is under it when it is staked.
+- The small patches at home are at all places of the map, whether somebody begins there or not, so the colours do not give away
+  where the enemy lives. The fields of those who play do lie near them.
+- On "quad" all four quarters are equally rich.
+- Test fields and sandboxes have the same everywhere, 1.0. `lso_bevy bench match ... even` plays matches that way, to compare.
+
 ## Left out, or simpler than in the original
 
 - Nobody can go into the houses of a town. Only explosions harm them; one cannot order an attack on one.

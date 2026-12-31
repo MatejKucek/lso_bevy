@@ -11,6 +11,7 @@ pub mod fires;
 pub mod forest;
 pub mod grain;
 pub mod ground;
+pub mod heat;
 pub mod icons;
 pub mod land;
 pub mod launch;
@@ -71,6 +72,7 @@ impl Plugin for PicturePlugin {
         .init_resource::<works::Shown>()
         .init_resource::<paving::Paved>()
         .init_resource::<overlays::Sheets>()
+        .init_resource::<heat::Heat>()
         .init_resource::<signs::Engineers>()
         .init_gizmo_group::<overlays::Reach>()
         .init_gizmo_group::<overlays::Front>()
@@ -102,7 +104,7 @@ impl Plugin for PicturePlugin {
                 paving::pave,
                 (works::earthworks, works::gates, works::borders),
                 trails::leave,
-                (overlays::survey, overlays::draw).chain(),
+                (overlays::survey, overlays::draw, heat::show).chain(),
                 (units::learn, units::draw, fires::shine).chain(),
             )
                 .chain()

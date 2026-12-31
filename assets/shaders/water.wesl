@@ -9,6 +9,7 @@ import bevy_pbr::render::{
     pbr_lighting::F_AB,
 };
 import super::air::{air, full_size, noise, seen, MAP, TIME, WET};
+import super::heat::heat_at;
 
 // Depth of the water in metres, one texel for each corner of the land.
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var depths: texture_2d<f32>;
@@ -143,6 +144,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     // A mirror covers what is under it.
     let glance = pow(1.0 - clamp(v.y, 0.0, 1.0), 5.0);
-    out.color = vec4(seen(out.color.rgb, p), max(cover, glance));
+    let heat = heat_at(p.xz);
+    out.color = vec4(mix(seen(out.color.rgb, p), heat.rgb, heat.a), max(max(cover, glance), heat.a));
     return out;
 }

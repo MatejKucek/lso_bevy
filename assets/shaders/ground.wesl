@@ -7,6 +7,7 @@ import bevy_pbr::render::{
     mesh_view_bindings::view,
 };
 import super::air::{air, full_size, seen, weathered, SNOW, WET};
+import super::heat::heat_at;
 import super::lit::lit_at;
 import super::paving::{paving, Spot};
 
@@ -143,6 +144,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     var out: FragmentOutput;
     out.color = apply_pbr_lighting(pbr_input);
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
-    out.color = vec4(seen(out.color.rgb, p), 1.0);
+    let heat = heat_at(p.xz);
+    out.color = vec4(mix(seen(out.color.rgb, p), heat.rgb, heat.a), 1.0);
     return out;
 }

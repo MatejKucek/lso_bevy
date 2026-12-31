@@ -22,6 +22,7 @@ mod tests;
 
 use super::base;
 use super::buildings::BuildingKind;
+use super::convoy::{Convoys, Rides};
 use super::economy::Economy;
 use super::nation::powers::Powers;
 use super::orders::{self, Ordered};
@@ -55,6 +56,8 @@ pub struct Care {
     pub mend: bool,
     /// Whatever is brought anywhere is brought here first.
     pub first: bool,
+    /// What is spent on convoys that come here, or take away what it makes.
+    pub rides: Rides,
     /// The market fills it up to the first number and takes what is above the second; 0 for never.
     pub buy: [i32; 3],
     pub sell: [i32; 3],
@@ -117,6 +120,12 @@ pub enum Job {
         building: Entity,
         on: bool,
     },
+    /// What is spent on convoys for this building.
+    Convoys {
+        owner: u8,
+        building: Entity,
+        rides: Rides,
+    },
     /// What the market does on its own with a good in a store.
     Limits {
         owner: u8,
@@ -161,6 +170,7 @@ pub struct View {
     pub market: Market,
     /// The trade between the nations, in the world.
     pub barter: Option<Barter>,
+    pub convoys: Convoys,
 }
 
 pub fn prepare(world: &mut World) {
@@ -207,6 +217,7 @@ pub fn show(world: &World, view: &mut View) {
     view.levels.extend(levels.iter().map(level::Level::area));
     view.market.clone_from(world.resource::<Market>());
     view.barter = world.get_resource::<Barter>().cloned();
+    view.convoys.clone_from(world.resource::<Convoys>());
 }
 
 /// The land is not an enemy's, and level enough for the building. The C# version only asks for the slope.
@@ -219,6 +230,7 @@ pub fn may_build(
     at: Vec2,
 ) -> bool {
     level_enough(terrain, at, kind.def().half)
+        && terrain.has_oil_for(kind, at)
         && !territory::is_hostile(territory.at(at), relations, owner)
 }
 
@@ -393,6 +405,17 @@ pub fn carry_out(
                     && b.owner == owner
                 {
                     b.care.first = on;
+                }
+            }
+            Job::Convoys {
+                owner,
+                building,
+                rides,
+            } => {
+                if let Ok((_, mut b, _)) = buildings.get_mut(building)
+                    && b.owner == owner
+                {
+                    b.care.rides = rides;
                 }
             }
             Job::Limits {

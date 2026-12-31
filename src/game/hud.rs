@@ -6,6 +6,7 @@ use super::flight;
 use super::keys::Order;
 use super::menu::Choice;
 use super::orbital;
+use super::overlays;
 use super::panel::{self, FIVE};
 use super::select::{Pointer, Selection};
 use super::ui::{
@@ -430,13 +431,19 @@ pub fn hint(
     battle: Res<Battle>,
     pointer: Res<Pointer>,
     draft: Res<Draft>,
-    space: Res<orbital::Space>,
+    (space, layers): (Res<orbital::Space>, Res<overlays::Layers>),
     scale: Res<UiScale>,
     window: Option<Single<&Window>>,
     mut node: Single<&mut Node, With<Hint>>,
     mut text: Single<&mut Text, With<HintText>>,
 ) {
-    let words = next(&battle, &pointer, &draft, &space);
+    let mut words = next(&battle, &pointer, &draft, &space);
+    if let Some(found) = overlays::find(&battle, *layers, &pointer) {
+        words = match words.is_empty() {
+            true => found,
+            false => format!("{found}\n{words}"),
+        };
+    }
     let at = pointer.screen.filter(|_| !pointer.on_panel);
     view(&mut node, at.is_some() && !words.is_empty());
     let (Some(at), Some(window)) = (at, window) else {

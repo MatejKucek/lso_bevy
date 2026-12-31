@@ -6,12 +6,13 @@
 //! cannot be wrong for long, whoever dies on the way.
 
 use super::buildings::{BuildingKind, Site};
+use super::convoy::{self, Convoys, Held, Load, Rides, Why};
 use super::economy::{Crew, Economy};
 use super::nation::{powers::Powers, science};
 use super::pit::{Pit, Pits};
 use super::travel::{Mode, Order, Route};
 use super::units::{Chassis, Good, Goods, TICKS, UnitKind};
-use super::works::{level::Levels, mend};
+use super::works::{level::Levels, market::Market, mend};
 use super::{Building, Health, Height, OWNERS, Pos, Sea, Unit, air};
 use crate::nav::{Nav, NavMap};
 use bevy::math::Vec2;
@@ -73,6 +74,9 @@ pub fn trips(world: &mut World, list: &mut Vec<Trip>) {
     let pits = world.resource::<Pits>().0.clone();
     let mut units = world.query::<(&Unit, &Work)>();
     let mut all: Vec<(u8, u8, Entity, Entity, u16)> = Vec::new();
+    for run in &world.resource::<Convoys>().runs {
+        all.push((run.owner, run.good as u8, run.from, run.to, 0));
+    }
     for (unit, work) in units.iter(world) {
         let good = work.good as u8;
         match work.task {
@@ -156,6 +160,11 @@ const DIG: u16 = 200;
 const MEND_TICKS: u16 = 6000;
 /// Ticks between two plans.
 const EVERY: u32 = 25;
+/// What it means to change to another pit, in metres; how many times the way from there to the nearest mill counts, and
+/// the longest way that is told from others.
+const SETTLED: f32 = 400.0;
+const TRIPS: f32 = 4.0;
+const LONG_WAY: f32 = 2500.0;
 /// Load that is worth a walk.
 const LEAST: i32 = 6;
 /// Workers that repair one building together.
@@ -191,7 +200,13 @@ pub(super) fn door(map: &NavMap, b: &Building, from: Vec2, radius: f32, seed: u3
 }
 
 /// A place for a ship beside the building, the one nearest to `from`.
-fn dock(sea: &NavMap, b: &Building, from: Option<Vec2>, radius: f32, beam: f32) -> Option<Vec2> {
+pub(super) fn dock(
+    sea: &NavMap,
+    b: &Building,
+    from: Option<Vec2>,
+    radius: f32,
+    beam: f32,
+) -> Option<Vec2> {
     if sea.is_closed() {
         return None;
     }
@@ -286,7 +301,13 @@ impl Ways<'_> {
 }
 
 /// Adds what is brought and returns how much was taken. A site becomes healthier with each load, up to `full`.
-fn deliver(b: &mut Building, health: &mut Health, full: i32, good: Good, load: i32) -> i32 {
+pub(super) fn deliver(
+    b: &mut Building,
+    health: &mut Health,
+    full: i32,
+    good: Good,
+    load: i32,
+) -> i32 {
     let def = b.kind.def();
     let (g, limit) = (
         good as usize,
@@ -592,7 +613,10 @@ pub fn plan(
     levels: Res<Levels>,
     powers: Res<Powers>,
     mut economy: ResMut<Economy>,
-    buildings: Query<(Entity, &Building)>,
+    mut commands: Commands,
+    mut convoys: ResMut<Convoys>,
+    market: Res<Market>,
+    mut buildings: Query<(Entity, &mut Building), Without<Unit>>,
     mut units: Query<(Entity, &Pos, &Unit, &mut Order, &mut Route, &mut Work)>,
 ) {
     if buildings.is_empty() {
@@ -600,6 +624,7 @@ pub fn plan(
     }
     let map = &*nav.map;
     let ways = Ways([map, &sea.0.map]);
+    convoys.tidy(nav.tick);
     for owner in 0..OWNERS as u8 {
         if !(nav.tick + u32::from(owner) * 3).is_multiple_of(EVERY) {
             continue;
@@ -633,8 +658,18 @@ pub fn plan(
         let mut diggers = vec![0u32; pits.0.len()];
         let mut graders = vec![0u32; levels.0.len()];
         let mut idle: Vec<usize> = Vec::new();
+        let convoyed = convoys.on[owner as usize];
+        for run in convoys.runs.iter().filter(|r| r.owner == owner) {
+            if let Some(to) = places.iter_mut().find(|p| p.id == run.to) {
+                to.coming[run.good as usize] += run.load;
+            }
+        }
         for row in 0..unit.len() {
             if unit[row].owner != owner || !unit[row].kind.hauls() {
+                continue;
+            }
+            // With convoys, vehicles and ships are only there for people.
+            if convoyed && !unit[row].kind.is_person() {
                 continue;
             }
             let w = &work[row];
@@ -750,7 +785,79 @@ pub fn plan(
         }
 
         let flown = idle.iter().any(|row| unit[*row].kind.flies());
+        let mut held: Vec<Held> = Vec::new();
+        // Somebody more urgent waits for the money.
+        let mut saves = false;
         for mut errand in errands(&places, flown) {
+            // Whose money it is about: that of the one who needs it, or who wants to get rid of it.
+            let asks = places[errand.from.unwrap_or(errand.to)].id;
+            let mut since = convoys.since(asks, errand.good);
+            let mut why = None;
+            while convoyed && errand.amount > 0 {
+                let side = &mut economy.side[owner as usize];
+                let hold = |kind| science::hold(&powers, Unit { kind, owner });
+                let age = since.map_or(0, |s| nav.tick - s);
+                let near = [convoys.near, convoys.sites];
+                let ride = match ride(&places, &errand, near, hold, age) {
+                    Way::Workers => break,
+                    Way::None => {
+                        why = Some(Why::Nobody);
+                        break;
+                    }
+                    Way::Ride(ride) => ride,
+                };
+                let (a, b) = (&places[ride.from], &places[errand.to]);
+                let fee = convoys.fee(a.b.at.distance(b.b.at), ride.by_sea);
+                let worth = ride.amount * market.price[errand.good as usize];
+                why = if ride.amount < ride.least {
+                    Some(Why::Few)
+                } else if let Some(why) = convoys.waits(owner, a.id, b.id, nav.tick) {
+                    Some(why)
+                } else if ride.counts && worth < fee * convoy::WORTH {
+                    Some(Why::Dear)
+                } else if saves || !side.can_pay(fee, 0) {
+                    convoys.tally[owner as usize].unpaid += 1;
+                    saves = true;
+                    Some(Why::Money)
+                } else {
+                    None
+                };
+                if why.is_some() {
+                    break;
+                }
+                let load = Load {
+                    owner,
+                    from: (a.id, &a.b),
+                    to: (b.id, &b.b),
+                    good: errand.good,
+                    amount: ride.amount,
+                    by_sea: ride.by_sea,
+                };
+                if !convoys.send(&mut commands, (&nav, &sea.0.map), &powers, load) {
+                    why = convoys.waits(owner, a.id, b.id, nav.tick);
+                    break;
+                }
+                since = None;
+                side.pay(fee, 0);
+                let g = errand.good as usize;
+                if let Ok((_, mut b)) = buildings.get_mut(a.id) {
+                    b.stock[g] -= ride.amount;
+                }
+                places[ride.from].free[g] -= ride.amount;
+                places[ride.from].b.stock[g] -= ride.amount;
+                places[errand.to].coming[g] += ride.amount;
+                errand.amount -= ride.amount;
+            }
+            if let Some(why) = why {
+                held.push(Held {
+                    owner,
+                    at: asks,
+                    good: errand.good,
+                    why,
+                    since: since.unwrap_or(nav.tick),
+                });
+                continue;
+            }
             while errand.amount > 0 && !idle.is_empty() {
                 let who = |row: usize| (at[row].0, unit[row]);
                 let holds = |unit: Unit| science::hold(&powers, unit);
@@ -777,10 +884,16 @@ pub fn plan(
             }
         }
 
+        if convoyed {
+            convoys.held.retain(|h| h.owner != owner);
+            convoys.held.append(&mut held);
+        }
+
         // Everybody else digs, if somebody can use the ore.
-        let smelts = places
-            .iter()
-            .any(|p| p.b.done && p.b.kind == BuildingKind::SteelMill);
+        let mills = places.iter().map(|p| &p.b);
+        let mills = mills.filter(|b| b.done && b.kind == BuildingKind::SteelMill);
+        let mills: Vec<Vec2> = mills.map(|b| b.at).collect();
+        let smelts = !mills.is_empty();
         for row in idle {
             let (p, w) = (at[row].0, &mut work[row]);
             // Land to be levelled comes first, unless the player has sent it to a pit.
@@ -812,16 +925,19 @@ pub fn plan(
                         diggers[i] < pit.crew()
                     }
             };
+            // The walk there is long only once, that to a mill every time, and rich ground is worth both.
+            let effort = |pit: &Pit| {
+                let far = mills.iter().map(|m| (m.distance(pit.at) - pit.radius).max(0.0));
+                let far = far.fold(f32::MAX, f32::min).min(LONG_WAY);
+                (pit.at.distance(p) + SETTLED + far * TRIPS) / pit.rich.max(0.1)
+            };
+            let reached = |pit: &Pit| map.nearest_free(pit.at, map.region(p), 8).is_some();
             let pit = pits
                 .0
                 .iter()
                 .enumerate()
-                .filter(|(i, pit)| chosen(*i, pit))
-                .min_by(|a, b| {
-                    a.1.at
-                        .distance_squared(p)
-                        .total_cmp(&b.1.at.distance_squared(p))
-                });
+                .filter(|(i, pit)| chosen(*i, pit) && (w.loyal || reached(pit)))
+                .min_by(|a, b| effort(a.1).total_cmp(&effort(b.1)));
             let digs = smelts && unit[row].kind.is_person();
             let goal = pit.filter(|_| digs).and_then(|(i, pit)| {
                 let spot = pit.spot(id[row].index_u32().wrapping_add(nav.tick / EVERY));
@@ -927,6 +1043,108 @@ fn errands(places: &[Place], flown: bool) -> Vec<Errand> {
     list
 }
 
+/// Where the goods for this errand come from, if they go this way.
+fn source(places: &[Place], errand: &Errand, way: usize) -> Option<usize> {
+    let to = &places[errand.to];
+    let least = if errand.rank == 2 { LEAST } else { 1 };
+    (0..places.len())
+        .filter(|i| *i != errand.to && errand.from.is_none_or(|f| f == *i))
+        .filter(|i| places[*i].joins(to, way) && places[*i].has_to_give(errand.good, to) >= least)
+        .min_by(|a, b| {
+            // A detour for a full load is worth it.
+            let far = |i: usize| {
+                let short = LEAST.min(errand.amount) - places[i].has_to_give(errand.good, to);
+                places[i].b.at.distance(to.b.at) + short.max(0) as f32 * 60.0
+            };
+            far(*a).total_cmp(&far(*b))
+        })
+}
+
+/// What a convoy could bring.
+struct Ride {
+    from: usize,
+    amount: i32,
+    /// It does not set off for less.
+    least: i32,
+    /// Only if the goods are worth the fee.
+    counts: bool,
+    by_sea: bool,
+}
+
+/// Who carries what an errand is about.
+enum Way {
+    Ride(Ride),
+    Workers,
+    /// Nobody has it, or gets there.
+    None,
+}
+
+/// The convoy for this errand, if it is not one for workers: over land, or else over the water. `age` says for how many
+/// ticks the goods have been waiting.
+fn ride(
+    places: &[Place],
+    errand: &Errand,
+    [near, sites]: [f32; 2],
+    hold: impl Fn(UnitKind) -> i32,
+    age: u32,
+) -> Way {
+    /// A ship does not leave a producer for less.
+    const SHIPLOAD: i32 = 100;
+    let to = &places[errand.to];
+    // Walls are built by hand.
+    if to.b.care.rides == Rides::Never || !to.b.done && to.b.kind.is_wall() {
+        return Way::Workers;
+    }
+    let near = if to.b.done { near } else { near.max(sites) };
+    let mut none = Way::None;
+    for by_sea in [false, true] {
+        let Some(from) = source(places, errand, usize::from(by_sea)) else {
+            continue;
+        };
+        let a = &places[from];
+        if a.b.care.rides == Rides::Never || !by_sea && a.b.at.distance(to.b.at) <= near {
+            none = Way::Workers;
+            continue;
+        }
+        let hold = hold(convoy::vehicle(by_sea));
+        let amount = errand.amount.min(a.has_to_give(errand.good, to)).min(hold);
+        let full = if by_sea { SHIPLOAD.min(hold) } else { hold };
+        // A producer says what is spent to empty it, everybody else what is spent to supply it.
+        let gives = errand.rank == 2;
+        let rides = if gives {
+            a.b.care.rides
+        } else {
+            to.b.care.rides
+        };
+        let (least, late) = match (rides, gives) {
+            (Rides::Swift, true) => (convoy::LOAD, false),
+            (Rides::Swift, false) => (LEAST, false),
+            // Nobody waits for these.
+            (_, true) => (full, false),
+            (Rides::Full, false) => (full, age >= convoy::LONG),
+            (_, false) => (convoy::LOAD, age >= convoy::PATIENCE),
+        };
+        // A site takes what it still needs, and a factory never has room for more than it wants.
+        let most = match to.b.done {
+            _ if gives => i32::MAX,
+            true => to.b.wants(errand.good),
+            false => errand.amount,
+        };
+        return Way::Ride(Ride {
+            from,
+            amount,
+            least: if late {
+                LEAST.min(errand.amount)
+            } else {
+                least.min(most)
+            },
+            counts: !late && rides != Rides::Swift,
+            by_sea,
+        });
+    }
+    none
+}
+
 /// Who gets the errand, from where, and how much: the one who brings the most per second. `way` says whether
 /// it is done over land, over the water or through the air.
 fn give(
@@ -942,18 +1160,7 @@ fn give(
     if to.region[way].is_none() || !idle.iter().any(|row| fits(*row)) {
         return None;
     }
-    let least = if errand.rank == 2 { LEAST } else { 1 };
-    let from = (0..places.len())
-        .filter(|i| *i != errand.to && errand.from.is_none_or(|f| f == *i))
-        .filter(|i| places[*i].joins(to, way) && places[*i].has_to_give(errand.good, to) >= least)
-        .min_by(|a, b| {
-            // A detour for a full load is worth it.
-            let far = |i: usize| {
-                let short = LEAST.min(errand.amount) - places[i].has_to_give(errand.good, to);
-                places[i].b.at.distance(to.b.at) + short.max(0) as f32 * 60.0
-            };
-            far(*a).total_cmp(&far(*b))
-        })?;
+    let from = source(places, errand, way)?;
     let amount = errand.amount.min(places[from].has_to_give(errand.good, to));
     let (start, trip) = (places[from].b.at, places[from].b.at.distance(to.b.at));
     let per_unit = |row: usize| {

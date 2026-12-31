@@ -34,6 +34,10 @@ pub struct WaterExtension {
     mirror: Handle<Image>,
     #[texture(126, filterable = false)]
     sun: Handle<Image>,
+    /// `heat`.
+    #[texture(110)]
+    #[sampler(111)]
+    pub heat: Handle<Image>,
 }
 
 /// The pictures the water is made from, for the rays that it mirrors.
@@ -58,6 +62,7 @@ pub fn setup(
     mut commands: Commands,
     battle: Res<Battle>,
     veil: Res<Veil>,
+    heat: Res<super::heat::Heat>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<WaterMaterial>>,
@@ -81,6 +86,7 @@ pub fn setup(
                 air: veil.buffer.clone(),
                 mirror: rays::MIRROR,
                 sun: rays::WATER_SUN,
+                heat: heat.none.clone(),
             },
         })),
         NotShadowCaster,

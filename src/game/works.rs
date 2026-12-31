@@ -7,9 +7,12 @@ use super::ui::{
 };
 use super::{Battle, PLAYER};
 use crate::sim::buildings::BuildingKind;
+use crate::sim::convoy::{PATIENCE, Rides, Why};
+use crate::sim::nation::perks::Stat;
 use crate::sim::orders::Command;
+use crate::sim::riches::rate;
 use crate::sim::runner::{Runner, Snapshot};
-use crate::sim::units::Good;
+use crate::sim::units::{Good, TICKS};
 use crate::sim::works::barter::ORDER;
 use crate::sim::works::market::{LOAD, MOST_RUNS, PEOPLE, Run};
 use crate::sim::works::trench::{self, Trench};
@@ -312,6 +315,8 @@ pub enum Press {
     WholeWall,
     Mend,
     First,
+    /// The next of what can be spent on convoys for it.
+    Rides,
     Leave,
     /// Changes the level at which a store buys or sells.
     Limit(usize, bool, i32),
@@ -326,6 +331,8 @@ pub enum When {
     Store,
     Wall,
     Post,
+    /// The player has convoys.
+    Convoys,
 }
 
 #[derive(Component, Clone, Copy)]
@@ -339,6 +346,9 @@ pub enum Words {
     State,
     Goods(usize),
     Level(usize, bool),
+    /// What is spent on convoys for a building, and what it waits for.
+    Rides,
+    Waits,
 }
 
 /// The market sheet is open.
@@ -412,6 +422,9 @@ pub fn setup(mut commands: Commands) {
             sheet
                 .spawn(card(464.0, 22.0))
                 .with_child((Words::State, text("", 13.0, FAINT)));
+            sheet
+                .spawn((When::Convoys, card(464.0, 20.0)))
+                .with_child((Words::Waits, text("", 12.0, FAINT)));
             for g in 0..PEOPLE {
                 sheet.spawn((When::Store, line())).with_children(|row| {
                     row.spawn(field(108.0))
@@ -455,6 +468,15 @@ pub fn setup(mut commands: Commands) {
                 (Press::WholeWall, When::Wall, "Whole wall   Shift+Del"),
                 (Press::Leave, When::Post, "Everybody out"),
             ]);
+            sheet.spawn(line()).with_children(|row| {
+                row.spawn((
+                    button(ui::Press::Works(Press::Rides)),
+                    Skin::Key,
+                    When::Convoys,
+                    field(200.0),
+                ))
+                .with_child((Words::Rides, text("", 13.0, TEXT)));
+            });
         });
     });
 }
@@ -539,6 +561,11 @@ pub fn press(
                 building,
                 on: !b.care.first,
             },
+            Press::Rides => Job::Convoys {
+                owner,
+                building,
+                rides: b.care.rides.next(),
+            },
             Press::Limit(g, sell, by) => {
                 let change = |level: i32, on: bool| level + if on { by } else { 0 };
                 Job::Limits {
@@ -557,6 +584,45 @@ pub fn press(
     for _ in 0..if shift && trades { 5 } else { 1 } {
         runner.send(Command::Works(job.clone()));
     }
+}
+
+/// Why goods do not come to this building, or leave it, and whether that is bad.
+fn waits(state: &Snapshot, id: Entity, b: &Building) -> (String, bool) {
+    let convoys = &state.works.convoys;
+    let mut parts = Vec::new();
+    let mut bad = false;
+    for h in convoys.held.iter().filter(|h| h.at == id) {
+        let good = NAMES[h.good as usize];
+        let why = match h.why {
+            // Whoever has only just begun to wait has no trouble.
+            Why::Busy | Why::Few if state.tick < h.since + PATIENCE => continue,
+            Why::Nobody => "none to be had".into(),
+            Why::Few => "too little for a load".into(),
+            Why::Dear => "not worth the fee".into(),
+            Why::Money => "no money for the fee".into(),
+            Why::Shut(until) => {
+                let left = until.saturating_sub(state.tick) as f32 / TICKS;
+                format!("way not safe, {left:.0} s")
+            }
+            Why::Busy => "too many under way".into(),
+        };
+        bad |= !matches!(h.why, Why::Few | Why::Busy);
+        parts.push(format!("{good}: {why}"));
+    }
+    if parts.is_empty() {
+        let coming = convoys.runs.iter().filter(|r| r.to == id);
+        let mut sum = [0; 3];
+        coming.for_each(|r| sum[r.good as usize] += r.load);
+        let list = (0..3).filter(|g| sum[*g] > 0);
+        let list: Vec<String> = list.map(|g| format!("{} {}", sum[g], NAMES[g])).collect();
+        let words = match (list.is_empty(), b.care.rides) {
+            (true, Rides::Never) => "Workers carry the goods, slowly and for nothing".into(),
+            (true, _) => "No goods are waited for".into(),
+            _ => format!("On the way: {}", list.join(", ")),
+        };
+        return (words, false);
+    }
+    (parts.join("   "), bad)
 }
 
 fn say(
@@ -578,17 +644,19 @@ fn say(
     match words {
         Words::Price(g) => plain(format!("${}", market.price[g])),
         Words::Stock(PEOPLE) => plain(format!("have {:.0}", side.people.floor())),
-        Words::Stock(g) if state.works.barter.is_none() => {
-            plain(format!("have {}", side.stock[g]))
-        }
+        Words::Stock(g) if state.works.barter.is_none() => plain(format!("have {}", side.stock[g])),
         Words::Hint => plain(match &state.works.barter {
             None => "Trucks carry it to and from the edge of the map. Shift: five".into(),
-            Some(_) => "The states trade with each other: somebody has to have it, or to need it".into(),
+            Some(_) => {
+                "The states trade with each other: somebody has to have it, or to need it".into()
+            }
         }),
         Words::Stock(g) => {
-            let wish = state.works.barter.as_ref().map_or(0, |b| {
-                b.wishes[PLAYER as usize][g].amount
-            });
+            let wish = state
+                .works
+                .barter
+                .as_ref()
+                .map_or(0, |b| b.wishes[PLAYER as usize][g].amount);
             let words = match wish {
                 0 => format!("have {}", side.stock[g]),
                 w if w > 0 => format!("{} want {w}", side.stock[g]),
@@ -654,18 +722,34 @@ fn say(
         Words::Runs => {
             let own = market.runs.iter().filter(|r| r.owner == PLAYER);
             let (buy, sell): (Vec<&Run>, Vec<&Run>) = own.partition(|r| r.buy);
-            plain(format!(
+            let mut line = format!(
                 "On the way: {} trucks bring goods, {} fetch some (most {MOST_RUNS})",
                 buy.iter().filter(|r| !r.back).count(),
                 sell.len()
-            ))
+            );
+            let convoys = &state.works.convoys;
+            if convoys.on[PLAYER as usize] {
+                let own = convoys.runs.iter().filter(|r| r.owner == PLAYER);
+                let tally = &convoys.tally[PLAYER as usize];
+                line = format!(
+                    "Trade: {} trucks. Convoys: {}, ${:.0} for {} trips so far, {} shot",
+                    buy.len() + sell.len(),
+                    own.count(),
+                    tally.fees,
+                    tally.trips,
+                    tally.shot
+                );
+            }
+            plain(line)
         }
         _ => {
-            let Some((_, b, health)) = building else {
+            let Some((id, b, health)) = building else {
                 return plain(String::new());
             };
             let def = b.kind.def();
             match words {
+                Words::Rides => plain(b.care.rides.name().into()),
+                Words::Waits => waits(state, *id, b),
                 Words::Title if b.done => plain(def.name.into()),
                 Words::Title => plain(format!("Site: {}", def.name)),
                 Words::State => {
@@ -714,6 +798,10 @@ pub fn write(
             When::Store => b.is_some_and(|b| b.done && b.kind.stores()),
             When::Wall => b.is_some_and(|b| b.kind.is_wall()),
             When::Post => b.is_some_and(|b| b.done && b.kind.is_post()),
+            When::Convoys => {
+                let has = state.works.convoys.on[PLAYER as usize];
+                has && b.is_some_and(|b| !b.kind.is_wall())
+            }
         };
         view(&mut node, on);
     }
@@ -721,7 +809,15 @@ pub fn write(
         return;
     }
     for (what, mut text, mut color) in &mut words {
-        let (new, lacking) = say(*what, state, building.as_ref());
+        let (mut new, lacking) = say(*what, state, building.as_ref());
+        if matches!(what, Words::State)
+            && let Some((_, b, _)) = building.filter(|(_, b, _)| b.done)
+            && matches!(b.kind, BuildingKind::Refinery | BuildingKind::OilRig)
+        {
+            let own = state.nation.powers.of(b.owner, Stat::Oil);
+            let brings = rate(&battle.terrain, b.kind, b.at) * own;
+            new += &format!("   brings {brings:.1} a second");
+        }
         put(&mut text, new);
         let usual = match what {
             Words::Offer(..) | Words::Title | Words::Goods(_) => TEXT,

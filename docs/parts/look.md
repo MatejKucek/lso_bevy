@@ -78,6 +78,8 @@ wakes with light green water in them, vehicles tracks that fade after 40 s.
 | F10 | Danger | reach of all enemy weapons one knows of, pink against aircraft |
 | F11 | Supply | which goods are carried where; dashes run along, longer ones for more carriers |
 | ` | Front | the line halfway between own and known enemy land and troops |
+| [ | Oil | where a refinery or a rig brings how much, over land, sea and the small map: violet is little, yellow the most, grey nothing |
+| ] | Ore | the same for steel from a pit |
 
 Many circles are drawn as one outline.
 

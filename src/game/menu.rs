@@ -76,6 +76,8 @@ pub enum Choice {
     Forest,
     Money,
     Pace,
+    /// Goods go with convoys, or with trucks that everybody builds.
+    Convoys,
     Begin,
     Quit,
     Resume,
@@ -719,6 +721,15 @@ fn players_page(
             let pace = format!("Income: {:.0} times", setup.pace);
             small(line, Choice::Pace, pace, false, 176.0);
         });
+        sheet.spawn(row()).with_children(|line| {
+            let on = setup.convoys[PLAYER_SEAT];
+            let words = if on {
+                "Goods: convoys come by themselves, for a fee"
+            } else {
+                "Goods: carried by trucks that you build"
+            };
+            small(line, Choice::Convoys, words, on, 0.0);
+        });
         team_colors(sheet, setup, shown, paint);
     });
 }
@@ -1072,6 +1083,10 @@ pub fn set_up(
             Choice::Forest => plan.0.map.forest = next(&[0, 1, 2, 3], plan.0.map.forest, back),
             Choice::Money => plan.0.money = next(&MONEY, plan.0.money, back),
             Choice::Pace => plan.0.pace = next(&PACES, plan.0.pace, back),
+            Choice::Convoys => {
+                let on = !plan.0.convoys[PLAYER_SEAT];
+                plan.0.convoys.fill(on);
+            }
             Choice::Begin => begin(&mut coming, Scenario::Match(plan.0)),
             Choice::Quit => {
                 exit.write(AppExit::Success);

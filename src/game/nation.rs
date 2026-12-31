@@ -791,6 +791,10 @@ pub fn tell(battle: Res<Battle>, mut alerts: ResMut<Alerts>, mut told: Local<(u3
                 let words = format!("{} asks for help against {} (U)", who(by), name(on));
                 (words, true)
             }
+            News::Waylaid { good, amount } => {
+                let good = GOODS[good as usize].to_lowercase();
+                (format!("Convoy lost with {amount} {good}"), true)
+            }
             News::NoTrade { good, buy } => {
                 let good = GOODS[good as usize].to_lowercase();
                 let words = if buy {

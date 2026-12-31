@@ -5,10 +5,12 @@ use super::earth;
 use super::kept::Kept;
 use super::places;
 use super::relief::{self, RING};
+use super::riches::Riches;
 use super::terrain::Terrain;
 use crate::nav::CHUNK;
 use bevy::math::{IVec2, Vec2, Vec3, ivec2, vec2, vec3};
 use std::f32::consts::TAU;
+use std::sync::Arc;
 
 /// The large forms of a map.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -440,6 +442,7 @@ impl Choice {
             ..=8 => self.eight(seed).to_vec(),
             _ => self.seats(seed),
         };
+        let begin = bases;
         let bases = match self.map().style {
             Style::Quad if seats.len() > 8 || bases.iter().any(|b| seats[4..].contains(b)) => {
                 &seats[..]
@@ -447,6 +450,13 @@ impl Choice {
             Style::Quad => &seats[..4],
             _ => bases,
         };
+        let mut land = self.shape(seed, bases, again);
+        let four = self.map().style == Style::Quad;
+        land.riches = Arc::new(Riches::new(&land, begin, &seats, four, seed));
+        land
+    }
+
+    fn shape(&self, seed: u32, bases: &[Vec2], again: bool) -> Terrain {
         // On the largest maps it is made like all others, on a grid, or it would take minutes.
         if self.map().style == Style::Plains && self.size <= 32 {
             let land = Terrain::generate(self.chunks(), bases, 0.0, seed);
@@ -465,7 +475,6 @@ mod tests {
     use super::super::units::Domain;
     use super::super::{Building, Land, Sea, Settings, base, scenario::Scenario};
     use super::*;
-    use std::sync::Arc;
 
     fn choice(name: &str, size: i32) -> Choice {
         Choice {

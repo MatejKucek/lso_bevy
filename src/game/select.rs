@@ -135,7 +135,7 @@ impl Pointer {
     }
 
     /// The pit that would be staked now: as wide as the mouse was dragged, or of usual size around it.
-    fn pit(&self) -> Option<(Vec2, f32)> {
+    pub fn pit(&self) -> Option<(Vec2, f32)> {
         const USUAL: f32 = 80.0;
         let to = self.ground.filter(|_| self.staking)?;
         Some(match self.edge {
@@ -834,7 +834,8 @@ pub fn show_places(
         let (terrain, paved) = (&battle.terrain, state.paved());
         let fits = base::fits_turned((map, sea), terrain, &state.pits, paved, kind, shape)
             && !works::is_foreign(state, at)
-            && level_enough(terrain, at, kind.def().half);
+            && level_enough(terrain, at, kind.def().half)
+            && terrain.has_oil_for(kind, at);
         let color = if fits { MOVE } else { ATTACK };
         let lift = if kind.is_flat() { 0.5 } else { 3.0 };
         frame(&mut gizmos, shape, color, [0.0, lift]);

@@ -10,7 +10,7 @@ use super::groups::Groups;
 use super::nation::{perks::Stat, powers::Powers};
 use super::travel::{Mode, Order, Route};
 use super::units::{Category, DT, Goods, UnitKind};
-use super::{Building, OWNERS, Sea, Stats};
+use super::{Building, Land, OWNERS, Sea, Stats};
 use crate::nav::{Nav, NavMap};
 use bevy::math::Vec2;
 use bevy::prelude::*;
@@ -21,9 +21,10 @@ const MONEY: f64 = 1.0;
 const PEOPLE: f64 = 0.5;
 const DECAY: f64 = 0.8;
 /// Ticks for one unit of oil and of chips; a unit of chips takes one of steel.
-const OIL_EVERY: u32 = 40;
-/// A rig out at sea brings ten times as much as a refinery, but only ships get there.
-const RIG_EVERY: u32 = 4;
+pub const OIL_EVERY: u32 = 40;
+/// A rig out at sea brings ten times as much as a refinery, but only ships get there. How much it is in the end depends
+/// on the place (`riches`).
+pub const RIG_EVERY: u32 = 4;
 const CHIPS_EVERY: u32 = 200;
 /// Ore in a unit of steel. A load is worth 2.4 at the surface and 4.8 in 33 m. The C# version moves other
 /// volumes; both come to a few units per trip.
@@ -95,7 +96,7 @@ fn due(tick: u32, every: u32, factor: f32) -> bool {
 
 /// Income, smelting, oil and chips.
 pub fn bring_forth(
-    nav: Res<Nav>,
+    (nav, land): (Res<Nav>, Res<Land>),
     rules: Res<Rules>,
     powers: Res<Powers>,
     mut economy: ResMut<Economy>,
@@ -126,7 +127,7 @@ pub fn bring_forth(
                 } else {
                     OIL_EVERY
                 };
-                let oil = powers.of(b.owner, Stat::Oil);
+                let oil = powers.of(b.owner, Stat::Oil) * land.terrain.yields(b.kind, b.at);
                 if due(nav.tick, every, oil) && b.stock[1] < room[1] {
                     b.stock[1] += 1;
                     economy.side[owner].made[1] += 1;

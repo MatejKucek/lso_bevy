@@ -2,6 +2,7 @@
 
 use super::base::{self, Rules};
 use super::buildings::BuildingKind;
+use super::convoy::Convoys;
 use super::economy::Economy;
 use super::maps::Style;
 use super::nation::{Nations, regard::Regards};
@@ -180,10 +181,17 @@ pub fn settle(world: &mut World, owner: u8, middle: Vec2, turned: bool) {
     let side = &mut world.resource_mut::<Economy>().side[owner as usize];
     (side.money, side.people) = (300.0, 60.0);
     let (at, radius) = START_PIT;
-    let pit = Pit::new(owner, place(at), radius);
+    let terrain = world.resource::<Land>().terrain.clone();
+    let pit = Pit::staked(owner, place(at), radius, &terrain);
     world.resource_mut::<Pits>().0.push(pit);
     let map = world.resource::<Nav>().map.clone();
-    let crew = [(UnitKind::WORKER, 30, 2.0), (UnitKind::TRUCK, 2, 10.0)];
+    // Who has convoys needs no trucks for goods.
+    let trucks = if world.resource::<Convoys>().on[owner as usize] {
+        0
+    } else {
+        2
+    };
+    let crew = [(UnitKind::WORKER, 30, 2.0), (UnitKind::TRUCK, trucks, 10.0)];
     let mut list = Vec::new();
     for (row, (kind, count, pitch)) in crew.into_iter().enumerate() {
         for i in 0..count {
@@ -306,6 +314,7 @@ fn match_of(setup: Setup, settings: Settings) -> Sim {
                 rules.level[owner] = level;
                 rules.character[owner] = setup.characters[owner];
             }
+            world.resource_mut::<Convoys>().on[owner] = setup.convoys[owner];
             settle(
                 world,
                 owner as u8,

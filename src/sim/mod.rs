@@ -11,6 +11,7 @@ pub mod arms;
 pub mod base;
 pub mod buildings;
 pub mod city;
+pub mod convoy;
 pub mod course;
 pub mod defence;
 pub mod designs;
@@ -47,6 +48,7 @@ pub mod showcase;
 pub mod sight;
 pub mod smoke;
 pub mod states;
+pub mod riches;
 pub mod terrain;
 pub mod transport;
 pub mod travel;
@@ -637,6 +639,7 @@ impl Sim {
         world.init_resource::<orders::Inbox>();
         world.init_resource::<economy::Economy>();
         world.init_resource::<pit::Pits>();
+        world.init_resource::<convoy::Convoys>();
         world.init_resource::<outcome::Outcome>();
         world.init_resource::<plans::Plans>();
         world.init_resource::<groups::Groups>();
@@ -719,6 +722,7 @@ impl Sim {
                     economy::produce,
                     work::carry,
                     work::plan,
+                    convoy::drive,
                     pit::sink,
                     roofs,
                     timed("economy"),

@@ -46,6 +46,10 @@ pub struct GroundExtension {
     grains: Handle<Image>,
     #[texture(125)]
     lit: Handle<Image>,
+    /// `heat`.
+    #[texture(110)]
+    #[sampler(111)]
+    pub heat: Handle<Image>,
 }
 
 impl MaterialExtension for GroundExtension {
@@ -62,7 +66,7 @@ pub fn setup(
     battle: Res<Battle>,
     mut images: ResMut<Assets<Image>>,
     mut grounds: ResMut<Assets<GroundMaterial>>,
-    veil: Res<Veil>,
+    (veil, heat): (Res<Veil>, Res<super::heat::Heat>),
     mut media: ResMut<Assets<ScatteringMedium>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     mut grains: Local<Option<Handle<Image>>>,
@@ -86,6 +90,7 @@ pub fn setup(
             cells,
             grains,
             lit: rays::LIT,
+            heat: heat.none.clone(),
         },
     });
     commands.insert_resource(Pieces::new(ground));

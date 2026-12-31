@@ -4,12 +4,13 @@
 
 use super::super::base::{self, NewUnit};
 use super::super::buildings::BuildingKind;
+use super::super::convoy::{Grave, MOURNS};
 use super::super::economy::{Economy, Side};
 use super::super::nation::powers::Powers;
 use super::super::travel::{Mode, Order, Route};
 use super::super::units::{Good, UnitKind};
 use super::super::work::{Work, at_door, door, go};
-use super::super::{Building, OWNERS, Pos, Unit};
+use super::super::{Building, Each, OWNERS, Pos, Unit};
 use super::barter::Barter;
 use super::mend::Standing;
 use crate::nav::{Nav, NavMap};
@@ -54,6 +55,8 @@ pub struct Run {
     pub store: Entity,
     /// It has been there.
     pub back: bool,
+    /// Where it is.
+    pub at: Vec2,
     gate: Vec2,
     goal: Vec2,
     price: i32,
@@ -71,6 +74,9 @@ pub struct Market {
     pub runs: Vec<Run>,
     /// Stores no truck gets to, and the tick from which on it is worth another look.
     shut: Vec<(Entity, u32)>,
+    /// Trucks of each side that were shot, and where that was lately.
+    pub shot: Each<u32>,
+    pub graves: Vec<Grave>,
 }
 
 impl Default for Market {
@@ -80,6 +86,8 @@ impl Default for Market {
             volume: [0; 4],
             runs: Vec::new(),
             shut: Vec::new(),
+            shot: Each::default(),
+            graves: Vec::new(),
         }
     }
 }
@@ -177,6 +185,7 @@ impl Market {
             truck,
             store,
             back: false,
+            at: gate,
             gate,
             goal,
             price,
@@ -310,12 +319,23 @@ pub fn drive(
     if market.runs.is_empty() {
         return;
     }
-    market.runs.retain_mut(|run| {
+    let Market {
+        runs, shot, graves, ..
+    } = &mut *market;
+    graves.retain(|g| g.tick + MOURNS > nav.tick);
+    runs.retain_mut(|run| {
         // Shot: everything on it is lost.
         let Ok((at, unit, mut order, mut route, mut work)) = units.get_mut(run.truck) else {
+            shot[run.owner as usize] += 1;
+            graves.push(Grave {
+                owner: run.owner,
+                at: run.at,
+                tick: nav.tick,
+            });
             return false;
         };
         let (p, radius) = (at.0, unit.kind.def().radius);
+        run.at = p;
         run.left -= 1;
         let store = buildings.get_mut(run.store).ok();
         if run.left == 0 || run.tries > TRIES || (store.is_none() && !run.back) {

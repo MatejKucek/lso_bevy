@@ -5,6 +5,7 @@ use super::air::Flight;
 use super::airfield;
 use super::arms::Arms;
 use super::buildings::{BuildingKind, Site};
+use super::convoy::Convoys;
 use super::economy::Economy;
 use super::fight::Gun;
 use super::frame::Frame;
@@ -341,7 +342,7 @@ pub fn think(
     rules: Res<Rules>,
     land: Res<Land>,
     pits: Res<Pits>,
-    economy: Res<Economy>,
+    (economy, convoys): (Res<Economy>, Res<Convoys>),
     territory: Res<Territory>,
     (relations, powers): (Res<Relations>, Res<Powers>),
     mut inbox: ResMut<Inbox>,
@@ -385,7 +386,10 @@ pub fn think(
             .iter()
             .filter(|u| u.owner == owner && u.kind == UnitKind::TRUCK)
             .count();
-        if trucks + making(UnitKind::TRUCK) < TRUCKS && queued(&[UnitKind::TRUCK]) == 0 {
+        if !convoys.on[owner as usize]
+            && trucks + making(UnitKind::TRUCK) < TRUCKS
+            && queued(&[UnitKind::TRUCK]) == 0
+        {
             make(UnitKind::TRUCK);
         }
         if queued(&[UnitKind::RIFLEMAN]) < 2 {

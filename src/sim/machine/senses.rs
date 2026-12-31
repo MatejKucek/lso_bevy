@@ -185,7 +185,12 @@ impl Senses {
     /// Those whom an army on land has to beat there. Hardly anything on land hits a ship, so ships count only with what
     /// they do to the army; otherwise a few freighters at the coast would look like a fight that never ends.
     pub fn guards_near(&self, p: Vec2, reach: f32) -> Mix {
-        let mut mix = self.walls_near(p, reach);
+        self.guards_at(p, reach, reach)
+    }
+
+    /// The same, with those of the buildings that are not further away than `walls`.
+    pub fn guards_at(&self, p: Vec2, reach: f32, walls: f32) -> Mix {
+        let mut mix = self.walls_near(p, walls);
         for clump in self.clumps.iter().filter(|c| c.at.distance(p) < reach) {
             if clump.sails {
                 mix.threaten(&clump.shells);

@@ -460,8 +460,11 @@ fn describe(act: Act, view: &nation::View) -> String {
             let mut line = format!("{} health", def.health);
             match def.site {
                 Site::Land => {}
-                Site::Water => line += "\nStands in the water",
+                Site::Water => line += "\nStands in the water, the deeper the better",
                 Site::Coast => line += "\nAt the coast",
+            }
+            if kind == BuildingKind::Refinery {
+                line += "\nOnly where there is oil. Colours show how much";
             }
             line
         }
@@ -469,7 +472,9 @@ fn describe(act: Act, view: &nation::View) -> String {
             "{}\nEach is paid when there is money; a right click takes the last one back",
             LAYOUTS[i as usize].about
         ),
-        Act::Pit => "Ore for steel: drag it from edge to edge".into(),
+        Act::Pit => {
+            "Ore for steel: drag it from edge to edge.\nPoor in flat country, rich in mountains".into()
+        }
         Act::Draw(Tool::Road) => {
             "$8 per 100 m. Twice as fast on it, also over water; drag or click, a right click ends it"
                 .into()
