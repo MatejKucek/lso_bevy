@@ -6,7 +6,7 @@ use super::ui::{
     AMBER, Button, DARK, LARGE, LIVELY, Press, SMALL, Skin, TEXT, Taps, Tip, WARM, bold, button,
     column, one_line, put, row, slab, view,
 };
-use super::{Battle, PLAYER};
+use super::{Battle, me};
 use crate::sim::groups::{Doing, GROUPS, Group, Job};
 use crate::sim::orders::Command;
 use crate::sim::runner::{Runner, Snapshot};
@@ -99,7 +99,7 @@ pub fn setup(mut commands: Commands) {
 /// The group of the player's that is selected as a whole, and nobody else.
 pub fn chosen(state: &Snapshot, selection: &Selection) -> Option<u8> {
     let whole = |g: &&Group| {
-        g.owner == PLAYER
+        g.owner == me()
             && !g.units.is_empty()
             && g.units.len() == selection.units.len()
             && g.units.iter().all(|id| selection.units.contains(id))
@@ -136,7 +136,7 @@ pub fn act(
     if battle.is_changed() {
         let groups = &mut selection.bypass_change_detection().groups;
         for (n, units) in groups.iter_mut().enumerate() {
-            let group = state.groups.find(PLAYER, n as u8);
+            let group = state.groups.find(me(), n as u8);
             *units = group.map(|g| g.units.clone()).unwrap_or_default();
         }
     }
@@ -159,12 +159,12 @@ pub fn act(
             .building
             .and_then(|id| Some((id, state.building(id)?)));
         if let Some((building, b)) = factory
-            && b.owner == PLAYER
+            && b.owner == me()
             && b.kind.is_factory()
         {
             let fed = state.groups.feed(building).map(|f| f.number);
             runner.send(Command::Group(Job::Feed {
-                owner: PLAYER,
+                owner: me(),
                 building,
                 number: (fed != Some(number)).then_some(number),
             }));
@@ -177,7 +177,7 @@ pub fn act(
         let mut units: Vec<Entity> = selection.units.iter().copied().collect();
         units.sort_unstable();
         runner.send(Command::Group(Job::Form {
-            owner: PLAYER,
+            owner: me(),
             number,
             units: units.clone(),
             add: !control,
@@ -196,7 +196,7 @@ pub fn act(
     let twice = last
         .replace((n, now))
         .is_some_and(|(m, t)| m == n && now - t < 0.35);
-    if twice && let Some(group) = state.groups.find(PLAYER, number) {
+    if twice && let Some(group) = state.groups.find(me(), number) {
         rig.focus = group.at;
     }
 }
@@ -204,7 +204,7 @@ pub fn act(
 /// What the group does, in a word.
 fn doing(state: &Snapshot, group: &Group) -> String {
     let mut fronts = state.fronts.all.iter();
-    let holds = fronts.any(|f| f.owner == PLAYER && f.group == Some(group.number));
+    let holds = fronts.any(|f| f.owner == me() && f.group == Some(group.number));
     let mut words = match group.doing {
         Doing::Waiting if holds => "Holding",
         Doing::Waiting => "Waiting",
@@ -230,7 +230,7 @@ pub fn write(
         return;
     }
     let state = &battle.snapshot;
-    let group = |n: usize| state.groups.find(PLAYER, n as u8);
+    let group = |n: usize| state.groups.find(me(), n as u8);
     let whole = chosen(state, &selection);
     let feed = selection.building.and_then(|id| state.groups.feed(id));
     let mut any = false;
@@ -285,7 +285,7 @@ pub fn show(battle: Res<Battle>, selection: Res<Selection>, mut gizmos: Gizmos) 
     let Some(feed) = state.groups.feed(id) else {
         return;
     };
-    if let (Some(b), Some(group)) = (state.building(id), state.groups.find(PLAYER, feed.number)) {
+    if let (Some(b), Some(group)) = (state.building(id), state.groups.find(me(), feed.number)) {
         let flat = |p: Vec2| vec3(p.x, battle.terrain.top(p) + 0.5, p.y);
         let line = (0..=32).map(|i| flat(b.at.lerp(group.at, i as f32 / 32.0)));
         gizmos.linestrip(line, FEED);

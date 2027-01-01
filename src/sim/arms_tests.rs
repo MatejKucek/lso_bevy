@@ -13,6 +13,7 @@ use super::units::{Chassis, TICKS, UnitKind};
 use super::vision::Vision;
 use super::weapons::Weapon;
 use super::*;
+use crate::same;
 use bevy::math::{vec2, vec3};
 
 const CHUNKS: IVec2 = IVec2::splat(8);
@@ -159,7 +160,7 @@ fn cluster_shells_split_and_cover_more_ground() {
         let mut sim = start();
         let men: Vec<Entity> = (0..24)
             .map(|i| {
-                let p = vec2(500.0, 500.0) + Vec2::from_angle(i as f32 * 2.4) * (45.0 + i as f32);
+                let p = vec2(500.0, 500.0) + same::from_angle(i as f32 * 2.4) * (45.0 + i as f32);
                 put(&mut sim, Chassis::LightInfantry, "Rifle", 1, p)
             })
             .collect();

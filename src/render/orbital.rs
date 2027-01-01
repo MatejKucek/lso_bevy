@@ -8,7 +8,7 @@ use super::mass::{Copy, Lists, Step, Tint};
 use super::puffs::Puff;
 use super::units::{Eye, LEVELS, level};
 use crate::game::orbital::is_linked;
-use crate::game::{Battle, PLAYER};
+use crate::game::{Battle, me};
 use crate::sim::orbital::{ALTITUDE, PAD_HEIGHT, Sat, SatKind};
 use bevy::math::{Vec3Swizzles, vec3};
 use bevy::platform::collections::HashMap;
@@ -97,7 +97,7 @@ impl Parts<'_> {
     ) {
         let state = &battle.snapshot;
         let terrain = &*battle.terrain;
-        let friends = state.relations.friends[PLAYER as usize];
+        let friends = state.relations.friends[me() as usize];
         for pad in state.orbit.pads.iter().filter(|p| p.is_ready()) {
             let Some(b) = state.building(pad.id) else {
                 continue;
@@ -161,7 +161,7 @@ impl Parts<'_> {
                 flags,
             ));
             // What is left of its warheads or missiles; only its owner knows.
-            if sat.owner == PLAYER && sat.kind.ammo() > 0 {
+            if sat.owner == me() && sat.kind.ammo() > 0 {
                 let left = f32::from(sat.ammo) / f32::from(sat.kind.ammo());
                 over.push(Icon::bar(spot + Vec2::Y * SIGN_PIXELS * 0.62, 34.0, left));
             }

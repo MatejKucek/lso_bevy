@@ -2,6 +2,7 @@
 //! and a small town. Same shapes in the same places, so that both versions can be measured on it.
 
 use crate::nav::Shape;
+use crate::same::SameAngle;
 use bevy::math::{Vec2, vec2};
 use std::f32::consts::FRAC_PI_4;
 
@@ -52,7 +53,7 @@ pub fn shapes() -> Vec<Shape> {
         let way = [Vec2::X, -Vec2::Y, -Vec2::X, Vec2::Y][arm % 4];
         let q = p + way * length * 120.0;
         let half = vec2((q - p).length() * 0.5 + 15.0, 15.0);
-        list.push(slab((p + q) * 0.5, half, way.to_angle()));
+        list.push(slab((p + q) * 0.5, half, way.same_to_angle()));
         p = q;
         if arm % 2 == 1 {
             length += 1.0;

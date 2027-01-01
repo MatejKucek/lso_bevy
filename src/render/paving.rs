@@ -3,7 +3,7 @@
 
 use super::ground::GroundMaterial;
 use super::land::Pieces;
-use crate::game::{Battle, PLAYER};
+use crate::game::{Battle, me};
 use crate::sim::airfield::{ASIDE, HALF_WIDTH};
 use crate::sim::buildings::BuildingKind;
 use crate::sim::frame::Frame;
@@ -66,7 +66,7 @@ pub fn pave(
         return;
     }
     let state = &battle.snapshot;
-    let friends = state.relations.friends[PLAYER as usize];
+    let friends = state.relations.friends[me() as usize];
     let built = |kind: BuildingKind| {
         let all = state.buildings.iter().map(|b| &b.1);
         all.filter(move |b| b.kind == kind && b.done && b.noticed & friends != 0)

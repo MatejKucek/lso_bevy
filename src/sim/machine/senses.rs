@@ -5,6 +5,7 @@
 use super::navy::is_sub;
 use super::power::{Mix, Punch};
 use super::{Mind, View};
+use crate::same::{self, Same};
 use crate::sim::air;
 use crate::sim::buildings::{BuildingKind, Site};
 use crate::sim::rounds::Target;
@@ -332,7 +333,7 @@ impl Mind {
         let sees = |p: Vec2| view.vision.at(p) & friends != 0;
         let lies_open = |p: Vec2| {
             let around = (0..8).filter(|i| {
-                let way = Vec2::from_angle(*i as f32 * std::f32::consts::TAU / 8.0);
+                let way = same::from_angle(*i as f32 * std::f32::consts::TAU / 8.0);
                 sees(p + way * AROUND)
             });
             sees(p) && around.count() >= 4
@@ -468,7 +469,7 @@ impl Mind {
                 || (tick - f.tick > 200 && looks)
         };
         senses.foes.retain(|f| !gone(f));
-        let keep = FADES.powf(passed as f32 / (60.0 * TICKS));
+        let keep = FADES.same_powf(passed as f32 / (60.0 * TICKS));
         let mut met = Mix::default();
         met.join(&senses.met, keep);
         for foe in &now {
@@ -480,7 +481,7 @@ impl Mind {
         senses.foes.sort_by_key(|f| f.id);
         let armed = |f: &&Foe| f.kind.flies() && f.kind.is_soldier();
         let wings = senses.foes.iter().filter(armed).count() as f32;
-        senses.wings = wings.max(senses.wings * 0.5f32.powf(passed as f32 / LANDS));
+        senses.wings = wings.max(senses.wings * 0.5f32.same_powf(passed as f32 / LANDS));
         senses.sum_up();
     }
 }

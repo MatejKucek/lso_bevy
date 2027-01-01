@@ -4,7 +4,7 @@
 use super::keys::Order;
 use super::select::{Pointer, Selection};
 use super::ui::{Press, Taps};
-use super::{Battle, PLAYER};
+use super::{Battle, me};
 use crate::sim::air::{Duty, HIGHEST, LOWEST, Phase, share_left};
 use crate::sim::airfield::{self, Link};
 use crate::sim::base;
@@ -34,13 +34,13 @@ pub fn home_at(battle: &Battle, pointer: &Pointer) -> Option<Entity> {
     let state = &battle.snapshot;
     if let Some(id) = pointer.over {
         let b = state.building(id)?;
-        let lives = b.done && b.owner == PLAYER && airfield::belongs(b.kind);
+        let lives = b.done && b.owner == me() && airfield::belongs(b.kind);
         return lives.then_some(id);
     }
     let at = pointer.ground?;
     let ship = |u: &&UnitView| {
         let def = u.unit.kind.def();
-        def.class == Class::Carrier && u.unit.owner == PLAYER && u.at.distance(at) < def.radius
+        def.class == Class::Carrier && u.unit.owner == me() && u.at.distance(at) < def.radius
     };
     state.units.iter().find(ship).map(|u| u.id)
 }
@@ -51,7 +51,7 @@ pub fn link(battle: &Battle, kind: BuildingKind, frame: &Frame) -> Option<Link> 
         return None;
     }
     let state = &battle.snapshot;
-    let own = || state.buildings.iter().filter(|b| b.1.owner == PLAYER);
+    let own = || state.buildings.iter().filter(|b| b.1.owner == me());
     let all = |kind| own().filter(move |b| b.1.kind == kind);
     let runways = all(BuildingKind::Runway).map(|b| (b.0, b.1.frame()));
     let parking: Vec<Frame> = all(BuildingKind::Parking).map(|b| b.1.frame()).collect();

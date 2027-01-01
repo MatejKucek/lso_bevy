@@ -8,6 +8,7 @@ use super::sites::{beside, home_region};
 use super::war::{Plan, Squad};
 use super::{Mind, Orders, View};
 use crate::nav::NavMap;
+use crate::same::{self, Same};
 use crate::sim::buildings::BuildingKind;
 use crate::sim::ferry;
 use crate::sim::orders::Command;
@@ -92,7 +93,7 @@ pub(super) fn water_near(sea: &NavMap, p: Vec2, region: Option<u32>, reach: f32)
         let count = (ring * 6).max(1);
         (0..count)
             .map(|i| i as f32 / count as f32 * std::f32::consts::TAU)
-            .map(|angle| p + Vec2::from_angle(angle) * ring as f32 * STEP)
+            .map(|angle| p + same::from_angle(angle) * ring as f32 * STEP)
             .find(|p| {
                 let here = sea.region(*p);
                 here.is_some() && (region.is_none() || here == region)
@@ -153,7 +154,7 @@ impl Mind {
         foes.for_each(|f| met.add(&Punch::of_unit(f.kind), 1.0));
         let mut rivals = Mix::default();
         let passed = self.traits.every as f32 / (60.0 * TICKS);
-        rivals.join(&self.sea.rivals, FADES.powf(passed));
+        rivals.join(&self.sea.rivals, FADES.same_powf(passed));
         if met.strength() >= rivals.strength() {
             rivals = met;
         }
@@ -286,7 +287,7 @@ impl Mind {
         let (map, sea) = (&*view.nav.map, &*view.sea.0.map);
         let ground = home_region(map, target)?;
         let places = (0..216).filter_map(|i| {
-            let way = Vec2::from_angle((i % 24) as f32 / 24.0 * std::f32::consts::TAU);
+            let way = same::from_angle((i % 24) as f32 / 24.0 * std::f32::consts::TAU);
             let p = target + way * (130.0 + 120.0 * (i / 24) as f32);
             let p = beside(map, p, Some(ground))?;
             water_near(sea, p, Some(waters), 130.0)?;

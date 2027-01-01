@@ -21,6 +21,7 @@ use super::{
     Relations, Sea, Seen, Shot, Stats, Unit, row_of,
 };
 use crate::nav::{Nav, NavMap};
+use crate::same::SameAngle;
 use bevy::ecs::entity::Entities;
 use bevy::math::{Vec2, Vec3Swizzles, vec3};
 use bevy::prelude::*;
@@ -425,7 +426,7 @@ impl Field<'_> {
                 gun.aim(slot, None);
                 continue;
             };
-            let bearing = (aim.at - me.at).to_angle();
+            let bearing = (aim.at - me.at).same_to_angle();
             // The turret follows the most important weapon that has something to do.
             if !turns {
                 *turret = turn(*turret, bearing, me.aim * DT);
@@ -486,7 +487,11 @@ impl Field<'_> {
                 .and_then(|reach| self.threats.worst(me.muzzle(), reach, enemies, friends));
             let Some(threat) = threat else { continue };
             me.go_off(gun, slot, def);
-            *turret = turn(*turret, (threat.at.xz() - me.at).to_angle(), me.aim * DT);
+            *turret = turn(
+                *turret,
+                (threat.at.xz() - me.at).same_to_angle(),
+                me.aim * DT,
+            );
             let roll = || arms::chance(self.tick, me.id, u64::from(threat.number));
             let hits = roll() < defence::catches(def, threat);
             return Some(Fired {
@@ -523,7 +528,7 @@ impl Field<'_> {
                 continue;
             }
             gun.shells = true;
-            let bearing = (at - me.at).to_angle();
+            let bearing = (at - me.at).same_to_angle();
             *turret = turn(*turret, bearing, me.aim * DT);
             let off = between(*turret, bearing);
             if gun.reload[slot] > 0 || off.abs() > 0.12 || !self.free(me, def, to + Vec3::Y) {

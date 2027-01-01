@@ -7,7 +7,7 @@ use super::ui::{
     self, AMBER, Button, DIM, FAINT, LIVELY, Press, TEXT, Taps, Tip, WARM, bold, button, card,
     put, text, view,
 };
-use super::{Battle, PLAYER};
+use super::{Battle, me};
 use crate::render::colors;
 use crate::sim::nation::Job;
 use crate::sim::nation::perks::Perk;
@@ -182,7 +182,7 @@ fn list(side: &mut ChildSpawnerCommands) {
         };
         side.spawn((Row(i), button(press_of(Deed::Row(i))), node))
             .with_children(|line| {
-                line.spawn((Swatch(PLAYER), Node { width: px(12), height: px(21), ..default() }))
+                line.spawn((Swatch(me()), Node { width: px(12), height: px(21), ..default() }))
                     .insert(BackgroundColor(Color::BLACK));
                 let cell = |width: f32| Node {
                     width: px(width),
@@ -271,18 +271,18 @@ fn chosen(side: &mut ChildSpawnerCommands) {
 
 fn swap_with(state: &Snapshot, other: u8) -> Option<(Perk, Perk)> {
     let side = &state.nation.nations.side;
-    regard::fair_swap(&side[PLAYER as usize], &side[other as usize])
+    regard::fair_swap(&side[me() as usize], &side[other as usize])
 }
 
 fn sale_of(state: &Snapshot, regards: &Regards, other: u8) -> Option<(Perk, i32)> {
     let side = &state.nation.nations.side;
-    let value = regards.value(PLAYER, other);
-    regard::for_sale(&side[PLAYER as usize], &side[other as usize], value)
+    let value = regards.value(me(), other);
+    regard::for_sale(&side[me() as usize], &side[other as usize], value)
 }
 
 /// Whether somebody waits for an answer.
 fn waits(state: &Snapshot, regards: &Regards, by: u8) -> bool {
-    regards.asked(by, PLAYER).is_some() || state.nation.nations.offered(by, PLAYER).is_some()
+    regards.asked(by, me()).is_some() || state.nation.nations.offered(by, me()).is_some()
 }
 
 /// The buttons on the sheet.
@@ -298,7 +298,7 @@ pub fn press(
     let Some(regards) = &state.nation.regards else {
         return;
     };
-    let owner = PLAYER;
+    let owner = me();
     for tap in &taps.list {
         let Press::Nation(Act::World(deed)) = tap.press else {
             continue;
@@ -377,7 +377,7 @@ pub fn press(
 
 /// How one stands with somebody, in a word or two and with the number.
 fn thinks(state: &Snapshot, regards: &Regards, who: u8) -> (String, Color) {
-    let value = regards.value(PLAYER, who);
+    let value = regards.value(me(), who);
     let color = match value {
         v if v < regard::HOSTILE => WARM,
         v if v < regard::TENSE => AMBER,
@@ -387,7 +387,7 @@ fn thinks(state: &Snapshot, regards: &Regards, who: u8) -> (String, Color) {
     if waits(state, regards, who) {
         return ("waits for an answer".into(), AMBER);
     }
-    match state.relations.stance(PLAYER, who) {
+    match state.relations.stance(me(), who) {
         Stance::War => ("at war with you".into(), WARM),
         Stance::Allied => (format!("ally {value:+.0}"), LIVELY),
         Stance::Peace => (format!("{} {value:+.0}", Regards::word(value)), color),
@@ -419,10 +419,10 @@ fn facts(state: &Snapshot, regards: &Regards, who: u8) -> String {
     let others = regards.all & !(1 << who);
     let allies = each(relations.friends[who as usize] & others).collect();
     let wars = each(relations.enemies(who) & others).collect();
-    let far = regards.distance(PLAYER, who) / 1000.0;
-    let (own, his) = (power(regards, PLAYER), power(regards, who));
-    let value = regards.value(PLAYER, who);
-    let goes = regards.nature(PLAYER, who) - value;
+    let far = regards.distance(me(), who) / 1000.0;
+    let (own, his) = (power(regards, me()), power(regards, who));
+    let value = regards.value(me(), who);
+    let goes = regards.nature(me(), who) - value;
     let tends = match goes {
         g if g > 6.0 => "it gets better by itself",
         g if g < -6.0 => "it gets worse by itself",
@@ -439,34 +439,37 @@ fn facts(state: &Snapshot, regards: &Regards, who: u8) -> String {
         format!("Allies: {}. At war with: {}.", names(allies), names(wars)),
     ];
     let minutes = |ticks: u32| (ticks as f32 / TICKS / 60.0).ceil();
-    let stance = relations.stance(PLAYER, who);
+    let stance = relations.stance(me(), who);
     let says = match stance {
         Stance::War => format!(
             "At war for {:.0} minutes.",
-            minutes(regards.war_of(PLAYER, who, tick))
+            minutes(regards.war_of(me(), who, tick))
         ),
-        _ if regards.called(PLAYER, who).is_some() => {
-            let ally = regards.called(PLAYER, who).map_or(String::new(), name);
+        _ if regards.called(me(), who).is_some() => {
+            let ally = regards.called(me(), who).map_or(String::new(), name);
             format!("They attack your ally {ally}, who leaves you if you do not declare war on them.")
         }
-        _ if regards.is_cowed(who, PLAYER, tick) => {
+        _ if regards.is_cowed(who, me(), tick) => {
             "They are afraid of you: they will pay, and not attack.".into()
         }
-        Stance::Peace if regards.has_reason(PLAYER, who, tick) => {
+        Stance::Peace if regards.has_reason(me(), who, tick) => {
             "You have a reason for war that the others accept.".into()
         }
-        Stance::Peace if regards.has_reason(who, PLAYER, tick) => {
+        Stance::Peace if regards.has_reason(who, me(), tick) => {
             "They have a reason for war against you.".into()
         }
-        Stance::Peace if regards.fear(relations, PLAYER, who) > FEARED => {
+        Stance::Peace if !regards.is_person(who) && regards.fear(relations, me(), who) > FEARED => {
             "They would give way to a threat.".into()
         }
-        Stance::Peace if regards.fear(relations, who, PLAYER) > FEARED => {
+        Stance::Peace if regards.fear(relations, who, me()) > FEARED => {
             "They are much stronger than you and not far away.".into()
         }
         _ => String::new(),
     };
     lines.push(says);
+    if regards.is_person(who) {
+        lines.push("A person plays this state.".into());
+    }
     lines.join("\n")
 }
 
@@ -482,16 +485,16 @@ fn wave(tension: f32) -> &'static str {
 
 /// The states in the order in which they are listed: whoever waits for an answer comes first.
 fn order(state: &Snapshot, regards: &Regards, filter: Filter) -> Vec<u8> {
-    let mut all: Vec<u8> = each(regards.all & !(1 << PLAYER)).collect();
+    let mut all: Vec<u8> = each(regards.all & !(1 << me())).collect();
     let key = |o: u8| match filter {
-        Filter::Near => regards.distance(PLAYER, o),
-        Filter::Friends => match state.relations.stance(PLAYER, o) {
+        Filter::Near => regards.distance(me(), o),
+        Filter::Friends => match state.relations.stance(me(), o) {
             Stance::Allied => -200.0,
-            _ => -regards.value(PLAYER, o),
+            _ => -regards.value(me(), o),
         },
-        Filter::Enemies => match state.relations.stance(PLAYER, o) {
+        Filter::Enemies => match state.relations.stance(me(), o) {
             Stance::War => -200.0,
-            _ => regards.value(PLAYER, o),
+            _ => regards.value(me(), o),
         },
         Filter::Powers => -regards.power[o as usize],
     };
@@ -560,25 +563,25 @@ pub fn write(
         }));
     }
     let Some(picked) = desk.picked else { return };
-    let offer = state.nation.nations.offered(picked, PLAYER);
-    let asked = regards.asked(picked, PLAYER);
+    let offer = state.nation.nations.offered(picked, me());
+    let asked = regards.asked(picked, me());
     for mut node in &mut boxes.p2() {
         view(&mut node, offer.is_some() || asked.is_some());
     }
-    let stance = state.relations.stance(PLAYER, picked);
-    let side = &state.economy.side[PLAYER as usize];
+    let stance = state.relations.stance(me(), picked);
+    let side = &state.economy.side[me() as usize];
     let (swap, sale) = (
         swap_with(state, picked),
         sale_of(state, regards, picked),
     );
-    let waiting = regards.asked(PLAYER, picked).is_some();
-    let wait = regards.waits(PLAYER, picked, state.tick);
+    let waiting = regards.asked(me(), picked).is_some();
+    let wait = regards.waits(me(), picked, state.tick);
     let peace = stance == Stance::Peace;
     // Whether a button is on, and whether it can be pressed at all.
     let now = |deed: Deed| {
         let can = |pact| {
-            let sent = state.nation.nations.offered(PLAYER, picked) == Some(pact);
-            !sent && possible(&state.outcome, &state.relations, PLAYER, picked, pact)
+            let sent = state.nation.nations.offered(me(), picked) == Some(pact);
+            !sent && possible(&state.outcome, &state.relations, me(), picked, pact)
         };
         let off = match deed {
             Deed::Money(money) => stance == Stance::War || !side.can_pay(money, 0),
@@ -692,7 +695,7 @@ pub fn write(
                     let second = (*tick as f32 / TICKS) as u32;
                     let line = event.words(|o| regards.name(o).into());
                     let line = line[..1].to_uppercase() + &line[1..];
-                    let own = event.who().contains(&PLAYER);
+                    let own = event.who().contains(&me());
                     (
                         format!("{}:{:02}  {line}", second / 60, second % 60),
                         if own { AMBER } else { FAINT },
@@ -721,15 +724,15 @@ pub fn tell(
         *last = 0;
     }
     let near = |o: u8| {
-        regards.are_neighbours(PLAYER, o)
-            || state.relations.stance(PLAYER, o) != Stance::Peace
+        regards.are_neighbours(me(), o)
+            || state.relations.stance(me(), o) != Stance::Peace
             || regards
                 .state(o)
                 .is_some_and(|s| s.tier == crate::sim::states::Tier::Great)
     };
     for (_, event) in regards.events.iter().filter(|e| e.0 > *last) {
         let who = event.who();
-        let own = who.contains(&PLAYER);
+        let own = who.contains(&me());
         let told = match event {
             Event::War { .. } | Event::Out { .. } => !own && who.iter().any(|o| near(*o)),
             Event::Incident { .. } => own,

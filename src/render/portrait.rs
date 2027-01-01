@@ -2,7 +2,7 @@
 //! thread of their own paints them without the graphics card, and the picture of the battle does not wait for them.
 
 use super::looks::{self, Looks, is_animated};
-use super::models::{FOLDER, Model, Paint};
+use super::models::{Model, Paint, folder};
 use super::rotors;
 use super::units::{COLORS, round_name};
 use crate::sim::designs::Design;
@@ -120,7 +120,7 @@ struct Texture {
 impl Texture {
     /// A smaller size of a picture packed as DXT5.
     fn load(name: &str) -> Self {
-        let path = format!("{FOLDER}/textures/models/{name}_c.dds");
+        let path = format!("{}/textures/models/{name}_c.dds", folder());
         let data = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
         let number =
             |at: usize| u32::from_le_bytes(data[at..at + 4].try_into().expect("bytes")) as usize;

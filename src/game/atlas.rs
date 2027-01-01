@@ -1,13 +1,14 @@
 //! The screen on which one chooses a state of the world: a map with all of them, their names below it, and what is to
 //! be known about the chosen one.
 
-use super::PLAYER;
-use super::menu::{Choice, choice, column, extent, heading, row, shade, small};
+use super::menu::{Choice, Page, column, extent, go_on, heading, row, shade, small};
 use super::minimap::Fit;
+use super::party::{Party, Role};
 use super::ui::{self, FAINT, Press, TEXT, Tip, bold, button, card, text};
+use crate::net::lobby::Room;
 use crate::sim::OWNERS;
 use crate::sim::earth;
-use crate::sim::outcome::Setup;
+use crate::sim::outcome::{Seat, Setup};
 use crate::sim::states::{self, Bloc, State, Tier};
 use bevy::prelude::*;
 
@@ -36,9 +37,21 @@ fn hardness(tier: Tier) -> &'static str {
     }
 }
 
-pub fn page(all: &mut ChildSpawnerCommands, setup: &Setup, picture: Handle<Image>) {
+/// Who of the others plays the state at this place.
+fn other(setup: &Setup, party: &Party, place: usize) -> Option<String> {
+    let owner = setup.owner_at(place)?;
+    let is_other = setup.seats[owner] == Seat::Player && owner != party.seat;
+    is_other.then(|| party.who(owner).unwrap_or("somebody else").into())
+}
+
+pub fn page(
+    all: &mut ChildSpawnerCommands,
+    setup: &Setup,
+    party: &Party,
+    picture: Handle<Image>,
+) {
     let states = earth::starts(OWNERS);
-    let own = setup.state(PLAYER as usize);
+    let own = setup.state(party.seat);
     all.spawn(row()).with_children(|line| {
         line.spawn(text("The world", 30.0, TEXT)).insert(Node {
             margin: UiRect::horizontal(px(18)),
@@ -52,7 +65,7 @@ pub fn page(all: &mut ChildSpawnerCommands, setup: &Setup, picture: Handle<Image
     });
     all.spawn(Node::default()).with_children(|line| {
         column(line, WIDE as f32 + 24.0, |sheet| {
-            map(sheet, setup, &states, picture);
+            map(sheet, setup, party, &states, picture);
             let node = Node {
                 flex_wrap: FlexWrap::Wrap,
                 width: px(WIDE as f32 + 8.0),
@@ -64,13 +77,18 @@ pub fn page(all: &mut ChildSpawnerCommands, setup: &Setup, picture: Handle<Image
                 for (place, state) in list {
                     let on = own.is_some_and(|o| o.name == state.name);
                     let press = Press::Menu(Choice::Place(place));
+                    let other = other(setup, party, place);
                     let mut key = names.spawn((button(press), card(NAME, 24.0)));
                     key.insert(ui::Button {
                         press,
                         on,
-                        off: false,
+                        off: other.is_some(),
                     });
+                    if let Some(name) = &other {
+                        key.insert(Tip(format!("{name} plays it").into()));
+                    }
                     let shade = match state.tier {
+                        _ if other.is_some() => ui::WARM,
                         Tier::Great => ui::AMBER,
                         Tier::Middle => TEXT,
                         Tier::Small => FAINT,
@@ -81,21 +99,56 @@ pub fn page(all: &mut ChildSpawnerCommands, setup: &Setup, picture: Handle<Image
         });
         column(line, BESIDE, |sheet| {
             if let Some(state) = own {
-                about(sheet, setup, &state);
+                about(sheet, setup, party, &state);
+            }
+            if let Some(room) = &party.room {
+                people(sheet, setup, room);
             }
         });
     });
     all.spawn(row()).with_children(|line| {
         small(line, Choice::Quit, "Quit", false, 110.0);
-        small(line, Choice::World, "Another match", false, 150.0);
+        // Others have come for this match, and not for another one.
+        if !party.is_shared() {
+            small(line, Choice::World, "Another match", false, 150.0);
+        }
+        small(line, Choice::Page(Page::People), party.others(), false, 150.0);
         let size = format!("Size: {}", extent(&setup.map));
-        small(line, Choice::Size, size, false, 220.0);
+        if party.role == Role::Guest {
+            line.spawn(card(220.0, 30.0))
+                .with_child(text(size, 14.0, FAINT));
+        } else {
+            small(line, Choice::Size, size, false, 220.0);
+        }
         let name = own.map_or("nobody", |s| s.name);
-        choice(line, Choice::Begin, format!("Start as {name}"), true);
+        go_on(line, setup, party, Page::Map, format!("Start as {name}"));
     });
 }
 
-fn map(sheet: &mut ChildSpawnerCommands, setup: &Setup, states: &[State], picture: Handle<Image>) {
+/// Everybody who has come, and what he plays.
+fn people(sheet: &mut ChildSpawnerCommands, setup: &Setup, room: &Room) {
+    heading(sheet, "People");
+    for person in &room.people {
+        let seat = usize::from(person.seat);
+        let state = setup.state(seat).map_or("nobody", |s| s.name);
+        sheet.spawn(row()).with_children(|line| {
+            line.spawn((card(16.0, 20.0), BackgroundColor(shade(seat))));
+            let words = format!("{}: {state}", person.name);
+            line.spawn(text(words, 14.0, TEXT)).insert(Node {
+                margin: UiRect::horizontal(px(6)),
+                ..default()
+            });
+        });
+    }
+}
+
+fn map(
+    sheet: &mut ChildSpawnerCommands,
+    setup: &Setup,
+    party: &Party,
+    states: &[State],
+    picture: Handle<Image>,
+) {
     let fit = Fit::new(setup.map.extent(), WIDE);
     let node = Node {
         width: px(WIDE as f32),
@@ -109,9 +162,10 @@ fn map(sheet: &mut ChildSpawnerCommands, setup: &Setup, states: &[State], pictur
             let seats = setup.map.seats(setup.seed);
             for (place, (at, state)) in seats.iter().zip(states).enumerate() {
                 let owner = setup.owner_at(place);
-                let own = owner == Some(PLAYER as usize);
+                let own = owner == Some(party.seat);
+                let other = other(setup, party, place);
                 let half = match state.tier {
-                    _ if own => 10.0,
+                    _ if own || other.is_some() => 10.0,
                     Tier::Great => 8.0,
                     Tier::Middle => 6.0,
                     Tier::Small => 5.0,
@@ -132,9 +186,16 @@ fn map(sheet: &mut ChildSpawnerCommands, setup: &Setup, states: &[State], pictur
                 let color = owner.map_or(FAINT, shade);
                 let face = ui::Face {
                     back: color,
-                    edge: if own { Color::WHITE } else { Color::BLACK },
+                    edge: match &other {
+                        _ if own => Color::WHITE,
+                        Some(_) => ui::WARM,
+                        None => Color::BLACK,
+                    },
                 };
-                let tip = format!("{}, a {}", state.name, state.tier.name());
+                let mut tip = format!("{}, a {}", state.name, state.tier.name());
+                if let Some(name) = other {
+                    tip += &format!(", played by {name}");
+                }
                 image
                     .spawn((button(press), node, face, Tip(tip.into())))
                     .insert((BackgroundColor(face.back), BorderColor::all(face.edge)));
@@ -142,7 +203,7 @@ fn map(sheet: &mut ChildSpawnerCommands, setup: &Setup, states: &[State], pictur
         });
 }
 
-fn about(sheet: &mut ChildSpawnerCommands, setup: &Setup, state: &State) {
+fn about(sheet: &mut ChildSpawnerCommands, setup: &Setup, party: &Party, state: &State) {
     let wide = |space: f32| Node {
         width: px(BESIDE - 28.0),
         margin: UiRect::new(px(6), px(4), px(2), px(space)),
@@ -167,7 +228,7 @@ fn about(sheet: &mut ChildSpawnerCommands, setup: &Setup, state: &State) {
     sheet
         .spawn(text(hardness(state.tier), 14.0, FAINT))
         .insert(wide(6.0));
-    let home = setup.home(PLAYER as usize);
+    let home = setup.home(party.seat);
     let seats = setup.map.seats(setup.seed);
     let mut near: Vec<(f32, State)> = seats
         .iter()

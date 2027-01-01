@@ -9,7 +9,7 @@ use super::ui::{
     Button, FAINT, Icon, Press, SMALL, Skin, TEXT, Taps, Tip, bold, button, icon, key_size,
     one_line, plate, row, slab,
 };
-use super::{Battle, PLAYER};
+use super::{Battle, me};
 use crate::sim::buildings::BuildingKind;
 use crate::sim::nation::perks::Stat;
 use crate::sim::riches::rate;
@@ -146,7 +146,7 @@ pub fn find(battle: &Battle, layers: Layers, pointer: &Pointer) -> Option<String
     if !terrain.has_oil_for(kind, at) {
         return Some("Oil: none".into());
     }
-    let own = battle.snapshot.nation.powers.of(PLAYER, Stat::Oil);
+    let own = battle.snapshot.nation.powers.of(me(), Stat::Oil);
     let brings = rate(terrain, kind, at) * own;
     let who = kind.def().name.to_lowercase();
     Some(format!("Oil: {brings:.1} a second for a {who}"))

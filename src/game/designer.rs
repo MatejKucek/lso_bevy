@@ -11,7 +11,7 @@ use super::ui::{
     Taps, Tile, WARM, bold, button, cap, cell, column, icon, one_line, picture, plate_of, put, row,
     text, view,
 };
-use super::{Battle, PLAYER};
+use super::{Battle, me};
 use crate::render::portrait::{Size, Studio, Wish};
 use crate::sim::designs::{self, Design, Module};
 use crate::sim::orders::Command;
@@ -104,7 +104,7 @@ impl Bench {
     /// Changes an own unit, or begins with the parts of another one.
     pub fn change(&mut self, state: &Snapshot, kind: UnitKind) {
         let parts = presets::parts(kind);
-        let own = &state.designs.own[PLAYER as usize];
+        let own = &state.designs.own[me() as usize];
         let mine = own.contains(&kind);
         *self = Self {
             open: true,
@@ -112,7 +112,7 @@ impl Bench {
             weapons: parts.armed().collect(),
             modules: parts.equipped().collect(),
             name: if mine {
-                state.designs.name(PLAYER, kind).into()
+                state.designs.name(me(), kind).into()
             } else {
                 String::new()
             },
@@ -338,7 +338,7 @@ pub fn act(
             Pick::View => bench.held = true,
             Pick::Forget => {
                 if let Some(kind) = bench.instead {
-                    let owner = PLAYER;
+                    let owner = me();
                     runner.send(Command::Design(designs::Job::Drop { owner, kind }));
                     shown.pick(presets::of(bench.category())[0]);
                     bench.open = false;
@@ -350,7 +350,7 @@ pub fn act(
                     && let Some(kind) = UnitKind::own(&design)
                 {
                     runner.send(Command::Design(designs::Job::Keep {
-                        owner: PLAYER,
+                        owner: me(),
                         design,
                         name: bench.name(),
                         instead: bench.instead,
@@ -397,7 +397,7 @@ pub fn act(
 fn verdict(bench: &Bench, state: &Snapshot) -> (String, bool, Color) {
     let design = bench.design();
     let def = UnitDef::of(&design, "");
-    let lacks = |hull| state.nation.nations.lacks_for_chassis(PLAYER, hull);
+    let lacks = |hull| state.nation.nations.lacks_for_chassis(me(), hull);
     let count = panel::own(state, bench.category()).count();
     if let Some(fault) = design.fault() {
         (fault.into(), false, WARM)
@@ -786,7 +786,7 @@ pub fn write(
         return;
     }
     let state = &battle.snapshot;
-    let side = &state.economy.side[PLAYER as usize];
+    let side = &state.economy.side[me() as usize];
     let design = bench.design();
     let def = UnitDef::of(&design, "");
     let (room, extras) = design.room();

@@ -73,11 +73,14 @@ struct Block {
     /// Its units: `spots[start[c]..start[c + 1]]` for cell `c`.
     start: [u32; INNER + 1],
     who: [Who; INNER],
+    /// Those of all its cells together.
+    all: Who,
 }
 
 const EMPTY: Block = Block {
     start: [0; INNER + 1],
     who: [[0; LAYERS]; INNER],
+    all: [0; LAYERS],
 };
 const NO_BLOCK: u32 = u32::MAX;
 
@@ -96,6 +99,11 @@ pub struct Sight {
     housed: Vec<u32>,
     /// Coarse and fine cell of each unit, by row.
     cell: Vec<u32>,
+    /// The rows of all units, block by block, and where those of each block begin.
+    rows: Vec<u32>,
+    first: Vec<u32>,
+    /// Walls, until all other buildings are in `standing`.
+    walls: Vec<Stand>,
     pub spots: Vec<Spot>,
     /// All buildings; behind this many of them come the walls, which nobody shoots at by himself.
     pub standing: Vec<Stand>,
@@ -138,6 +146,9 @@ impl Sight {
             built: vec![0; coarse],
             housed: Vec::new(),
             cell: Vec::new(),
+            rows: Vec::new(),
+            first: Vec::new(),
+            walls: Vec::new(),
             spots: Vec::new(),
             standing: Vec::new(),
             houses: 0,
@@ -357,38 +368,37 @@ pub fn gather(
         sight.built[c as usize] = 0;
     }
     sight.standing.clear();
-    for walls in [false, true] {
-        for (id, mut b) in &mut buildings {
-            if b.kind.is_wall() != walls {
-                continue;
-            }
-            let seen = vision.at(b.at) | 1 << b.owner;
-            b.noticed |= seen;
-            sight.standing.push(Stand {
-                id,
-                kind: b.kind,
-                owner: b.owner,
-                seen,
-                frame: b.frame(),
-            });
-            // All cells it reaches into: a blast near its wall must find it, too.
-            let reach = b.frame().half.length();
-            let lo = sight.cell_of(b.at - reach) / COARSE;
-            let hi = sight.cell_of(b.at + reach) / COARSE;
-            for y in lo.y..=hi.y {
-                for x in lo.x..=hi.x {
-                    let c = (y * sight.coarse_size.x + x) as usize;
-                    if sight.built[c] == 0 {
-                        sight.housed.push(c as u32);
-                    }
-                    sight.built[c] |= 1 << b.owner;
+    for (id, mut b) in &mut buildings {
+        let seen = vision.at(b.at) | 1 << b.owner;
+        b.noticed |= seen;
+        let stand = Stand {
+            id,
+            kind: b.kind,
+            owner: b.owner,
+            seen,
+            frame: b.frame(),
+        };
+        // All cells it reaches into: a blast near its wall must find it, too.
+        let reach = stand.frame.half.length();
+        let lo = sight.cell_of(b.at - reach) / COARSE;
+        let hi = sight.cell_of(b.at + reach) / COARSE;
+        for y in lo.y..=hi.y {
+            for x in lo.x..=hi.x {
+                let c = (y * sight.coarse_size.x + x) as usize;
+                if sight.built[c] == 0 {
+                    sight.housed.push(c as u32);
                 }
+                sight.built[c] |= 1 << b.owner;
             }
         }
-        if !walls {
-            sight.houses = sight.standing.len();
+        if b.kind.is_wall() {
+            sight.walls.push(stand);
+        } else {
+            sight.standing.push(stand);
         }
     }
+    sight.houses = sight.standing.len();
+    sight.standing.append(&mut sight.walls);
     sight
         .building_damage
         .resize_with(sight.standing.len(), AtomicI32::default);
@@ -413,7 +423,7 @@ pub fn gather(
     let (size, across) = (sight.size, sight.coarse_size.x);
     (id, at, unit, height, gun, &mut *seen)
         .into_par_iter()
-        .with_min_len(8192)
+        .with_min_len(2048)
         .map(|(id, p, unit, height, gun, seen)| {
             // Eyes do not find what is under water.
             seen.eyes = if unit.kind.def().class.is_sub() && height.now <= SUBMERGED {
@@ -444,34 +454,30 @@ pub fn gather(
             ((c.y / COARSE * across + c.x / COARSE) as u32) << 6 | inner(c) as u32
         })
         .collect_into_vec(&mut sight.cell);
-    let layer_of = |unit: &Unit, height: &Height| unit.kind.layer_at(height.now);
-    for (row, c) in sight.cell.iter_mut().enumerate() {
-        let (coarse, inner) = ((*c >> 6) as usize, (*c & 63) as usize);
+    // Which blocks there are, and whose rows belong to each. The rest every block does by itself.
+    sight.first.clear();
+    for c in &mut sight.cell {
+        let coarse = (*c >> 6) as usize;
         if sight.block[coarse] == NO_BLOCK {
-            let block = sight.taken.len();
-            sight.block[coarse] = block as u32;
+            sight.block[coarse] = sight.taken.len() as u32;
             sight.taken.push(coarse as u32);
-            match sight.blocks.get_mut(block) {
-                Some(old) => *old = EMPTY,
-                None => sight.blocks.push(EMPTY),
-            }
+            sight.first.push(0);
         }
         let block = sight.block[coarse];
         // From here on the block counts, not the coarse cell.
-        *c = block << 6 | inner as u32;
-        let block = &mut sight.blocks[block as usize];
-        let layer = layer_of(&unit[row], &height[row]).trailing_zeros() as usize;
-        let bit = 1 << unit[row].owner;
-        block.start[inner] += 1;
-        block.who[inner][layer] |= bit;
-        sight.coarse[coarse][layer] |= bit;
+        *c = block << 6 | *c & 63;
+        sight.first[block as usize] += 1;
     }
     let mut total = 0;
-    for block in &mut sight.blocks[..sight.taken.len()] {
-        for start in &mut block.start {
-            total += *start;
-            *start = total;
-        }
+    for first in &mut sight.first {
+        total += *first;
+        *first = total;
+    }
+    sight.rows.resize(at.len(), 0);
+    for (row, c) in sight.cell.iter().enumerate().rev() {
+        let first = &mut sight.first[(c >> 6) as usize];
+        *first -= 1;
+        sight.rows[*first as usize] = row as u32;
     }
     let nobody = Spot {
         at: Vec2::ZERO,
@@ -482,22 +488,60 @@ pub fn gather(
         seen: 0,
     };
     sight.spots.resize(at.len(), nobody);
-    for row in (0..at.len()).rev() {
-        let c = sight.cell[row];
-        let start = &mut sight.blocks[(c >> 6) as usize].start[(c & 63) as usize];
-        *start -= 1;
-        sight.spots[*start as usize] = Spot {
-            at: at[row].0,
-            row: row as u32,
-            owner: unit[row].owner,
-            // Nobody hits whoever is inside a bunker.
-            layer: if shelter[row].inside {
-                0
-            } else {
-                layer_of(&unit[row], &height[row])
-            },
-            armor: unit[row].kind.def().armor as u8,
-            seen: seen[row].eyes | seen[row].found,
-        };
+    let count = sight.taken.len();
+    if sight.blocks.len() < count {
+        sight.blocks.resize_with(count, || EMPTY);
+    }
+    let (mut rows, mut spots) = (&sight.rows[..], &mut sight.spots[..]);
+    let ends = sight.first.iter().skip(1).copied().chain([total]);
+    let parts: Vec<_> = sight.blocks[..count]
+        .iter_mut()
+        .zip(sight.first.iter().zip(ends))
+        .map(|(block, (first, end))| {
+            let size = (end - first) as usize;
+            let (own, others) = rows.split_at(size);
+            let (places, free) = std::mem::take(&mut spots).split_at_mut(size);
+            (rows, spots) = (others, free);
+            (block, *first, own, places)
+        })
+        .collect();
+    let (cell, seen) = (&sight.cell[..], &*seen);
+    parts
+        .into_par_iter()
+        .with_min_len(16)
+        .for_each(|(block, first, rows, spots)| {
+            *block = EMPTY;
+            let layer_of = |row: usize| unit[row].kind.layer_at(height[row].now);
+            for row in rows {
+                let row = *row as usize;
+                let inner = (cell[row] & 63) as usize;
+                let layer = layer_of(row).trailing_zeros() as usize;
+                let bit = 1 << unit[row].owner;
+                block.start[inner] += 1;
+                block.who[inner][layer] |= bit;
+                block.all[layer] |= bit;
+            }
+            let mut total = first;
+            for start in &mut block.start {
+                total += *start;
+                *start = total;
+            }
+            for row in rows.iter().rev() {
+                let row = *row as usize;
+                let start = &mut block.start[(cell[row] & 63) as usize];
+                *start -= 1;
+                spots[(*start - first) as usize] = Spot {
+                    at: at[row].0,
+                    row: row as u32,
+                    owner: unit[row].owner,
+                    // Nobody hits whoever is inside a bunker.
+                    layer: if shelter[row].inside { 0 } else { layer_of(row) },
+                    armor: unit[row].kind.def().armor as u8,
+                    seen: seen[row].eyes | seen[row].found,
+                };
+            }
+        });
+    for (coarse, block) in sight.taken.iter().zip(&sight.blocks) {
+        sight.coarse[*coarse as usize] = block.all;
     }
 }

@@ -12,6 +12,7 @@ use super::super::{Building, Health, Pos, Relations, Unit};
 use super::relations::Stance;
 use super::{Nations, News};
 use crate::nav::{Nav, NavMap};
+use crate::same::SameAngle;
 use bevy::math::Vec2;
 use bevy::prelude::*;
 
@@ -95,7 +96,12 @@ impl Convoys {
                 },
                 route: Route::NEW,
                 work: Work::trading(good, LOAD),
-                ..base::unit(UnitKind::TRUCK, owner, start, (goal - start).to_angle())
+                ..base::unit(
+                    UnitKind::TRUCK,
+                    owner,
+                    start,
+                    (goal - start).same_to_angle(),
+                )
             })
             .id();
         if let Ok((_, mut b, _)) = buildings.get_mut(from) {

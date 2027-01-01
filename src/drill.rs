@@ -11,7 +11,7 @@ use lso_bevy::game::panel::{Act, Grid, Shown};
 use lso_bevy::game::presets;
 use lso_bevy::game::select::{Pointer, Selection};
 use lso_bevy::game::ui::{Button, Press};
-use lso_bevy::game::{Battle, PLAYER};
+use lso_bevy::game::{Battle, me};
 use lso_bevy::sim::buildings::BuildingKind;
 use lso_bevy::sim::economy::Economy;
 use lso_bevy::sim::groups::{GROUPS, Job};
@@ -63,12 +63,12 @@ pub fn prepare(sim: &mut Sim, view: &str, home: Vec2) {
         for (i, kind) in kinds.enumerate() {
             for k in 0..2 + i % 3 {
                 let at = home + FIELD + Vec2::new(k as f32 * 9.0, i as f32 * 8.0 - 90.0);
-                sim.world.spawn(base::unit(kind, PLAYER, at, 0.0));
+                sim.world.spawn(base::unit(kind, me(), at, 0.0));
             }
         }
     }
     let mut economy = sim.world.resource_mut::<Economy>();
-    let side = &mut economy.side[PLAYER as usize];
+    let side = &mut economy.side[me() as usize];
     match view {
         "poor" => (side.money, side.people) = (12.0, 1.0),
         "queue" | "busy" | "factory" => (side.money, side.people) = (48_250.0, 1_240.0),
@@ -135,7 +135,7 @@ fn act(
         return;
     }
     *done = true;
-    let owner = PLAYER;
+    let owner = me();
     let view = drill.view.as_str();
     let own = || state.units.iter().filter(|u| u.unit.owner == owner);
     let of = |category: Category, i: usize| presets::of(category)[i];

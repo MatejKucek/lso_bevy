@@ -13,6 +13,7 @@ use super::terrain::Terrain;
 use super::units::DT;
 use super::weapons::{Armor, Flight, Launch, Pass, Warhead, Weapon, WeaponDef, layer};
 use super::{Burst, Events, HEALTH_UNIT, Height, Land, Pos, Prev, Relations, Unit, row_of};
+use crate::same::{self, Same};
 use bevy::ecs::entity::Entities;
 use bevy::math::{Vec2, Vec3, Vec3Swizzles, vec3};
 use bevy::prelude::*;
@@ -300,7 +301,7 @@ impl Rounds {
         for n in 0..PARTS {
             let far = 0.45 + 0.55 * ((n * 37 + shell.number) & 7) as f32 / 7.0;
             let angle = phase + n as f32 * std::f32::consts::TAU / PARTS as f32;
-            let p = shell.at.xz() + Vec2::from_angle(angle) * far * PARTS_SPREAD;
+            let p = shell.at.xz() + same::from_angle(angle) * far * PARTS_SPREAD;
             let goal = vec3(p.x, land.terrain.top(p), p.y);
             let number = self.next_number();
             self.all.push(Round {
@@ -741,7 +742,7 @@ fn blow_up(
         if nuclear {
             // It may be far above them, or they above it.
             let y = seen.land.terrain.top(spot.at) + seen.height[row].now;
-            distance = distance.hypot(y - at.y);
+            distance = distance.same_hypot(y - at.y);
             if distance > radius {
                 return;
             }
@@ -754,7 +755,7 @@ fn blow_up(
         for (i, b) in sight.standing.iter().enumerate() {
             let mut distance = b.near(p).distance(p);
             if nuclear {
-                distance = distance.hypot(at.y - seen.land.terrain.top(b.frame.at));
+                distance = distance.same_hypot(at.y - seen.land.terrain.top(b.frame.at));
             }
             if enemies >> b.owner & 1 != 0
                 && distance < radius

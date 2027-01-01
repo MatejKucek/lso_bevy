@@ -8,6 +8,7 @@ use super::terrain::Terrain;
 use super::units::{Chassis, TICKS, UnitKind};
 use super::vision::Vision;
 use super::*;
+use crate::same::Same;
 use bevy::math::vec2;
 
 const CHUNKS: IVec2 = IVec2::splat(8);
@@ -79,7 +80,7 @@ fn hills_hide_what_is_behind_them() {
 fn a_large_army_sees_the_same_in_several_ticks() {
     let chunks = IVec2::splat(16);
     let hills = Terrain::from_heights(chunks, |p| {
-        10.0 + 9.0 * ((p.x / 90.0).sin() + (p.y / 70.0).cos())
+        10.0 + 9.0 * ((p.x / 90.0).same_sin() + (p.y / 70.0).same_cos())
     });
     let land = Land::new(Arc::new(hills), Vec::new());
     let settings = Settings {

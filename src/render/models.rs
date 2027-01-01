@@ -6,8 +6,20 @@ use bevy::math::{Affine3A, Quat, Vec2, Vec3, Vec3Swizzles};
 use bevy::platform::collections::HashMap;
 use bevy::prelude::Color;
 use gltf::animation::util::ReadOutputs;
+use std::sync::OnceLock;
 
-pub const FOLDER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/assets");
+/// Where models, textures and shaders are: beside the program, if it has been given to somebody with them, and otherwise
+/// where it has been built.
+pub fn folder() -> &'static str {
+    static FOLDER: OnceLock<String> = OnceLock::new();
+    FOLDER.get_or_init(|| {
+        let beside = std::env::current_exe().ok();
+        let beside = beside.and_then(|exe| Some(exe.parent()?.join("assets")));
+        let beside = beside.filter(|folder| folder.join("models").is_dir());
+        let beside = beside.and_then(|folder| Some(folder.to_str()?.replace('\\', "/")));
+        beside.unwrap_or_else(|| concat!(env!("CARGO_MANIFEST_DIR"), "/assets").into())
+    })
+}
 
 /// What a vertex looks like, and with which part of the model it moves.
 #[derive(Clone, Copy, PartialEq)]
@@ -106,11 +118,11 @@ fn clothes(slot: [f32; 2], shade: f32) -> Paint {
 
 /// Whether there is a file for this level of a model.
 pub fn exists(name: &str) -> bool {
-    std::path::Path::new(&format!("{FOLDER}/models/{name}.glb")).exists()
+    std::path::Path::new(&format!("{}/models/{name}.glb", folder())).exists()
 }
 
 fn open(name: &str) -> (gltf::Document, Vec<u8>) {
-    let path = format!("{FOLDER}/models/{name}.glb");
+    let path = format!("{}/models/{name}.glb", folder());
     let bytes = std::fs::read(&path)
         .unwrap_or_else(|e| panic!("{path}: {e}; tools/import_assets.sh copies the models"));
     let file = gltf::Gltf::from_slice(&bytes).expect("a valid GLB");

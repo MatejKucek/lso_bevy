@@ -8,6 +8,7 @@ use crate::nav::NavMap;
 use crate::nav::flow::{self, Side};
 use crate::nav::path::Step;
 use crate::nav::service::{FlowKey, NONE, Nav, Slot, State, exit_key, goal_key};
+use crate::same::{self, SameAngle};
 use crate::sim::fight::Gun;
 use bevy::math::Vec2;
 use bevy::prelude::*;
@@ -371,7 +372,7 @@ pub fn advance(
                 let def = unit.kind.def();
                 let v = velocity.0;
                 if v != Vec2::ZERO {
-                    facing.body = turn(facing.body, v.to_angle(), def.turn * DT);
+                    facing.body = turn(facing.body, v.same_to_angle(), def.turn * DT);
                     let before = at.0;
                     at.0 = walk(map, before, v * DT);
                     asleep.0 = false;
@@ -389,7 +390,7 @@ pub fn advance(
                     let out = map.blocked(at.0) && map.blocked(order.goal);
                     let out = out.then(|| {
                         let tries = f32::from(route.stalled);
-                        let from = at.0 + Vec2::from_angle(tries) * tries / 16.0;
+                        let from = at.0 + same::from_angle(tries) * tries / 16.0;
                         map.nearest_free(from, None, 40)
                     });
                     let left = out.flatten().unwrap_or(order.goal) - at.0;

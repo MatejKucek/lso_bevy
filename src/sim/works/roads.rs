@@ -8,6 +8,7 @@ use super::super::Land;
 use super::super::economy::Side;
 use super::super::terrain::Terrain;
 use crate::nav::grid::{self, CELLS, CHUNK, Ground, NavMap, Shape};
+use crate::same::SameAngle;
 use bevy::math::{IVec2, Vec2};
 use std::sync::Arc;
 
@@ -42,7 +43,7 @@ impl Road {
             Shape::Box {
                 middle: (self.a + self.b) * 0.5,
                 half: Vec2::new(way.length() * 0.5, HALF),
-                angle: way.to_angle(),
+                angle: way.same_to_angle(),
             },
             Shape::Circle {
                 middle: self.a,

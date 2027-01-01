@@ -33,10 +33,11 @@ use super::{
     Relations, Sea, Seen, Shot, Sim, Stats, Timing, Unit,
 };
 use crate::nav::{Nav, NavMap};
+use crate::net::{self, Link, Went};
 use bevy::math::{IVec2, Vec2, Vec3, Vec3Swizzles};
 use bevy::prelude::*;
 use rayon::prelude::*;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -162,8 +163,19 @@ impl Snapshot {
     }
 }
 
-/// The side whose view the picture shows.
-pub const PLAYER: u8 = 0;
+/// See `me`.
+static ME: AtomicU8 = AtomicU8::new(0);
+
+/// The side that whoever sits here plays, and whose view the picture shows. The match itself never asks: it is the same
+/// for everybody who takes part.
+pub fn me() -> u8 {
+    ME.load(Relaxed)
+}
+
+/// Sits down somewhere else, before a match begins or after it.
+pub fn sit(seat: u8) {
+    ME.store(seat, Relaxed);
+}
 
 /// What the player and his allies see of the map. Copies of it are kept up to date, tile by tile, instead of being
 /// made anew every tick.
@@ -279,8 +291,18 @@ struct Shared {
 #[derive(Resource)]
 pub struct Runner {
     shared: Arc<Mutex<Shared>>,
-    commands: Mutex<Sender<Command>>,
+    says: Mutex<Sender<Said>>,
     pace: Arc<Pace>,
+    /// Others play at other machines, so nobody decides alone how fast time goes.
+    shared_match: bool,
+    /// What the player has to know about the others, such as whom the match waits for.
+    word: Arc<Mutex<String>>,
+}
+
+/// What the picture has to say to the simulation.
+enum Said {
+    Order(Command),
+    Wish(net::Wish),
 }
 
 /// How fast time goes on.
@@ -300,32 +322,67 @@ const USUAL: usize = 3;
 const MOST_SHOTS: usize = 20_000;
 
 impl Runner {
-    pub fn start(mut sim: Sim) -> Self {
+    pub fn start(sim: Sim) -> Self {
+        Self::launch(sim, None)
+    }
+
+    /// The same for a match with people at other machines.
+    pub fn start_linked(sim: Sim, link: Link) -> Self {
+        Self::launch(sim, Some(link))
+    }
+
+    fn launch(mut sim: Sim, link: Option<Link>) -> Self {
         let shared = Arc::new(Mutex::new(Shared::default()));
         let pace = Arc::new(Pace {
             paused: AtomicBool::new(false),
             speed: AtomicUsize::new(USUAL),
             supply: AtomicBool::new(false),
         });
-        let (commands, inbox) = channel();
+        let (says, inbox) = channel();
+        let word = Arc::new(Mutex::new(String::new()));
+        let shared_match = link.is_some();
         publish(&mut sim, &shared, false);
-        let (theirs, stop) = (shared.clone(), pace.clone());
+        let (theirs, stop, tell) = (shared.clone(), pace.clone(), word.clone());
         std::thread::Builder::new()
             .name("simulation".into())
-            .spawn(move || run(sim, &theirs, &inbox, &stop))
+            .spawn(move || match link {
+                None => run(sim, &theirs, &inbox, &stop),
+                Some(link) => run_linked(sim, link, &theirs, &inbox, &stop, &tell),
+            })
             .expect("simulation thread");
         Self {
             shared,
-            commands: Mutex::new(commands),
+            says: Mutex::new(says),
             pace,
+            shared_match,
+            word,
         }
     }
 
     pub fn send(&self, command: Command) {
-        self.commands.lock().unwrap().send(command).ok();
+        self.say(Said::Order(command));
     }
 
+    fn say(&self, what: Said) {
+        self.says.lock().unwrap().send(what).ok();
+    }
+
+    /// Whether people at other machines take part.
+    pub fn is_shared(&self) -> bool {
+        self.shared_match
+    }
+
+    /// What there is to say about them, or nothing.
+    pub fn word(&self) -> String {
+        self.word.lock().unwrap().clone()
+    }
+
+    /// With others in the match this is only a wish, as all about the pace. It becomes true when the host has told
+    /// everybody.
     pub fn pause(&self, on: bool) {
+        if self.shared_match {
+            return self.say(Said::Wish(net::Wish::Pause(on)));
+        }
         self.pace.paused.store(on, Relaxed);
     }
 
@@ -350,6 +407,14 @@ impl Runner {
 
     /// The next speed up or down.
     pub fn faster(&self, up: bool) {
+        if self.shared_match {
+            let wish = if up {
+                net::Wish::Faster
+            } else {
+                net::Wish::Slower
+            };
+            return self.say(Said::Wish(wish));
+        }
         let now = self.pace.speed.load(Relaxed);
         let next = if up { now + 1 } else { now.saturating_sub(1) };
         self.pace.speed.store(next.min(SPEEDS.len() - 1), Relaxed);
@@ -367,7 +432,7 @@ impl Runner {
     }
 }
 
-fn run(mut sim: Sim, shared: &Mutex<Shared>, inbox: &Receiver<Command>, pace: &Pace) {
+fn run(mut sim: Sim, shared: &Mutex<Shared>, inbox: &Receiver<Said>, pace: &Pace) {
     let mut due = Instant::now();
     loop {
         std::thread::sleep(due.saturating_duration_since(Instant::now()));
@@ -376,7 +441,8 @@ fn run(mut sim: Sim, shared: &Mutex<Shared>, inbox: &Receiver<Command>, pace: &P
         due = (due + step).max(Instant::now());
         loop {
             match inbox.try_recv() {
-                Ok(command) => sim.send(command),
+                Ok(Said::Order(command)) => sim.send(command),
+                Ok(Said::Wish(_)) => {}
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => return,
             }
@@ -384,6 +450,77 @@ fn run(mut sim: Sim, shared: &Mutex<Shared>, inbox: &Receiver<Command>, pace: &P
         if !pace.paused.load(Relaxed) {
             sim.step();
             publish(&mut sim, shared, pace.supply.load(Relaxed));
+        }
+    }
+}
+
+/// Says so if the simulation breaks down, instead of leaving a picture that never moves again.
+struct Fall<'a>(&'a Mutex<String>);
+
+impl Drop for Fall<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking()
+            && let Ok(mut word) = self.0.lock()
+        {
+            *word = "The match has broken down on this machine".into();
+        }
+    }
+}
+
+/// Shorter waits than this are not worth a word.
+const PATIENCE: Duration = Duration::from_millis(700);
+
+/// The same with people at other machines: a tick can only be played once it is known what everybody orders in it.
+fn run_linked(
+    mut sim: Sim,
+    mut link: Link,
+    shared: &Mutex<Shared>,
+    inbox: &Receiver<Said>,
+    pace: &Pace,
+    word: &Mutex<String>,
+) {
+    let _fall = Fall(word);
+    let mut now = net::Pace {
+        paused: false,
+        speed: USUAL,
+    };
+    let mut due = Instant::now();
+    let mut last = Instant::now();
+    loop {
+        std::thread::sleep(due.saturating_duration_since(Instant::now()));
+        loop {
+            match inbox.try_recv() {
+                Ok(Said::Order(command)) => link.give(command),
+                Ok(Said::Wish(wish)) => link.wish(wish),
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => return link.leave(),
+            }
+        }
+        let went = link.turn(&mut sim, &mut now);
+        pace.speed.store(now.speed, Relaxed);
+        let over = matches!(went, Went::Over(_));
+        pace.paused.store(now.paused || over, Relaxed);
+        let say = match went {
+            Went::On => {
+                publish(&mut sim, shared, pace.supply.load(Relaxed));
+                last = Instant::now();
+                let step = DT / SPEEDS[now.speed] * link.stretch();
+                due = (due + Duration::from_secs_f32(step)).max(last);
+                link.note()
+            }
+            Went::Waits(why) => {
+                due = Instant::now() + Duration::from_millis(2);
+                let long = !why.is_empty() && last.elapsed() > PATIENCE;
+                if long { why.into() } else { link.note() }
+            }
+            Went::Over(why) => {
+                due = Instant::now() + Duration::from_millis(50);
+                why
+            }
+        };
+        let mut word = word.lock().unwrap();
+        if *word != say {
+            *word = say;
         }
     }
 }
@@ -435,7 +572,7 @@ fn fill(next: &mut Snapshot, world: &mut World) {
     )>();
     next.units.clear();
     let powers = world.resource::<Powers>();
-    let friends = world.resource::<Relations>().friends[PLAYER as usize];
+    let friends = world.resource::<Relations>().friends[me() as usize];
     if let Some(columns) = units.query(world).contiguous_iter().unwrap().next() {
         columns
             .into_par_iter()

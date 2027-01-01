@@ -11,6 +11,7 @@ use super::units::{Chassis, DT, Domain, UnitDef};
 use super::weapons::{Flight, Seeker, Weapon, WeaponDef};
 use super::{Events, Facing, Height, Land, Pos, Relations, Unit, row_of};
 use crate::nav::Nav;
+use crate::same;
 use bevy::ecs::entity::{Entities, EntityHashMap};
 use bevy::math::{IVec2, Vec2, Vec3, Vec3Swizzles, vec3};
 use bevy::prelude::*;
@@ -274,7 +275,7 @@ pub fn dodge(
         let y = land.terrain.top(p) + height[row].now + half_height(unit[row].kind);
         let here = vec3(p.x, y, p.y);
         let far = r.at.distance(here);
-        let astern = Vec2::from_angle(facing[row].body) * -40.0;
+        let astern = same::from_angle(facing[row].body) * -40.0;
         let astern = here + vec3(astern.x, -10.0, astern.y);
         let evades = arms[row].evades(true);
         let guards = &mut arms[row].guards;

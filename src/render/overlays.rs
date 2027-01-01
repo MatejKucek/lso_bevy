@@ -6,7 +6,7 @@ use super::contour::{Field, thinned};
 use crate::game::camera::ON_LAND;
 use crate::game::overlays::{Layer, Layers};
 use crate::game::select::Selection;
-use crate::game::{Battle, PLAYER};
+use crate::game::{Battle, me};
 use crate::sim::runner::{SEEN, Snapshot, UnitView};
 use crate::sim::terrain::Terrain;
 use crate::sim::units::AWACS_RADAR;
@@ -132,7 +132,7 @@ pub fn survey(
         match layer {
             Layer::Ranges => ranges(&battle, &selection, lines),
             Layer::Sensors => {
-                let friends = state.relations.friends[PLAYER as usize];
+                let friends = state.relations.friends[me() as usize];
                 let (mut radar, mut sonar) = (Vec::new(), Vec::new());
                 let mut add = |at: Vec2, reach: (f32, f32)| {
                     if reach.0 > 0.0 {
@@ -158,8 +158,8 @@ pub fn survey(
                 seen_edge(state, terrain, lines);
             }
             Layer::Danger => {
-                let enemies = state.relations.enemies(PLAYER);
-                let friends = state.relations.friends[PLAYER as usize];
+                let enemies = state.relations.enemies(me());
+                let friends = state.relations.friends[me() as usize];
                 let (mut low, mut high) = (Vec::new(), Vec::new());
                 let hostile = |owner: u8| enemies >> owner & 1 != 0;
                 for unit in state.units.iter().filter(|u| hostile(u.unit.owner)) {
@@ -274,8 +274,8 @@ const DEEP: f32 = 1300.0;
 /// Where the land and the troops of one's own side meet those of enemies: the line that is as far from the ones as
 /// from the others.
 fn front(state: &Snapshot, terrain: &Terrain, lines: &mut Vec<(Vec3, Vec3, Color)>) {
-    let friends = state.relations.friends[PLAYER as usize];
-    let enemies = state.relations.enemies(PLAYER);
+    let friends = state.relations.friends[me() as usize];
+    let enemies = state.relations.enemies(me());
     let side = CELL * coarser((terrain.size() / CELL).as_ivec2()) as f32;
     let size = (terrain.size() / side).ceil().as_ivec2();
     let mut near = vec![[f32::MAX; 2]; (size.x * size.y) as usize];
@@ -352,7 +352,7 @@ const GOODS: [Color; 4] = [
 /// Lines from where goods are fetched to where they are brought, with dashes that go along.
 fn supply(state: &Snapshot, terrain: &Terrain, seconds: f32, gizmos: &mut Gizmos<Ways>) {
     const APART: f32 = 45.0;
-    for trip in state.trips.iter().filter(|e| e.owner == PLAYER) {
+    for trip in state.trips.iter().filter(|e| e.owner == me()) {
         let way = trip.to - trip.from;
         let long = way.length();
         if long < 5.0 {
@@ -379,7 +379,7 @@ fn supply(state: &Snapshot, terrain: &Terrain, seconds: f32, gizmos: &mut Gizmos
     // Ways that are shut because a convoy was lost there, as red dashes that stand still.
     let place = |id: Entity| {
         let b = state.buildings.iter().find(|b| b.0 == id)?;
-        (b.1.owner == PLAYER).then_some(b.1.at)
+        (b.1.owner == me()).then_some(b.1.at)
     };
     let shut = state.works.convoys.shut.iter();
     for way in shut.filter(|s| s.until > state.tick) {

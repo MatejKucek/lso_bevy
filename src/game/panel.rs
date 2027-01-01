@@ -11,7 +11,7 @@ use super::ui::{
     view,
 };
 use super::works::Tool;
-use super::{Battle, PLAYER, presets};
+use super::{Battle, me, presets};
 use crate::sim::Building;
 use crate::sim::buildings::{BuildingKind, Site};
 use crate::sim::economy::Side;
@@ -119,7 +119,7 @@ impl Act {
     /// What has to be researched before.
     fn lacks(self, view: &nation::View) -> Option<Perk> {
         match self {
-            Act::Place(kind) => view.nations.lacks_to_build(PLAYER, kind),
+            Act::Place(kind) => view.nations.lacks_to_build(me(), kind),
             _ => None,
         }
     }
@@ -296,7 +296,7 @@ impl Shown {
 
 /// What the player has put together of a category.
 pub fn own(state: &Snapshot, category: Category) -> impl Iterator<Item = UnitKind> {
-    let all = state.designs.own[PLAYER as usize].iter().copied();
+    let all = state.designs.own[me() as usize].iter().copied();
     all.filter(move |k| k.def().category == category).take(OWN)
 }
 
@@ -367,7 +367,7 @@ pub fn payable(cost: &Five, side: &Side) -> (i32, Icon) {
 
 /// What the player pays for it now.
 pub fn today(cost: &Cost, view: &nation::View) -> Cost {
-    let (money, people) = view.powers.price(PLAYER, cost.money, cost.people);
+    let (money, people) = view.powers.price(me(), cost.money, cost.people);
     Cost {
         money,
         people,
@@ -423,8 +423,8 @@ fn all_ordered(state: &Snapshot) -> Vec<Ordered> {
             share,
         }),
     };
-    let time = state.nation.powers.of(PLAYER, Stat::Time);
-    for (_, b, _) in state.buildings.iter().filter(|b| b.1.owner == PLAYER) {
+    let time = state.nation.powers.of(me(), Stat::Time);
+    for (_, b, _) in state.buildings.iter().filter(|b| b.1.owner == me()) {
         if let Some(kind) = b.making {
             add(
                 kind,
@@ -432,17 +432,17 @@ fn all_ordered(state: &Snapshot) -> Vec<Ordered> {
             );
         }
     }
-    let queue = &state.economy.side[PLAYER as usize].queue;
+    let queue = &state.economy.side[me() as usize].queue;
     queue.iter().for_each(|kind| add(*kind, 0.0));
     all
 }
 
 /// Why the oldest order is not carried out, and which good it waits for.
 pub fn stall(state: &Snapshot) -> Option<(String, Option<Icon>)> {
-    let side = &state.economy.side[PLAYER as usize];
+    let side = &state.economy.side[me() as usize];
     let kind = *side.queue.first()?;
-    let name = state.designs.name(PLAYER, kind);
-    let mine = |b: &Building| b.owner == PLAYER && b.done && b.kind.can_make(kind);
+    let name = state.designs.name(me(), kind);
+    let mine = |b: &Building| b.owner == me() && b.done && b.kind.can_make(kind);
     if !state.buildings.iter().any(|b| mine(&b.1)) {
         return Some((format!("{name}: no factory makes it"), None));
     }
@@ -913,7 +913,7 @@ fn by_key(keys: &ButtonInput<KeyCode>, grid: Grid, shown: &Shown) -> Option<Act>
 /// The player's factory that is selected.
 fn factory<'a>(state: &'a Snapshot, selection: &Selection) -> Option<&'a (Entity, Building, f32)> {
     let mut all = state.buildings.iter();
-    all.find(|b| Some(b.0) == selection.building && b.1.owner == PLAYER && b.1.kind.is_factory())
+    all.find(|b| Some(b.0) == selection.building && b.1.owner == me() && b.1.kind.is_factory())
 }
 
 /// Opens and closes the panels, and carries out what is chosen by key or mouse.
@@ -950,7 +950,7 @@ pub fn choose(
     if keys.just_pressed(KeyCode::Escape) {
         pointer.grid = None;
     }
-    let owner = PLAYER;
+    let owner = me();
     for (act, back) in chosen {
         if act.lacks(&state.nation).is_some() {
             continue;
@@ -1110,15 +1110,15 @@ pub fn write(
     let state = &battle.snapshot;
     view(&mut boxes.p2(), grid == Some(Grid::Units));
     // On every page alike, or the tabs would jump up and down.
-    let any = !state.designs.own[PLAYER as usize].is_empty();
+    let any = !state.designs.own[me() as usize].is_empty();
     view(&mut boxes.p3(), any);
-    let side = &state.economy.side[PLAYER as usize];
+    let side = &state.economy.side[me() as usize];
     let nation = &state.nation;
     let factory = factory(state, &selection);
     let queue = all_ordered(state);
     let picked = shown.picked();
     let picked_cost = five(&today(&picked.def().cost, nation));
-    let locked = nation.nations.lacks_for(PLAYER, picked);
+    let locked = nation.nations.lacks_for(me(), picked);
     let in_category = |c: Category| -> usize {
         let some = queue.iter().filter(|o| o.kind.def().category == c);
         some.map(|o| o.count).sum()
@@ -1162,7 +1162,7 @@ pub fn write(
             Act::Queued(i) if units => {
                 let o = queue.get(i)?;
                 Tile {
-                    name: state.designs.name(PLAYER, o.kind).into(),
+                    name: state.designs.name(me(), o.kind).into(),
                     side: count(o.count, "x"),
                     picture: Some(Picture::unit(o.kind)),
                     bar: o.share,
@@ -1175,7 +1175,7 @@ pub fn write(
                 let (now, lacking) = payable(&cost, side);
                 let some = queue.iter().find(|o| o.kind == kind).map_or(0, |o| o.count);
                 // Those that cannot be paid show what they wait for.
-                let (price, note, mark) = match nation.nations.lacks_for(PLAYER, kind) {
+                let (price, note, mark) = match nation.nations.lacks_for(me(), kind) {
                     Some(_) => (("Locked".into(), WARM), default(), None),
                     None if now > 0 => {
                         let price = (format!("${}", cost[0]), TEXT);
@@ -1188,7 +1188,7 @@ pub fn write(
                 };
                 Tile {
                     on: kind == picked,
-                    name: state.designs.name(PLAYER, kind).into(),
+                    name: state.designs.name(me(), kind).into(),
                     side: price,
                     note,
                     mark,

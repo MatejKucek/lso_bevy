@@ -7,6 +7,7 @@ use super::travel::Route;
 use super::units::DT;
 use super::{Height, Pos, Unit};
 use crate::nav::Nav;
+use crate::same;
 use bevy::ecs::entity::Entities;
 use bevy::math::Vec2;
 use bevy::prelude::*;
@@ -78,7 +79,7 @@ pub fn drop(
         for row in &sky.falling {
             let r = *row as usize;
             let left = height[r].now - FALL * DT;
-            let aside = Vec2::from_angle(*row as f32 * 2.399_963) * DRIFT * DT;
+            let aside = same::from_angle(*row as f32 * 2.399_963) * DRIFT * DT;
             at[r].0 = (at[r].0 + aside).clamp(Vec2::splat(1.0), map.size() - 1.0);
             height[r].now = left.max(0.0);
             if left <= 0.0 {
@@ -125,7 +126,7 @@ pub fn drop(
         };
         // They gather where they were to land.
         let i = jump.jumped as f32;
-        let spot = jump.at + Vec2::from_angle(i * 2.399_963) * (i + 0.5).sqrt() * 1.6;
+        let spot = jump.at + same::from_angle(i * 2.399_963) * (i + 0.5).sqrt() * 1.6;
         jump.jumped += 1;
         let up = (height.now - 2.0).max(0.0);
         let goal = map.nearest_free(spot, None, 40).unwrap_or(spot);

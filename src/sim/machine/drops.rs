@@ -8,6 +8,7 @@ use super::senses::Mark;
 use super::sites::home_region;
 use super::war::Squad;
 use super::{Mind, Orders, View};
+use crate::same;
 use crate::sim::buildings::BuildingKind;
 use crate::sim::orders::Command;
 use crate::sim::outcome::Character;
@@ -217,7 +218,7 @@ impl Mind {
         let prizes = self.prizes(mix, true);
         prizes.into_iter().take(MARKS).find_map(|m| {
             let ground = home_region(map, m.at)?;
-            let ways = (0..8).map(|i| Vec2::from_angle(i as f32 * std::f32::consts::TAU / 8.0));
+            let ways = (0..8).map(|i| same::from_angle(i as f32 * std::f32::consts::TAU / 8.0));
             let around = |far: f32| ways.clone().map(move |way| m.at + way * far);
             let mut places = ASIDE.into_iter().flat_map(around);
             let place = places.find_map(|p| {

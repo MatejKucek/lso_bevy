@@ -4,6 +4,7 @@
 use super::super::outcome::Character;
 use super::senses::{House, Mark};
 use super::{Mind, Orders, View};
+use crate::same::Same;
 use crate::sim::OWNERS;
 use crate::sim::buildings::BuildingKind;
 use crate::sim::nation::relations::{Pact, Stance};
@@ -153,7 +154,7 @@ impl Mind {
     fn talk(&mut self, view: &View, orders: &mut Orders) {
         let me = self.owner;
         let tick = self.senses.tick;
-        let fades = 0.5f32.powf(self.traits.every as f32 / FORGETS);
+        let fades = 0.5f32.same_powf(self.traits.every as f32 / FORGETS);
         let own = self.might(me);
         let mut worth = [own; OWNERS];
         for o in (0..OWNERS as u8).filter(|o| *o != me) {

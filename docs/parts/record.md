@@ -9,6 +9,7 @@
 | Sums over the exact state, one for each part of it | `src/sim/sums.rs` |
 | The file, writing it and playing it again | `src/sim/record.rs` |
 | The two commands, and the monkey that gives orders at random | `src/replay.rs` |
+| Sines, powers and angles that are the same everywhere | `src/same.rs` |
 
 Multiplayer in which only orders go over the network needs every machine to work out the same match, bit by bit. This
 is how to find out whether they do, before there is any network.
@@ -46,6 +47,8 @@ match by hand.
 
 ## What it does not tell
 
-- That two machines agree which have not both played it. Processors differ in what `sin` or `powf` of the system give them.
+- That two machines agree which have not both played it. Another processor or Windows can always
+  bring something new. The first try did: `powf` of the system gave an AMD machine another last bit after 20 ticks. Since
+  then the simulation takes sines, powers and angles from `src/same.rs`, and a test finds whoever asks the system.
 - Whether orders arrive in the same tick everywhere: that is up to the network, which is not there yet.
 - The monkey gives orders of every kind but surrender, but in a match in which it plays badly: many come to nothing.

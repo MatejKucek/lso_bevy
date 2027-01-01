@@ -8,6 +8,7 @@ use super::buildings::BuildingKind;
 use super::economy::{OIL_EVERY, RIG_EVERY};
 use super::terrain::{STEP, Terrain, layers, smooth};
 use super::units::TICKS;
+use crate::same::{self, Same};
 use bevy::math::{IVec2, Vec2, ivec2, vec2};
 use rayon::prelude::*;
 use std::f32::consts::TAU;
@@ -137,7 +138,7 @@ impl Fields<'_> {
         Some(Field {
             at,
             radius: (WIDE[0] + (WIDE[1] - WIDE[0]) * lot(4)) * self.wide,
-            peak: PEAK[0] + (PEAK[1] - PEAK[0]) * lot(5).powf(1.5),
+            peak: PEAK[0] + (PEAK[1] - PEAK[0]) * lot(5).same_powf(1.5),
             turn: Vec2::X,
         })
     }
@@ -207,7 +208,7 @@ fn own_place(
         (0..16).map(move |i| {
             // To both sides in turn, so that it is as near to the first direction as can be.
             let turn = ((i + 1) / 2) as f32 * if i % 2 == 0 { 1.0 } else { -1.0 };
-            home + Vec2::from_angle(first + turn * TAU / 16.0).rotate(way) * far
+            home + same::from_angle(first + turn * TAU / 16.0).rotate(way) * far
         })
     });
     places.find(fits)
@@ -258,7 +259,7 @@ fn mountain(terrain: &Terrain, p: Vec2) -> f32 {
     for i in 0..16 {
         let far = [130.0, 300.0][i / 8];
         let turn = (i as f32 + 0.5 * (i / 8) as f32) * TAU / 8.0;
-        let height = terrain.nature(p + Vec2::from_angle(turn) * far).max(0.0);
+        let height = terrain.nature(p + same::from_angle(turn) * far).max(0.0);
         (low, high) = (low.min(height), high.max(height));
     }
     let rough = smooth(20.0, 180.0, high - low);
@@ -287,8 +288,8 @@ impl Riches {
             seats,
             own: own.into_iter().flatten().collect(),
             lodes: lodes.into_iter().flatten().collect(),
-            apart: APART * scale.powf(0.5),
-            wide: scale.powf(0.35),
+            apart: APART * scale.same_powf(0.5),
+            wide: scale.same_powf(0.35),
             fair: FAIR.min(closest * BETWEEN),
             middle: size * 0.5,
             four,
@@ -412,7 +413,7 @@ impl Terrain {
 
     /// The same for a pit of this size: the mean of what is under it.
     pub fn pit_ore(&self, at: Vec2, radius: f32) -> f32 {
-        let around = (0..8).map(|i| at + Vec2::from_angle(i as f32 * TAU / 8.0) * radius * 0.6);
+        let around = (0..8).map(|i| at + same::from_angle(i as f32 * TAU / 8.0) * radius * 0.6);
         (self.ore(at) + around.map(|p| self.ore(p)).sum::<f32>()) / 9.0
     }
 }

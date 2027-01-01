@@ -4,7 +4,7 @@ use bevy::math::vec2;
 use bevy::prelude::*;
 use lso_bevy::game::camera::Rig;
 use lso_bevy::game::orbital::Space;
-use lso_bevy::game::{Battle, PLAYER};
+use lso_bevy::game::{Battle, me};
 use lso_bevy::sim::buildings::BuildingKind;
 use lso_bevy::sim::nation::{advance, perks::Perk};
 use lso_bevy::sim::orbital::{Job, Orbit, PASS, Payload, Phase, SatKind, Task};
@@ -51,12 +51,12 @@ pub fn prepare(sim: &mut Sim, view: &str) {
         sim.world.resource_mut::<Orbit>().load(pad, 1, load);
         return;
     }
-    advance(sim, PLAYER, &[Perk::ORBITAL_PROGRAM]);
+    advance(sim, me(), &[Perk::ORBITAL_PROGRAM]);
     let loads = [SatKind::Recon, SatKind::Laser].map(Payload::Sat);
-    let pads = [0, 1].map(|i| pad(sim, PLAYER, BASES[0] + PADS[i], loads[i]));
+    let pads = [0, 1].map(|i| pad(sim, me(), BASES[0] + PADS[i], loads[i]));
     let mut orbit = sim.world.resource_mut::<Orbit>();
     for (pad, payload) in pads.into_iter().zip(loads) {
-        orbit.load(pad, PLAYER, payload);
+        orbit.load(pad, me(), payload);
     }
     if matches!(view, "pad" | "liftoff" | "release") {
         return;

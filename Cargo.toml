@@ -10,7 +10,7 @@ default-run = "lso_bevy"
 dlss = ["bevy/dlss"]
 
 [dependencies]
-bevy = { version = "0.20.1", features = ["jpeg", "serialize"] }
+bevy = { version = "0.20.1", features = ["jpeg", "serialize", "system_clipboard"] }
 # Already part of Bevy; used directly to bake models and to fill GPU buffers.
 bytemuck = { version = "1", features = ["derive", "extern_crate_alloc", "zeroable_atomics"] }
 gltf = { version = "1.4", default-features = false, features = ["names", "utils"] }
@@ -18,6 +18,8 @@ gltf = { version = "1.4", default-features = false, features = ["names", "utils"
 wgpu = { version = "30", default-features = false, features = ["vulkan"] }
 # The simulation has its own thread pool, so a long tick never holds up Bevy's render tasks.
 rayon = "1"
+# Sines and powers that are the same on every machine (src/same.rs).
+libm = "0.2"
 # Both already part of Bevy: commands in recordings, and sums over the exact state of a match.
 serde = { version = "1", features = ["derive", "rc"] }
 ron = { version = "0.12", features = ["integer128"] }

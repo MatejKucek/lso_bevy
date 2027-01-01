@@ -6,7 +6,7 @@ use super::keys::Order;
 use super::operations::{Fresh, arrow, open};
 use super::select::{Pings, Pointer, Selection};
 use super::ui::{Press, Taps};
-use super::{Battle, PLAYER};
+use super::{Battle, me};
 use crate::sim::fronts;
 use crate::sim::operations;
 use crate::sim::orders::Command;
@@ -138,21 +138,21 @@ pub fn draw(
         pings.show(line[line.len() - 1], FRONT);
         let own = battle.snapshot.units.iter();
         let units = own
-            .filter(|u| u.unit.owner == PLAYER && selection.units.contains(&u.id))
+            .filter(|u| u.unit.owner == me() && selection.units.contains(&u.id))
             .map(|u| u.id)
             .collect();
         runner.send(if pointer.armed == Some(Order::Plan) {
             let operation = open(&battle, &fresh);
             fresh.0 = false;
             Command::Operation(operations::Job::Draw {
-                owner: PLAYER,
+                owner: me(),
                 operation,
                 units,
                 places: line,
             })
         } else {
             Command::Front {
-                owner: PLAYER,
+                owner: me(),
                 units,
                 line,
             }
@@ -216,7 +216,7 @@ pub fn show(
 ) {
     let (state, terrain) = (&battle.snapshot, &battle.terrain);
     let size = (rig.distance * 0.012).clamp(2.0, 40.0);
-    for front in state.fronts.all.iter().filter(|f| f.owner == PLAYER) {
+    for front in state.fronts.all.iter().filter(|f| f.owner == me()) {
         let mut men = front.posts.iter();
         let chosen = !selection.units.is_empty() && men.any(|p| selection.units.contains(&p.0));
         let color = if chosen { FRONT } else { FAINT };

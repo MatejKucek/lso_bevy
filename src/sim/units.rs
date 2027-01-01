@@ -915,8 +915,9 @@ static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
 });
 
 /// What players have put together comes after the units of the catalog. Entries are only ever added, so whoever
-/// has a kind can look it up at any time without waiting for others.
-static OWN: [OnceLock<(Design, UnitDef)>; 1024] = [const { OnceLock::new() }; 1024];
+/// has a kind can look it up at any time without waiting for others. There is room for more than anybody ever makes:
+/// once it is full, a machine that has seen other matches before would drop an order that the others carry out.
+static OWN: [OnceLock<(Design, UnitDef)>; 32_768] = [const { OnceLock::new() }; 32_768];
 
 impl UnitDef {
     /// What a design is like. It says what it is called itself.

@@ -14,6 +14,7 @@ use super::transport;
 use super::travel::Mode;
 use super::units::{Chassis, TICKS, UnitKind};
 use super::*;
+use crate::same::{self, Same};
 use bevy::math::vec2;
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
 
@@ -34,7 +35,7 @@ fn start(terrain: Terrain) -> Sim {
 
 fn hills() -> Terrain {
     Terrain::from_heights(CHUNKS, |p| {
-        40.0 + 25.0 * (p.x / 170.0).sin() * (p.y / 230.0).cos()
+        40.0 + 25.0 * (p.x / 170.0).same_sin() * (p.y / 230.0).same_cos()
             + 160.0 * (1.0 - (p.x - 900.0).abs() / 200.0).clamp(0.0, 1.0)
     })
 }
@@ -404,7 +405,7 @@ fn runways_level_the_ground_and_units_drive_over_them() {
     let mut all = sim.world.query::<&Building>();
     assert_eq!(all.iter(&sim.world).count(), 1);
     assert!(relief(&sim, &frame) < 0.1);
-    let across = Vec2::from_angle(FRAC_PI_4 + FRAC_PI_2) * 60.0;
+    let across = same::from_angle(FRAC_PI_4 + FRAC_PI_2) * 60.0;
     let tank = put(&mut sim, UnitKind::TANK, 0, place - across, 0.0);
     go(&mut sim, tank, place + across, Mode::Move);
     until(&mut sim, 9.0, |sim| {

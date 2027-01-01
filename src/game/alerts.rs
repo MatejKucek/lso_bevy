@@ -5,7 +5,7 @@ use super::ui::{
     ALARM, Face, Icon, LIVELY, PLAIN, Picture, Press, TEXT, Taps, WARM, bold, button, cell, column,
     icon, one_line, put, view,
 };
-use super::{Battle, PLAYER};
+use super::{Battle, me};
 use crate::sim::HEALTH_UNIT;
 use bevy::ecs::entity::EntityHashMap;
 use bevy::prelude::*;
@@ -73,7 +73,7 @@ pub fn notice(time: Res<Time<Real>>, battle: Res<Battle>, mut alerts: ResMut<Ale
     }
     alerts.tick = state.tick;
     let fresh = alerts.done.is_empty();
-    let mine = |owner: u8| owner == PLAYER;
+    let mine = |owner: u8| owner == me();
     for b in battle.happened.collapses.iter().filter(|b| mine(b.owner)) {
         alerts.tell(&format!("{} lost", b.kind.def().name), b.at, true);
     }

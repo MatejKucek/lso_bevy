@@ -10,6 +10,7 @@ use super::senses::Foe;
 use super::sites::{beside, home_region};
 use super::war::{Plan, Squad};
 use super::{Mind, Orders, View};
+use crate::same::Same;
 use crate::sim::buildings::{BuildingKind, Site};
 use crate::sim::convoy::Rides;
 use crate::sim::nation::regard::each;
@@ -125,7 +126,7 @@ impl Mind {
         }
         let tick = self.senses.tick;
         let raid = &mut self.raid;
-        let keep = 0.5f32.powf((tick - raid.looked) as f32 / FADES);
+        let keep = 0.5f32.same_powf((tick - raid.looked) as f32 / FADES);
         raid.looked = tick;
         raid.dull.retain(|d| d.1 > tick);
         for sight in &mut raid.sights {

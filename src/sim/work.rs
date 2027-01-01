@@ -5,6 +5,7 @@
 //! What is promised to whom is not kept anywhere: each plan adds it up from the errands people are on. So it
 //! cannot be wrong for long, whoever dies on the way.
 
+use crate::same;
 use super::buildings::{BuildingKind, Site};
 use super::convoy::{self, Convoys, Held, Load, Rides, Why};
 use super::economy::{Crew, Economy};
@@ -17,6 +18,7 @@ use super::{Building, Health, Height, OWNERS, Pos, Sea, Unit, air};
 use crate::nav::{Nav, NavMap};
 use bevy::math::Vec2;
 use bevy::prelude::*;
+use rayon::prelude::*;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize)]
 pub enum Task {
@@ -214,7 +216,7 @@ pub(super) fn dock(
     let own = from.map(|from| sea.region(from));
     let mut best: Option<(f32, Vec2)> = None;
     for i in 0..16 {
-        let way = Vec2::from_angle(i as f32 * std::f32::consts::TAU / 16.0);
+        let way = same::from_angle(i as f32 * std::f32::consts::TAU / 16.0);
         let wall = (half / way.abs().max(Vec2::splat(1e-6))).min_element();
         // Off the wall by the length of the ship, or alongside where the water ends sooner.
         for off in [radius + 1.0, (radius + beam) * 0.5, beam + 2.0] {
@@ -240,7 +242,7 @@ const HOOK: f32 = 60.0;
 /// the building.
 pub(super) fn pad(land: &NavMap, b: &Building, radius: f32, seed: u32) -> Vec2 {
     let frame = b.frame();
-    let way = Vec2::from_angle(seed as f32 * 2.399_963);
+    let way = same::from_angle(seed as f32 * 2.399_963);
     let wall = (frame.half / way.abs().max(Vec2::splat(1e-6))).min_element();
     let beside = frame.outer(way * (wall + radius + 2.0));
     land.nearest_free(beside, None, 20).unwrap_or(b.at)
@@ -348,6 +350,7 @@ pub fn carry(
     mut levels: ResMut<Levels>,
     mut economy: ResMut<Economy>,
     powers: Res<Powers>,
+    mut busy: Local<Vec<u32>>,
     mut buildings: Query<(Entity, &mut Building, &mut Health), Without<Unit>>,
     mut units: Query<(
         Entity,
@@ -372,21 +375,40 @@ pub fn carry(
     let order = order.bypass_change_detection();
     let route = route.bypass_change_detection();
     let work = work.bypass_change_detection();
-    for row in 0..id.len() {
+    // Most are still on their way to a building, and have nothing to do but to go on.
+    let standing = buildings.as_readonly();
+    busy.clear();
+    busy.par_extend(
+        (at, unit, &*route, &mut *work)
+            .into_par_iter()
+            .with_min_len(1024)
+            .enumerate()
+            .filter_map(|(row, (at, unit, route, w))| {
+                let idle = matches!(w.task, Task::Idle | Task::Held | Task::Trade);
+                if idle || !unit.kind.hauls() {
+                    return None;
+                }
+                w.left = w.left.saturating_sub(1);
+                if w.left == 0 {
+                    w.task = Task::Idle;
+                    return None;
+                }
+                let target = match w.task {
+                    Task::Dig | Task::Grade => None,
+                    Task::Fetch => Some(w.from),
+                    _ => Some(w.to),
+                };
+                let goes_on = !route.arrived
+                    && target.and_then(|t| standing.get(t).ok()).is_some_and(|(_, b, _)| {
+                        unit.kind.flies() || !at_door(b, at.0, unit.kind.def().radius)
+                    });
+                (!goes_on).then_some(row as u32)
+            }),
+    );
+    for row in busy.iter().map(|row| *row as usize) {
         let kind = unit[row].kind;
-        if !kind.hauls() {
-            continue;
-        }
         let w = &mut work[row];
-        if matches!(w.task, Task::Idle | Task::Held | Task::Trade) {
-            continue;
-        }
         let (p, def) = (at[row].0, kind.def());
-        w.left = w.left.saturating_sub(1);
-        if w.left == 0 {
-            w.task = Task::Idle;
-            continue;
-        }
         let seed = id[row].index_u32() ^ (nav.tick / 64);
         let (order, route) = (&mut order[row], &mut route[row]);
 
@@ -455,17 +477,19 @@ pub fn carry(
         };
         // An aircraft may come past on its way, and has to land first, if it can.
         let flies = kind.flies();
-        let low = if map.blocked(p) {
-            air::WINCH + 3.0
-        } else {
-            1.0
+        let low = || {
+            if map.blocked(p) {
+                air::WINCH + 3.0
+            } else {
+                1.0
+            }
         };
         let near = if flies {
             route.arrived && at_door(&b, p, def.radius + HOOK)
         } else {
             at_door(&b, p, def.radius)
         };
-        if near && flies && height[row].now > low {
+        if near && flies && height[row].now > low() {
             continue;
         }
         if !near {

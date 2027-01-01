@@ -1,7 +1,7 @@
 //! Placing layouts of several buildings: where each of them would stand, and those that are still to come.
 
 use super::select::Pointer;
-use super::{Battle, PLAYER, works};
+use super::{Battle, me, works};
 use crate::sim::base;
 use crate::sim::frame::Frame;
 use crate::sim::layouts::LAYOUTS;
@@ -35,7 +35,7 @@ pub fn place(
         && let Some((at, angle)) = pointer.end()
     {
         runner.send(Command::Layout {
-            owner: PLAYER,
+            owner: me(),
             layout,
             at,
             angle,
@@ -58,7 +58,7 @@ pub fn show(battle: Res<Battle>, pointer: Res<Pointer>, mut gizmos: Gizmos) {
             gizmos.linestrip(line, color);
         }
     };
-    for order in state.layouts.open.iter().filter(|o| o.owner == PLAYER) {
+    for order in state.layouts.open.iter().filter(|o| o.owner == me()) {
         for part in &order.left {
             frame(base::site(part.kind, part.at, order.angle), ORDERED);
         }

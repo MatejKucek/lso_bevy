@@ -11,6 +11,7 @@ pub mod arms;
 pub mod base;
 pub mod buildings;
 pub mod city;
+pub mod claims;
 pub mod convoy;
 pub mod course;
 pub mod defence;
@@ -785,6 +786,13 @@ impl Sim {
     pub fn install<R: Send>(&mut self, job: impl FnOnce(&mut World) -> R + Send) -> R {
         let world = &mut self.world;
         self.pool.install(|| job(world))
+    }
+
+    /// An order of whoever sits here, who can be anybody at another machine: only what is his own obeys.
+    pub fn send_from(&mut self, seat: u8, command: Command) {
+        if let Some(command) = claims::allowed(command, seat, &self.world) {
+            self.send(command);
+        }
     }
 
     /// An order from outside; the computer players put theirs into the inbox themselves.

@@ -5,7 +5,7 @@ use super::alerts::Alerts;
 use super::keys::Order;
 use super::select::{ATTACK, MOVE, Pings, Pointer, Selection, WORK};
 use super::ui::{Press, Taps, WARM, text};
-use super::{Battle, PLAYER};
+use super::{Battle, me};
 use crate::sim::ammo::Ammo;
 use crate::sim::arms::{Act, Stance, shells_to};
 use crate::sim::orders::Command;
@@ -139,7 +139,7 @@ pub fn command(
     };
     if let Some(tapped) = tapped {
         let mut can = Abilities {
-            icbms: battle.snapshot.arms.icbms[PLAYER as usize],
+            icbms: battle.snapshot.arms.icbms[me() as usize],
             ..default()
         };
         let all = battle.snapshot.units.iter();
@@ -174,7 +174,7 @@ pub fn command(
         Order::LayMines => order(Act::LayMines { from, to }),
         Order::ClearMines => order(Act::ClearMines(to)),
         _ => runner.send(Command::Launch {
-            owner: PLAYER,
+            owner: me(),
             at: to,
         }),
     }
@@ -201,7 +201,7 @@ pub fn warn(
     mut alerts: ResMut<Alerts>,
     mut told: Local<Vec<Vec2>>,
 ) {
-    let enemies = battle.snapshot.relations.enemies(PLAYER);
+    let enemies = battle.snapshot.relations.enemies(me());
     let flying = || {
         let rounds = battle.snapshot.rounds.iter();
         rounds.filter(|r| r.weapon == Weapon::Icbm)

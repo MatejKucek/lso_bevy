@@ -13,7 +13,7 @@ use super::orbital::{
 use super::puffs::Puff;
 use super::units::{Eye, level};
 use crate::game::orbital::is_linked;
-use crate::game::{Battle, PLAYER};
+use crate::game::{Battle, me};
 use crate::sim::buildings::BuildingKind;
 use crate::sim::orbital::{ALTITUDE, Line, PAD_HEIGHT, Phase, SatKind};
 use crate::sim::rounds::RoundView;
@@ -282,7 +282,7 @@ impl Launches {
         self.pieces.retain_mut(|piece| piece.fall(brush));
         brush.step = Step::default();
         if !self.releases.is_empty() {
-            let friends = state.relations.friends[PLAYER as usize];
+            let friends = state.relations.friends[me() as usize];
             let linked = is_linked(state);
             self.releases.retain_mut(|release| {
                 let known = linked || friends >> release.owner & 1 != 0;

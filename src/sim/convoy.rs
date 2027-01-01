@@ -15,6 +15,7 @@ use super::units::{Chassis, Good, Goods, TICKS, UnitKind};
 use super::work::{Work, at_door, deliver, dock, door, go};
 use super::{Building, Each, Health, Pos, Sea, Unit};
 use crate::nav::{Nav, NavMap};
+use crate::same::SameAngle;
 use bevy::math::Vec2;
 use bevy::prelude::*;
 use std::sync::OnceLock;
@@ -296,7 +297,7 @@ impl Convoys {
                     reach: 6.0,
                 },
                 work: Work::trading(good, amount),
-                ..base::unit(kind, owner, start, (goal - start).to_angle())
+                ..base::unit(kind, owner, start, (goal - start).same_to_angle())
             })
             .id();
         let fee = self.fee(far, by_sea);

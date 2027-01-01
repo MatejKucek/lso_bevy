@@ -5,6 +5,8 @@ pub mod bench;
 pub mod game;
 pub mod matches;
 pub mod nav;
+pub mod net;
 pub mod render;
 pub mod replay;
+pub mod same;
 pub mod sim;

@@ -6,16 +6,18 @@ use super::camera::{Above, Rig, Start};
 use super::keys::Help;
 use super::minimap::{self, Fit};
 use super::paint::{self, Paint, STEPS};
+use super::party::{self, Field, Party, Role, Where};
 use super::select::Pointer;
 use super::ui::{
     self, Button, FAINT, LIVELY, Press, TEXT, Taps, Tip, WARM, Wall, button, card, text,
 };
-use super::{Battle, PLAYER, Stage};
+use super::{Battle, me, Stage};
 use crate::render::colors;
 use crate::render::dlss::{self, Dlss};
 use crate::render::film::Look;
 use crate::render::rays::{Able, Rays};
 use crate::render::weather::Weather;
+use crate::net::Link;
 use crate::sim::earth;
 use crate::sim::maps;
 use crate::sim::orders::Command;
@@ -30,6 +32,8 @@ use crate::sim::units::TICKS;
 use crate::sim::{Scenario, Settings, Sim};
 use bevy::app::AppExit;
 use bevy::asset::RenderAssetUsages;
+use bevy::clipboard::Clipboard;
+use bevy::platform::cell::SyncCell;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::window::{PresentMode, PrimaryWindow};
@@ -80,6 +84,20 @@ pub enum Choice {
     /// Goods go with convoys, or with trucks that everybody builds.
     Convoys,
     Begin,
+    /// With people at other machines (`party`): a field to type in, and to be the host.
+    Type(Field),
+    Host,
+    /// To the host with the address that has been typed, or one that has been found.
+    Join,
+    Found(usize),
+    /// Away from the others again.
+    Depart,
+    Ready,
+    /// Sends the person on this seat away.
+    Away(u8),
+    /// By which address others come from the internet.
+    AskInternet,
+    Copy(Where),
     Quit,
     Resume,
     Again,
@@ -103,12 +121,32 @@ pub enum Choice {
 }
 
 /// The match that is being set up, or was last.
-#[derive(Resource, Default)]
+#[derive(Resource, Default, PartialEq)]
 pub struct Plan(pub Setup);
 
 /// A match that is being made on a thread of its own.
 #[derive(Resource, Default)]
-pub struct Coming(Option<Mutex<Receiver<Sim>>>);
+pub struct Coming {
+    wait: Option<Mutex<Receiver<Sim>>>,
+    /// The part in it, if people at other machines play, too.
+    link: Option<SyncCell<Link>>,
+}
+
+impl Coming {
+    pub fn is_busy(&self) -> bool {
+        self.wait.is_some()
+    }
+
+    pub fn begin(&mut self, setup: Setup, settings: Settings, link: Option<Link>) {
+        let (ready, wait) = channel();
+        std::thread::spawn(move || {
+            // Nobody waits any more if the game has been closed meanwhile.
+            ready.send(record::start(Scenario::Match(setup), settings)).ok();
+        });
+        self.wait = Some(Mutex::new(wait));
+        self.link = link.map(SyncCell::new);
+    }
+}
 
 /// What lies over a match and stops it.
 #[derive(Resource, Default, Clone, Copy, PartialEq, Debug)]
@@ -210,12 +248,14 @@ const TEAMS: [u8; 9] = [0, 1, 2, 3, 4, 5, 6, 7, 8];
 const PACES: [f32; 5] = [1.0, 2.0, 4.0, 8.0, 16.0];
 const SCALES: [f32; 5] = [0.8, 1.0, 1.2, 1.4, 1.7];
 
-/// The two pages of the screen before a match.
+/// The pages of the screen before a match.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Page {
     #[default]
     Map,
     Players,
+    /// People at other machines.
+    People,
 }
 
 /// What is shown of the match that is being set up.
@@ -418,15 +458,16 @@ pub fn setup_screen(
     old: Query<Entity, With<Screen>>,
     mut last: Local<Option<(maps::Choice, u32, Vec<Vec2>, Handle<Image>)>>,
     paint: Res<Paint>,
+    party: Res<Party>,
 ) {
-    let changed = plan.is_changed() || paint.is_changed();
+    let changed = plan.is_changed() || paint.is_changed() || party.is_changed();
     let same = !changed && !coming.is_changed() && !shown.is_changed();
     if same && !old.is_empty() {
         return;
     }
     old.iter().for_each(|e| commands.entity(e).despawn());
     let setup = &plan.0;
-    if coming.0.is_some() {
+    if coming.is_busy() {
         commands.spawn(whole(1.0)).with_children(|all| {
             all.spawn(text("LSO", TITLE, TEXT));
             all.spawn(text("The land is being made ...", 18.0, FAINT));
@@ -451,10 +492,10 @@ pub fn setup_screen(
             picture
         }
     };
-    if setup.world {
+    if setup.world && shown.page != Page::People {
         commands
             .spawn(whole(1.0))
-            .with_children(|all| atlas::page(all, setup, picture));
+            .with_children(|all| atlas::page(all, setup, &party, picture));
         return;
     }
     let players = setup.owners().count();
@@ -468,12 +509,26 @@ pub fn setup_screen(
                     ..default()
                 },
             ));
-            let map = format!("Map:  {name}, {}", extent(&setup.map));
             let page = |page| shown.page == page;
-            choice(line, Choice::Page(Page::Map), map, page(Page::Map));
-            let count = format!("Players:  {players} of {}", setup.map.most_players());
-            choice(line, Choice::Page(Page::Players), count, page(Page::Players));
-            small(line, Choice::World, "The world, with diplomacy", false, 240.0);
+            if setup.world {
+                let world = format!("The world, {}", extent(&setup.map));
+                choice(line, Choice::Page(Page::Map), world, page(Page::Map));
+            } else {
+                let map = format!("Map:  {name}, {}", extent(&setup.map));
+                choice(line, Choice::Page(Page::Map), map, page(Page::Map));
+                let count = format!("Players:  {players} of {}", setup.map.most_players());
+                choice(line, Choice::Page(Page::Players), count, page(Page::Players));
+            }
+            small(line, Choice::Page(Page::People), party.others(), page(Page::People), 150.0);
+            // Others have come for this match, and not for another one.
+            if !party.is_shared() {
+                let other = if setup.world {
+                    "Another match"
+                } else {
+                    "The world, with diplomacy"
+                };
+                small(line, Choice::World, other, false, 240.0);
+            }
         });
         // Both pages are of the same size, with the picture at the same place.
         let body = Node {
@@ -482,7 +537,8 @@ pub fn setup_screen(
         };
         all.spawn(body).with_children(|line| match shown.page {
             Page::Map => map_page(line, setup, &shown, &paint, picture),
-            Page::Players => players_page(line, setup, &shown, &paint, picture),
+            Page::Players => players_page(line, setup, &shown, &paint, &party, picture),
+            Page::People => party::page(line, &party),
         });
         all.spawn(row()).with_children(|line| {
             small(line, Choice::Quit, "Quit", false, 110.0);
@@ -494,23 +550,53 @@ pub fn setup_screen(
                     ..default()
                 },
             ));
-            if setup.can_start() {
-                choice(line, Choice::Begin, "Start", true);
-            } else {
-                line.spawn(card(WIDE, 34.0))
-                    .with_child(text("There is nobody to fight", 16.0, WARM));
-            }
+            go_on(line, setup, &party, shown.page, "Start".into());
         });
+        let hint = if party.role == Role::Guest {
+            "Only the host can change the match. F1 in the match shows all keys."
+        } else {
+            "Left click changes something, right click changes it back. F1 in the match shows all keys."
+        };
         all.spawn(text(
-            "Left click changes something, right click changes it back. F1 in the match shows all keys.",
+            hint,
             13.0,
             FAINT,
         ));
     });
 }
 
+/// The button with which the match begins, or why it cannot begin yet.
+pub(super) fn go_on(
+    line: &mut ChildSpawnerCommands,
+    setup: &Setup,
+    party: &Party,
+    page: Page,
+    start: String,
+) {
+    let not = |line: &mut ChildSpawnerCommands, why: &str| {
+        line.spawn(card(WIDE, 34.0))
+            .with_child(text(why, 16.0, WARM));
+    };
+    match party.role {
+        Role::Guest if party.is_ready() => {
+            choice(line, Choice::Ready, "Ready; waiting for the host", false);
+        }
+        Role::Guest => choice(line, Choice::Ready, "I am ready", true),
+        Role::Calls => not(line, "Waiting for the host"),
+        _ if !setup.can_start() => not(line, "There is nobody to fight"),
+        Role::Host if !party.all_ready() => not(line, "Not everybody is ready"),
+        Role::Alone if page == Page::People => {
+            choice(line, Choice::Begin, "Start alone", false);
+        }
+        _ => choice(line, Choice::Begin, start, true),
+    }
+}
+
 /// The whole match in one line.
 fn summary(setup: &Setup) -> String {
+    if setup.world {
+        return "64 states, each with the money and the army it has".into();
+    }
     let mut teams: Vec<u8> = setup.owners().map(|o| setup.teams[o]).collect();
     let alone = teams.iter().filter(|t| **t == 0).count();
     teams.retain(|t| *t > 0);
@@ -634,6 +720,7 @@ fn players_page(
     setup: &Setup,
     shown: &Shown,
     paint: &Paint,
+    party: &Party,
     picture: Handle<Image>,
 ) {
     column(line, BESIDE, |sheet| {
@@ -654,7 +741,13 @@ fn players_page(
             sheet.spawn(row()).with_children(|line| {
                 line.spawn((card(20.0, 30.0), BackgroundColor(shade(i))));
                 let there = setup.seats[i] != Seat::Empty;
-                let name = format!("{}   {}", i + 1, seat_name(setup.seats[i]));
+                let who = match (setup.seats[i], party.who(i)) {
+                    (Seat::Player, _) if i == party.seat => "you",
+                    (Seat::Player, Some(name)) => name,
+                    (Seat::Player, None) => "open for a person",
+                    (seat, _) => seat_name(seat),
+                };
+                let name = format!("{}   {who}", i + 1);
                 small(line, Choice::Seat(i), name, there, 200.0);
                 if !there {
                     return;
@@ -705,6 +798,7 @@ fn players_page(
     column(line, PICTURE, |sheet| {
         land(sheet, setup, shown, paint, picture);
         let hint = match shown.moves {
+            _ if party.role == Role::Guest => "The number is that of the player who begins there.".into(),
             Some(i) => format!("Click the place where player {} is to begin.", i + 1),
             None => "Click a player and then another place to begin there instead.".into(),
         };
@@ -935,21 +1029,54 @@ pub fn set_up(
     mut coming: ResMut<Coming>,
     mut exit: MessageWriter<AppExit>,
     mut paint: ResMut<Paint>,
+    mut party: ResMut<Party>,
+    mut clipboard: Option<ResMut<Clipboard>>,
 ) {
-    if coming.0.is_some() {
+    if coming.is_busy() {
         return;
     }
-    if keys.just_pressed(KeyCode::Enter) && plan.0.can_start() {
-        begin(&mut coming, Scenario::Match(plan.0));
+    let enter = keys.just_pressed(KeyCode::Enter) && shown.page != Page::People;
+    if enter && plan.0.can_start() && party.role == Role::Alone {
+        coming.begin(plan.0, Settings::default(), None);
         return;
     }
     let mut kinds = vec![Seat::Empty];
+    if party.role == Role::Host {
+        kinds.push(Seat::Player);
+    }
     kinds.extend(Level::ALL.map(Seat::Machine));
     for tap in &taps.list {
         let Press::Menu(press) = tap.press else {
             continue;
         };
         let back = tap.right;
+        // Any click ends the typing, but one into a field.
+        if party.typing.is_some() {
+            party.typing = None;
+        }
+        let looks = matches!(
+            press,
+            Choice::Page(_)
+                | Choice::Part(_)
+                | Choice::View
+                | Choice::Tint(_)
+                | Choice::Channel(..)
+                | Choice::Ready
+                | Choice::Depart
+                | Choice::Quit
+        );
+        match party.role {
+            // In the world everybody chooses his own state.
+            Role::Guest if plan.0.world && matches!(press, Choice::Place(_)) => {
+                let plan = &mut plan.bypass_change_detection().0;
+                party.press(press, plan, &mut shown, &mut coming, None);
+                continue;
+            }
+            // Only the host changes the match.
+            Role::Guest | Role::Calls if !looks => continue,
+            Role::Host if press == Choice::World => continue,
+            _ => {}
+        }
         // Whatever else is pressed, the list goes.
         let listed = std::mem::take(&mut shown.slots);
         match press {
@@ -960,6 +1087,8 @@ pub fn set_up(
             }
             Choice::Part(part) => shown.part = part,
             Choice::Seat(PLAYER_SEAT) => {}
+            // Whoever sits there is sent away on the page of the people.
+            Choice::Seat(i) if party.who(i).is_some() => {}
             Choice::Seat(i) => plan.0.seats[i] = next(&kinds, plan.0.seats[i], back),
             Choice::Team(i) => plan.0.teams[i] = next(&TEAMS, plan.0.teams[i], back),
             Choice::Character(i) => {
@@ -1009,9 +1138,7 @@ pub fn set_up(
                 shown.other = Some(std::mem::replace(&mut plan.0, next));
             }
             Choice::Place(place) if plan.0.world => {
-                if let Some(state) = earth::starts(crate::sim::OWNERS).get(place) {
-                    plan.0.play(state);
-                }
+                plan.0.play_at(PLAYER_SEAT, place);
             }
             Choice::Size => {
                 plan.0.map.size = next(plan.0.map.sizes(), plan.0.map.size, back);
@@ -1088,7 +1215,26 @@ pub fn set_up(
                 let on = !plan.0.convoys[PLAYER_SEAT];
                 plan.0.convoys.fill(on);
             }
-            Choice::Begin => begin(&mut coming, Scenario::Match(plan.0)),
+            Choice::Begin if party.role == Role::Alone => {
+                coming.begin(plan.0, Settings::default(), None);
+                return;
+            }
+            Choice::Type(_)
+            | Choice::Host
+            | Choice::Join
+            | Choice::Found(_)
+            | Choice::Depart
+            | Choice::Ready
+            | Choice::Away(_)
+            | Choice::AskInternet
+            | Choice::Copy(_)
+            | Choice::Begin => {
+                let clipboard = clipboard.as_deref_mut();
+                party.press(press, &mut plan.0, &mut shown, &mut coming, clipboard);
+                if coming.is_busy() {
+                    return;
+                }
+            }
             Choice::Quit => {
                 exit.write(AppExit::Success);
             }
@@ -1097,16 +1243,8 @@ pub fn set_up(
     }
 }
 
-const PLAYER_SEAT: usize = PLAYER as usize;
-
-fn begin(coming: &mut Coming, scenario: Scenario) {
-    let (ready, wait) = channel();
-    std::thread::spawn(move || {
-        // Nobody waits any more if the game has been closed meanwhile.
-        ready.send(record::start(scenario, Settings::default())).ok();
-    });
-    coming.0 = Some(Mutex::new(wait));
-}
+/// Before a match there is only one person here, and he sits first.
+const PLAYER_SEAT: usize = 0;
 
 /// Goes into the match as soon as it is there.
 pub fn arrive(
@@ -1115,15 +1253,22 @@ pub fn arrive(
     mut coming: ResMut<Coming>,
     mut stage: ResMut<NextState<Stage>>,
 ) {
-    let Some(wait) = &coming.0 else { return };
+    let Some(wait) = &coming.wait else { return };
     let Ok(sim) = wait.lock().unwrap().try_recv() else {
         return;
     };
-    coming.0 = None;
-    let home = plan.0.home(PLAYER as usize);
+    coming.wait = None;
+    let link = coming.link.take().map(SyncCell::to_inner);
+    if let Some(link) = &link {
+        runner::sit(link.seat());
+    }
+    let home = plan.0.home(me() as usize);
     let start = Rig::new(home + Vec2::new(60.0, -40.0), 420.0, -20.0, 48.0);
     commands.insert_resource(Battle::new(runner::terrain(&sim)));
-    commands.insert_resource(Runner::start(sim));
+    commands.insert_resource(match link {
+        Some(link) => Runner::start_linked(sim, link),
+        None => Runner::start(sim),
+    });
     commands.insert_resource(Start(start));
     stage.set(Stage::Match);
 }
@@ -1137,7 +1282,28 @@ pub fn enter(mut commands: Commands) {
 }
 
 /// The simulation ends, and everything on the screen goes.
-pub fn leave(mut commands: Commands, roots: Query<Entity, (With<Node>, Without<ChildOf>)>) {
+pub fn leave(
+    mut commands: Commands,
+    runner: Res<Runner>,
+    mut plan: ResMut<Plan>,
+    mut party: ResMut<Party>,
+    roots: Query<Entity, (With<Node>, Without<ChildOf>)>,
+) {
+    if runner.is_shared() {
+        // Alone again, he sits first, and machines play instead of the others.
+        runner::sit(0);
+        for owner in 1..plan.0.seats.len() {
+            if plan.0.seats[owner] == Seat::Player {
+                let level = plan.0.usual(owner).unwrap_or(Level::Medium);
+                plan.0.seats[owner] = Seat::Machine(level);
+            }
+        }
+        // What he had set up before he went to the others, if he has been on that page.
+        party.seat = 0;
+        if let Some(before) = party.before.take() {
+            plan.0 = before;
+        }
+    }
     commands.remove_resource::<Runner>();
     roots.iter().for_each(|e| commands.entity(e).despawn());
 }
@@ -1177,7 +1343,7 @@ pub fn open(
     mut told: Local<u32>,
 ) {
     let outcome = &battle.snapshot.outcome;
-    let mine = 1 << PLAYER;
+    let mine = 1 << me();
     let ended = outcome.winners | (outcome.out & mine);
     if battle.snapshot.tick < *told {
         *told = 0;
@@ -1204,7 +1370,7 @@ pub fn open(
 pub fn show(
     mut commands: Commands,
     battle: Res<Battle>,
-    over: Res<Over>,
+    (over, runner): (Res<Over>, Res<Runner>),
     options: Res<Options>,
     (able, able_dlss): (Res<Able>, Res<dlss::Able>),
     mut images: ResMut<Assets<Image>>,
@@ -1227,7 +1393,9 @@ pub fn show(
                     choice(list, Choice::Resume, "Go on", true);
                     choice(list, Choice::Settings, "Settings", false);
                     choice(list, Choice::Stats, "Statistics", false);
-                    choice(list, Choice::Again, "Start again", false);
+                    if !runner.is_shared() {
+                        choice(list, Choice::Again, "Start again", false);
+                    }
                     choice(list, Choice::Surrender, "Give up", false);
                     choice(list, Choice::Leave, "To the first screen", false);
                     choice(list, Choice::Quit, "Quit", false);
@@ -1280,7 +1448,7 @@ pub fn show(
         }
         Over::End => {
             let state = &battle.snapshot;
-            let friends = state.relations.friends[PLAYER as usize];
+            let friends = state.relations.friends[me() as usize];
             let won = state.outcome.winners & friends != 0;
             commands.spawn(whole(0.7)).with_children(|all| {
                 let (title, color) = if won {
@@ -1298,7 +1466,9 @@ pub fn show(
                 all.spawn(text(length, 16.0, FAINT));
                 super::score::sheet(all, state, &mut images);
                 all.spawn(Node::default()).with_children(|line| {
-                    choice(line, Choice::Again, "Again", true);
+                    if !runner.is_shared() {
+                        choice(line, Choice::Again, "Again", true);
+                    }
                     choice(line, Choice::Resume, "Keep watching", false);
                     choice(line, Choice::Leave, "To the first screen", false);
                 });
@@ -1326,7 +1496,10 @@ pub fn act(
     let menu = matches!(*over, Over::Menu | Over::Settings);
     if menu != *stopped {
         *stopped = menu;
-        runner.pause(menu);
+        // The others would not know why.
+        if !runner.is_shared() {
+            runner.pause(menu);
+        }
     }
     let pressed = |list: &[KeyCode]| !menu && keys.any_just_pressed(list.iter().copied());
     if pressed(&[KeyCode::Pause]) || pointer.grid.is_none() && pressed(&[KeyCode::KeyP]) {
@@ -1357,10 +1530,10 @@ pub fn act(
             }
             Choice::Surrender => {
                 *over = Over::Nothing;
-                runner.send(Command::Surrender { owner: PLAYER });
+                runner.send(Command::Surrender { owner: me() });
             }
             Choice::Again => {
-                begin(&mut coming, Scenario::Match(plan.0));
+                coming.begin(plan.0, Settings::default(), None);
                 stage.set(Stage::Menu);
             }
             Choice::Leave => stage.set(Stage::Menu),
@@ -1462,6 +1635,7 @@ mod tests {
             .init_resource::<Shown>()
             .init_resource::<Paint>()
             .init_resource::<Coming>()
+            .init_resource::<Party>()
             .init_resource::<ButtonInput<KeyCode>>()
             .add_message::<AppExit>()
             .add_systems(Update, set_up);

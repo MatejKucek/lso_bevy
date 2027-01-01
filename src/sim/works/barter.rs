@@ -6,6 +6,7 @@
 //!
 //! Only the match of the world has the resource, and nothing here runs in any other one.
 
+use crate::same::{Same, SameAngle};
 use super::super::air::Flight;
 use super::super::base::{self, NewUnit};
 use super::super::buildings::BuildingKind;
@@ -272,7 +273,7 @@ impl Barter {
                 },
                 route: Route::NEW,
                 work: Work::trading(good, amount),
-                ..base::unit(kind, seller, start, (goal - start).to_angle())
+                ..base::unit(kind, seller, start, (goal - start).same_to_angle())
             })
             .id();
         if let Ok((_, mut a, _)) = buildings.get_mut(from) {
@@ -448,7 +449,7 @@ pub fn deal(
     // What many want and few have gets dearer.
     let usual = USUAL[g];
     let gap = (wanted - offered) as f32 / (wanted + offered).max(200) as f32;
-    let aim = usual as f32 * 2.2f32.powf(gap);
+    let aim = usual as f32 * 2.2f32.same_powf(gap);
     let price = market.price[g] as f32;
     let step = (aim - price).clamp(-1.0, 1.0).round() as i32;
     if turn.is_multiple_of(4) {

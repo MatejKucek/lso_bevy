@@ -8,6 +8,7 @@ use super::terrain::Terrain;
 use super::weapons::Armor;
 use super::{Events, Land, Sea};
 use crate::nav::Nav;
+use crate::same::{self, Same};
 use bevy::math::{IVec2, Vec2, Vec3Swizzles, ivec2, vec2};
 use bevy::prelude::*;
 use std::collections::HashMap;
@@ -52,7 +53,7 @@ pub fn towns(choice: &Choice) -> Vec<(Vec2, f32)> {
     let mut towns = vec![(middle, radius)];
     if choice.size > 2 {
         towns.extend((0..4).map(|i| {
-            let way = Vec2::from_angle((i as f32 * 0.25 + 0.0625) * std::f32::consts::TAU);
+            let way = same::from_angle((i as f32 * 0.25 + 0.0625) * std::f32::consts::TAU);
             (middle + way * side * 0.29, radius * 0.45)
         }));
     }
@@ -65,7 +66,7 @@ pub fn plan(terrain: &Terrain, towns: &[(Vec2, f32)], bases: &[Vec2], seed: u32)
     let mut houses = Vec::new();
     for (middle, radius) in towns {
         let angle = (dice.roll() - 0.5) * 0.7;
-        let turned = Vec2::from_angle(angle);
+        let turned = same::from_angle(angle);
         let count = (radius / BLOCK).ceil() as i32;
         for i in 0..(2 * count + 1).pow(2) {
             let block = ivec2(i % (2 * count + 1), i / (2 * count + 1)) - count;
@@ -97,7 +98,7 @@ pub fn plan(terrain: &Terrain, towns: &[(Vec2, f32)], bases: &[Vec2], seed: u32)
             };
             for (side, size) in parts {
                 let place = at + *side * (half + YARD) * 0.5;
-                let high = (1.0 - far).max(0.0).powf(1.5) * (radius / 500.0).min(1.3);
+                let high = (1.0 - far).max(0.0).same_powf(1.5) * (radius / 500.0).min(1.3);
                 let floors = (2.0 + dice.roll() * 3.0 + high * (4.0 + 22.0 * dice.roll())).floor();
                 let frame = Frame {
                     at: *middle + turned.rotate(place),

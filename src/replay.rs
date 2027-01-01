@@ -26,26 +26,24 @@ use bevy::prelude::*;
 use std::path::Path;
 use std::time::Instant;
 
-/// Who gives orders at random.
-const MONKEY: u8 = 0;
 /// Ticks between two of them.
 const PAUSE: u32 = 10;
 
 /// Says why nothing can be done, and ends the program so that a script can tell.
-fn give_up(why: String) -> ! {
+pub(crate) fn give_up(why: String) -> ! {
     eprintln!("{why}");
     std::process::exit(2);
 }
 
 /// The number behind this name, such as 7 in "seed:7".
-fn named(args: &[&str], name: &str) -> Option<u32> {
+pub(crate) fn named(args: &[&str], name: &str) -> Option<u32> {
     let all = args.iter().filter_map(|a| a.split_once(':'));
     let mut all = all.filter(|(n, _)| *n == name);
     all.next().and_then(|(_, number)| number.parse().ok())
 }
 
 /// Nobody wants to wait for a long run only to see that a word in front of it was wrong.
-fn check(args: &[&str], names: &[&str]) {
+pub(crate) fn check(args: &[&str], names: &[&str]) {
     for arg in args {
         if let Some((name, number)) = arg.split_once(':')
             && !(names.contains(&name) && number.parse::<u32>().is_ok())
@@ -58,7 +56,7 @@ fn check(args: &[&str], names: &[&str]) {
     }
 }
 
-fn settings(args: &[&str]) -> Settings {
+pub(crate) fn settings(args: &[&str]) -> Settings {
     let usual = Settings::default();
     let threads = |name, or: usize| named(args, name).map_or(or, |n| (n as usize).max(1));
     Settings {
@@ -196,13 +194,20 @@ pub fn replay(file: &str, args: &[&str]) {
 /// Gives orders of every kind but surrender at random, mostly ones that make sense. The same seed gives the same orders in the same
 /// match.
 pub struct Monkey {
+    seat: u8,
     dice: Dice,
     pub given: usize,
 }
 
 impl Monkey {
     pub fn new(seed: u32) -> Self {
+        Self::at(0, seed)
+    }
+
+    /// One for this seat.
+    pub fn at(seat: u8, seed: u32) -> Self {
         Self {
+            seat,
             dice: Dice(u64::from(seed) * 7919 + 3),
             given: 0,
         }
@@ -232,16 +237,21 @@ impl Monkey {
 
     /// Gives its next order, if it is time for one.
     pub fn play(&mut self, sim: &mut Sim) {
+        for command in self.orders(sim) {
+            sim.send(command);
+        }
+    }
+
+    /// The same without sending them, for those who reach the match in another way.
+    pub fn orders(&mut self, sim: &mut Sim) -> Vec<Command> {
         if !sim.tick.is_multiple_of(PAUSE) {
-            return;
+            return Vec::new();
         }
         // Whoever has come to nothing has no orders to give.
-        for _ in 0..3 {
-            if let Some(command) = self.think(&mut sim.world) {
-                sim.send(command);
-                self.given += 1;
-            }
-        }
+        let all = (0..3).filter_map(|_| self.think(&mut sim.world));
+        let all: Vec<Command> = all.collect();
+        self.given += all.len();
+        all
     }
 
     fn think(&mut self, world: &mut World) -> Option<Command> {
@@ -250,7 +260,7 @@ impl Monkey {
         let (mut own, mut others, mut soldiers, mut people, mut flying) =
             (vec![], vec![], vec![], vec![], vec![]);
         for (id, unit, _) in all.iter(world) {
-            if unit.owner != MONKEY {
+            if unit.owner != self.seat {
                 others.push(id);
                 continue;
             }
@@ -266,13 +276,13 @@ impl Monkey {
         let (houses, theirs): (Vec<_>, Vec<_>) = all
             .iter(world)
             .map(|(id, b)| (id, *b))
-            .partition(|(_, b)| b.owner == MONKEY);
+            .partition(|(_, b)| b.owner == self.seat);
         let home = houses.first().map_or(size * 0.5, |h| h.1.at);
         let near = |monkey: &mut Self, reach: f32| {
             let way = monkey.dice.place(Vec2::splat(2.0 * reach)) - reach;
             (home + way).clamp(Vec2::ZERO, size - 1.0)
         };
-        let owner = MONKEY;
+        let owner = self.seat;
         let anywhere = self.dice.place(size);
         let at = if self.coin() {
             near(self, 400.0)
@@ -507,7 +517,7 @@ impl Monkey {
     ) -> Option<Command> {
         use nation::Job as Nation;
         use orbital::Job as Orbital;
-        let owner = MONKEY;
+        let owner = self.seat;
         let other = self.below(6) as u8;
         let perk = Perk(self.below(Perk::COUNT) as u8);
         let orbit = world.resource::<orbital::Orbit>();
@@ -638,7 +648,7 @@ impl Monkey {
         (from, to): (Vec2, Vec2),
         (units, good, on): (Vec<Entity>, Good, bool),
     ) -> Option<works::Job> {
-        let owner = MONKEY;
+        let owner = self.seat;
         let building = house?.0;
         Some(match self.below(13) {
             0 => Job::Road {

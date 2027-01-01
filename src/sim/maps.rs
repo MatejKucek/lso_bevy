@@ -1,6 +1,7 @@
 //! The maps one can play on: what they are called, how large they can be, where the bases lie, and who makes the
 //! land.
 
+use crate::same;
 use super::earth;
 use super::kept::Kept;
 use super::places;
@@ -396,7 +397,7 @@ impl Choice {
                 std::array::from_fn(|i| {
                     // Opposite each other, then those between.
                     let turn = [0.0, 4.0, 2.0, 6.0, 1.0, 5.0, 3.0, 7.0][i] / 8.0;
-                    let way = Vec2::from_angle((turn + 0.0625) * TAU);
+                    let way = same::from_angle((turn + 0.0625) * TAU);
                     side * 0.5 + way * side * RING
                 })
             }

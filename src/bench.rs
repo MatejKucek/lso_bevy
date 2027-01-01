@@ -35,6 +35,8 @@ pub fn run(args: &[&str]) {
     match args {
         ["record", file, rest @ ..] => return crate::replay::record(file, rest),
         ["replay", file, rest @ ..] => return crate::replay::replay(file, rest),
+        ["host", rest @ ..] => return crate::net::headless::host(rest),
+        ["join", address, rest @ ..] => return crate::net::headless::guest(address, rest),
         _ => {}
     }
     if args.contains(&"duel") {

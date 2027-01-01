@@ -11,7 +11,7 @@ use super::orbital;
 use super::overlays::Layer;
 use super::panel;
 use super::works;
-use crate::render::models::FOLDER;
+use crate::render::models::folder;
 use crate::sim::units::UnitKind;
 use bevy::asset::{RenderAssetUsages, uuid_handle};
 use bevy::ecs::entity::EntityHashSet;
@@ -453,7 +453,7 @@ fn plate_picture(metal: Metal) -> Image {
 const FONT: &str = "C:/Windows/Fonts/bahnschrift.ttf";
 
 fn read(name: &str) -> Image {
-    let path = format!("{FOLDER}/hud/{name}.png");
+    let path = format!("{}/hud/{name}.png", folder());
     let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
     let image = Image::from_buffer(
         &bytes,

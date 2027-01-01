@@ -3,6 +3,7 @@
 use super::super::buildings::BuildingKind;
 use super::super::units::{Domain, TICKS, UnitDef, UnitKind};
 use super::super::weapons::{Armor, Flight, Weapon, layer};
+use crate::same::Same;
 use std::sync::OnceLock;
 
 const ARMORS: usize = Armor::COUNT;
@@ -63,7 +64,7 @@ fn bite(weapon: Weapon, stores: Option<u8>) -> [f32; ARMORS] {
     if let Some(stores) = stores {
         often = often.min(f32::from(weapon.rounds(stores)) / SORTIE);
     }
-    let reach = (def.range / USUAL).powf(FAR);
+    let reach = (def.range / USUAL).same_powf(FAR);
     let blast = matches!(def.flight, Flight::Shell | Flight::Bomb);
     let missile = def.flight == Flight::Missile;
     let late = if def.speed > 0.0 && def.flight != Flight::Missile {
@@ -76,7 +77,7 @@ fn bite(weapon: Weapon, stores: Option<u8>) -> [f32; ARMORS] {
             // Houses stand apart.
             let crowd = match blast {
                 true if armor != Armor::Structure as usize => {
-                    1.0 + CROWD * (def.blast() / WIDE).powf(WIDER).min(2.0)
+                    1.0 + CROWD * (def.blast() / WIDE).same_powf(WIDER).min(2.0)
                 }
                 true if def.blast() > 30.0 => 2.0,
                 _ => 1.0,
@@ -117,7 +118,7 @@ impl Punch {
         }
         // Whoever is fast chooses where to fight, and does not come one after the other.
         let faster = match def.domain {
-            Domain::Land => (def.speed / PACE).powf(FASTER),
+            Domain::Land => (def.speed / PACE).same_powf(FASTER),
             _ => 1.0,
         };
         all.iter_mut().for_each(|b| *b *= faster);

@@ -6,7 +6,7 @@ use super::ui::{
     self, Button, DIM, FAINT, LIVELY, Metal, Press, TEXT, Taps, Tip, WARM, bold, button, card, text,
 };
 use super::world::Deed;
-use super::{Battle, PLAYER};
+use super::{Battle, me};
 use crate::render::colors;
 use crate::sim::OWNERS;
 use crate::sim::buildings::BuildingKind;
@@ -72,14 +72,14 @@ fn color(regime: Regime) -> Color {
 /// What an owner is called: his state in the world, his number in any other match.
 pub fn name(state: &Snapshot, owner: u8) -> String {
     match &state.nation.regards {
-        _ if owner == PLAYER => "you".into(),
+        _ if owner == me() => "you".into(),
         Some(regards) => regards.name(owner).into(),
         None => number(owner),
     }
 }
 
 fn number(owner: u8) -> String {
-    if owner == PLAYER {
+    if owner == me() {
         "you".into()
     } else {
         format!("no. {}", owner + 1)
@@ -132,7 +132,7 @@ pub fn press(
     if keys.just_pressed(KeyCode::Escape) {
         open.0 = Page::None;
     }
-    let owner = PLAYER;
+    let owner = me();
     let relations = &battle.snapshot.relations;
     for tap in &taps.list {
         let Press::Nation(act) = tap.press else {
@@ -452,7 +452,7 @@ fn line(sheet: &mut ChildSpawnerCommands, owner: u8) {
             .with_child((LineText(owner, false), text(number(owner), 14.0, TEXT)));
         line.spawn(card(230.0, 28.0))
             .with_child((LineText(owner, true), text("", 13.0, FAINT)));
-        if owner == PLAYER {
+        if owner == me() {
             return;
         }
         let mut add = |act: Act, words: String, width: f32, tip: String| {
@@ -595,20 +595,20 @@ fn relation(state: &Snapshot, owner: u8) -> String {
     if state.outcome.is_out(owner) {
         return "out".into();
     }
-    if owner == PLAYER {
+    if owner == me() {
         return format!("{units} units");
     }
     let pact = |pact| match pact {
         Pact::Peace => "peace",
         Pact::Alliance => "an alliance",
     };
-    if let Some(offer) = nations.offered(owner, PLAYER) {
+    if let Some(offer) = nations.offered(owner, me()) {
         return format!("offers {}", pact(offer));
     }
-    if let Some(offer) = nations.offered(PLAYER, owner) {
+    if let Some(offer) = nations.offered(me(), owner) {
         return format!("thinks about {}", pact(offer));
     }
-    match state.relations.stance(PLAYER, owner) {
+    match state.relations.stance(me(), owner) {
         Stance::War => "enemy".into(),
         Stance::Peace => "at peace".into(),
         Stance::Allied => format!("ally, {units} units"),
@@ -643,7 +643,7 @@ pub fn write(
         let other = world && frame.0 == Page::Players;
         show(&mut node, frame.0 == open.0 && !other);
     }
-    let nation = &state.nation.nations.side[PLAYER as usize];
+    let nation = &state.nation.nations.side[me() as usize];
     for mut label in &mut texts.p3() {
         let words = match nation.active {
             Some(_) => format!("N {:.0}%", nation.share() * 100.0),
@@ -651,16 +651,16 @@ pub fn write(
         };
         set(&mut label, words);
     }
-    let side = &state.economy.side[PLAYER as usize];
+    let side = &state.economy.side[me() as usize];
     // Whether a button is on, and whether it can be pressed at all.
     let now = |act: Act| {
-        let allied = |o| state.relations.stance(PLAYER, o) == Stance::Allied;
+        let allied = |o| state.relations.stance(me(), o) == Stance::Allied;
         match act {
             Act::Open(page) => (open.0 == page, false),
             Act::Perk(perk) => (nation.has(perk), nation.ruled_out(perk).is_some()),
             Act::Stand(o, stance) => {
-                let now = state.relations.stance(PLAYER, o);
-                let can = |pact| possible(&state.outcome, &state.relations, PLAYER, o, pact);
+                let now = state.relations.stance(me(), o);
+                let can = |pact| possible(&state.outcome, &state.relations, me(), o, pact);
                 let may = match stance {
                     Stance::War => now != Stance::War,
                     Stance::Peace => now == Stance::Allied || can(Pact::Peace),
@@ -738,7 +738,7 @@ pub fn write(
                 set(&mut text, words);
             }
             for (reply, mut node) in &mut boxes.p2() {
-                let offer = state.nation.nations.offered(reply.0, PLAYER);
+                let offer = state.nation.nations.offered(reply.0, me());
                 show(&mut node, offer.is_some());
             }
             for (line, mut text) in &mut texts.p2() {
@@ -762,12 +762,12 @@ pub fn tell(battle: Res<Battle>, mut alerts: ResMut<Alerts>, mut told: Local<(u3
         *last = 0;
     }
     *tick = state.tick;
-    let fresh = |n: &&(u32, u8, News)| n.0 > *last && n.1 == PLAYER;
+    let fresh = |n: &&(u32, u8, News)| n.0 > *last && n.1 == me();
     let news: Vec<_> = state.nation.nations.news.iter().filter(fresh).collect();
     let Some(newest) = news.last().map(|n| n.0) else {
         return;
     };
-    let mut own = state.buildings.iter().filter(|b| b.1.owner == PLAYER);
+    let mut own = state.buildings.iter().filter(|b| b.1.owner == me());
     let home = own.clone().find(|b| b.1.kind == BuildingKind::Headquarters);
     let at = home.or_else(|| own.next()).map_or(Vec2::ZERO, |b| b.1.at);
     for (_, _, news) in news {

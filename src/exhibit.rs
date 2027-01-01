@@ -1,7 +1,7 @@
 //! Things put side by side, only for pictures of them: `lso_bevy shot signs|ruins|hangar|crossing`.
 
 use bevy::prelude::*;
-use lso_bevy::game::{Battle, PLAYER};
+use lso_bevy::game::{Battle, me};
 use lso_bevy::sim::arms::{Act, Arms, Stance};
 use lso_bevy::sim::fight::Gun;
 use lso_bevy::sim::orders::Command;
@@ -51,7 +51,7 @@ pub fn signs(sim: &mut Sim) {
 /// The aerial factory makes some planes.
 pub fn hangar(sim: &mut Sim) {
     sim.send(Command::Make {
-        owner: PLAYER,
+        owner: me(),
         kind: UnitKind::find(Chassis::LightAttack, "AG").expect("a plane"),
         count: 8,
     });
@@ -67,7 +67,7 @@ pub fn crossing(sim: &mut Sim) {
         vec![at(-80.0, 0.0), at(-80.0, 60.0), at(-130.0, 100.0)],
     ];
     for through in ways {
-        let owner = PLAYER;
+        let owner = me();
         sim.send(Command::Works(Job::Road { owner, through }));
         sim.step();
     }
@@ -83,10 +83,10 @@ pub fn ruins(battle: Res<Battle>, runner: Res<Runner>, mut done: Local<bool>) {
         return;
     }
     *done = true;
-    let own = state.buildings.iter().filter(|b| b.1.owner == PLAYER);
+    let own = state.buildings.iter().filter(|b| b.1.owner == me());
     for (building, _, _) in own.step_by(2) {
         runner.send(Command::Works(Job::Demolish {
-            owner: PLAYER,
+            owner: me(),
             building: *building,
             line: false,
         }));

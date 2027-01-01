@@ -16,6 +16,7 @@ use super::units::{Chassis, Class, DT, Domain, TICKS, UnitDef, UnitKind};
 use super::weapons::{Armor, Pass, SLOTS, Weapon, WeaponDef, layer};
 use super::{Facing, Height, Land, Pos, Present, Relations, Unit, Vel, row_of};
 use crate::nav::{Nav, NavMap};
+use crate::same::{self, Same, SameAngle};
 use bevy::ecs::entity::Entities;
 use bevy::math::{IVec2, Vec2, vec2};
 use bevy::prelude::*;
@@ -741,9 +742,8 @@ fn sort_by_cell(
     at: &[Pos],
     height: &[Height],
 ) {
-    let cells = (size / CELL).ceil().as_ivec2();
     sky.start.clear();
-    sky.start.resize((cells.x * cells.y) as usize + 1, 0);
+    sky.start.resize((WRAP * WRAP) as usize + 1, 0);
     let who = || {
         let rows = sky.rows.iter().map(|r| *r as usize);
         rows.filter(|r| height[*r].now > ABOVE)
@@ -772,11 +772,14 @@ fn sort_by_cell(
 
 /// Side of these cells: more than two aircraft need between them.
 const CELL: f32 = 64.0;
+/// Cells along each side after which they begin again, so that a large map takes no longer than a small one. Those
+/// who share a cell that way are kilometres apart and do not mind each other. A power of two.
+const WRAP: i32 = 128;
 
 fn cell_of(p: Vec2, size: Vec2) -> usize {
     let cells = (size / CELL).ceil().as_ivec2();
-    let c = (p / CELL).floor().as_ivec2().clamp(IVec2::ZERO, cells - 1);
-    (c.y * cells.x + c.x) as usize
+    let c = (p / CELL).floor().as_ivec2().clamp(IVec2::ZERO, cells - 1) & (WRAP - 1);
+    (c.y * WRAP + c.x) as usize
 }
 
 /// How far an aircraft slips aside in this tick, away from those that are too close.
@@ -806,7 +809,7 @@ fn make_room(sky: (&[u32], &[Neighbour]), size: Vec2, me: &Neighbour) -> Vec2 {
                     // Those in the same place part in different directions.
                     let away = gap
                         .try_normalize()
-                        .unwrap_or_else(|| Vec2::from_angle(me.row as f32 * 2.4));
+                        .unwrap_or_else(|| same::from_angle(me.row as f32 * 2.4));
                     slip += away * (1.0 - distance / room);
                 }
             }
@@ -828,7 +831,7 @@ struct Field {
 
 impl Craft<'_> {
     fn ahead(&self) -> Vec2 {
-        Vec2::from_angle(self.body)
+        same::from_angle(self.body)
     }
 
     /// Speed on the approach, and the radius of a tight turn with it.
@@ -848,12 +851,12 @@ impl Craft<'_> {
         // The place stays on the side on which it is now.
         let side = if ahead.perp_dot(to) < 0.0 { -1.0 } else { 1.0 };
         let aside = if distance > radius {
-            (radius / distance).asin()
+            (radius / distance).same_asin()
         } else {
             FRAC_PI_2 + (1.0 - distance / radius) * 0.9
         };
         Plan::Wing {
-            way: Vec2::from_angle(-side * aside).rotate(to / distance),
+            way: same::from_angle(-side * aside).rotate(to / distance),
             speed,
             slow: SLOW,
             level: Level::Ground(self.flight.altitude),
@@ -891,7 +894,7 @@ impl Tower<'_> {
             }
             if !c.def.hovers() {
                 f.speed = c.def.speed;
-                *c.velocity = Vec2::from_angle(c.body) * f.speed;
+                *c.velocity = same::from_angle(c.body) * f.speed;
             }
         }
         let free = matches!(f.duty, Duty::Rest | Duty::Home { back: false });
@@ -1091,7 +1094,7 @@ impl Tower<'_> {
             f.cleared = strip.is_some_and(|s| s.clear_for(OUT, tick, 0));
             if !f.cleared {
                 return Plan::Stand {
-                    face: (to - c.at).to_angle(),
+                    face: (to - c.at).same_to_angle(),
                 };
             }
         }
@@ -1127,7 +1130,7 @@ impl Tower<'_> {
             c.take_off();
             return self.cruise(c);
         }
-        let face = way.to_angle();
+        let face = way.same_to_angle();
         if c.flight.speed < 5.0 && c.ahead().dot(way) < 0.998 {
             return Plan::Stand { face };
         }
@@ -1179,7 +1182,7 @@ impl Tower<'_> {
         if let Some(deck) = self.fields.deck(home.id) {
             return Some(Field {
                 touch: deck.place(home.slot),
-                ahead: Vec2::from_angle(deck.angle),
+                ahead: same::from_angle(deck.angle),
                 y: deck.height,
                 speed: 45.0 + deck.velocity.length(),
             });
@@ -1208,7 +1211,7 @@ impl Tower<'_> {
             && c.flight.strip != Some(link.strip)
             && let Some(strip) = self.fields.strip(link.strip)
         {
-            let along = Vec2::from_angle(strip.frame.angle) * (strip.frame.half.x + far);
+            let along = same::from_angle(strip.frame.angle) * (strip.frame.half.x + far);
             let ends = [1.0, -1.0].map(|way| c.at.distance(strip.frame.at - along * way));
             strip.join(if ends[0] <= ends[1] { 1.0 } else { -1.0 });
             c.flight.strip = Some(link.strip);
@@ -1288,7 +1291,7 @@ impl Tower<'_> {
             return self.brake(c);
         }
         // Onto the line of the runway the more directly the farther it is beside it.
-        let inward = (aside / 160.0).atan().clamp(-BANK, BANK);
+        let inward = (aside / 160.0).same_atan().clamp(-BANK, BANK);
         let run = left.max(0.0);
         let glide = if run < FLARE {
             GLIDE * run * run * (2.0 * FLARE - run) / (FLARE * FLARE)
@@ -1297,7 +1300,7 @@ impl Tower<'_> {
         };
         let fast = c.approach_speed();
         Plan::Wing {
-            way: Vec2::from_angle(-inward).rotate(field.ahead),
+            way: same::from_angle(-inward).rotate(field.ahead),
             speed: field.speed.lerp(fast, (run / 700.0).min(1.0)),
             slow: SLOW,
             level: Level::Sea(
@@ -1422,7 +1425,7 @@ impl Tower<'_> {
         let frame = self.fields.supply(c.unit.owner, c.at)?;
         let angle = c.id.index_u32() as f32 * 2.399_963;
         let far = frame.half.length() + c.def.radius + 8.0;
-        let beside = frame.at + Vec2::from_angle(angle) * far;
+        let beside = frame.at + same::from_angle(angle) * far;
         let free = self.map.nearest_free(beside, None, 40)?;
         Some((free, Vec2::ZERO, 0.0))
     }
@@ -1575,7 +1578,7 @@ fn hover_attack(c: &Craft, prey: &Prey) -> Plan {
         to: place,
         carried: Vec2::ZERO,
         speed: c.def.speed,
-        face: (distance < range * 1.3).then(|| to.to_angle()),
+        face: (distance < range * 1.3).then(|| to.same_to_angle()),
         level: Level::Ground(c.flight.altitude),
     }
 }
@@ -1645,7 +1648,7 @@ struct Mover<'a> {
 impl Mover<'_> {
     fn step(&self, plan: &Plan) -> Moved {
         let top = |p: Vec2| self.land.terrain.top(p);
-        let ahead = Vec2::from_angle(self.body);
+        let ahead = same::from_angle(self.body);
         let hovers = self.def.hovers();
         let y = top(self.at) + self.height;
         let mut m = Moved {
@@ -1666,7 +1669,7 @@ impl Mover<'_> {
             Plan::Taxi { to } => {
                 let way = to - self.at;
                 let distance = way.length().max(1e-3);
-                m.body = turn(self.body, way.to_angle(), TAXI_TURN * DT);
+                m.body = turn(self.body, way.same_to_angle(), TAXI_TURN * DT);
                 // Slowly around corners.
                 let straight = (ahead.dot(way) / distance).max(0.0).powi(3);
                 let wish = (TAXI * straight).min(4.0 + 1.5 * distance).max(1.0);
@@ -1686,7 +1689,7 @@ impl Mover<'_> {
                 m.velocity = way * m.speed;
                 let across = way.perp() * (self.at - middle).dot(way.perp());
                 m.at = self.at + m.velocity * DT - across * 0.15;
-                m.body = turn(self.body, way.to_angle(), DT);
+                m.body = turn(self.body, way.same_to_angle(), DT);
                 if climbs {
                     m.climb = (self.flight.climb + 40.0 * DT).min(m.speed * START_SLOPE);
                     m.height = (y + m.climb * DT - top(m.at)).max(0.0);
@@ -1703,15 +1706,15 @@ impl Mover<'_> {
                 let wish = speed * (slow + (1.0 - slow) * straight);
                 let change = wish - self.flight.speed;
                 m.speed = self.flight.speed + change.clamp(-PUSH * DT, PUSH * DT);
-                m.body = turn(self.body, way.to_angle(), self.def.turn * DT);
+                m.body = turn(self.body, way.same_to_angle(), self.def.turn * DT);
                 let turned = turn(0.0, m.body - self.body, PI) / (self.def.turn * DT);
-                m.velocity = Vec2::from_angle(m.body) * m.speed;
+                m.velocity = same::from_angle(m.body) * m.speed;
                 m.at = self.at + m.velocity * DT;
                 let fastest = [FALL.min(m.speed * 0.5), CLIMB.min(m.speed * STEEPEST)];
                 (m.height, m.climb) = self.follow(&m, level, y, fastest);
                 lean = vec2(
                     turned.clamp(-1.0, 1.0) * BANK,
-                    m.climb.atan2(m.speed.max(60.0)).clamp(-0.55, 0.55),
+                    m.climb.same_atan2(m.speed.max(60.0)).clamp(-0.55, 0.55),
                 );
             }
             Plan::Rotor {
@@ -1788,14 +1791,14 @@ impl Mover<'_> {
         let mut wish = speed.min(stop).min(distance / DT);
         if face.is_none() && distance > 60.0 {
             // Nose first.
-            wish *= 0.2 + 0.8 * Vec2::from_angle(self.body).dot(ahead).max(0.0);
+            wish *= 0.2 + 0.8 * same::from_angle(self.body).dot(ahead).max(0.0);
         }
         let push = ahead * wish + carried - self.velocity;
         let push = push.clamp_length_max(HOVER_PUSH * DT);
         m.velocity = self.velocity + push;
         m.at = self.at + m.velocity * DT;
         m.speed = m.velocity.length();
-        let face = face.or((distance > 15.0).then(|| way.to_angle()));
+        let face = face.or((distance > 15.0).then(|| way.same_to_angle()));
         let nimble = 1.0 - 0.6 * (m.speed / self.def.speed).min(1.0);
         m.body = turn(
             self.body,
@@ -1807,7 +1810,7 @@ impl Mover<'_> {
 
     /// How a craft that hovers leans: forward when it is fast, and to where it pushes.
     fn hang(&self, velocity: Vec2, push: Vec2) -> Vec2 {
-        let turned = |v: Vec2| Vec2::from_angle(-self.body).rotate(v);
+        let turned = |v: Vec2| same::from_angle(-self.body).rotate(v);
         let (velocity, push) = (turned(velocity) / self.def.speed, turned(push) / HOVER_PUSH);
         vec2(
             (push.y * HOVER_BANK).clamp(-HOVER_BANK, HOVER_BANK),

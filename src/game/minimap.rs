@@ -3,7 +3,7 @@
 
 use super::camera::Rig;
 use super::select::Pointer;
-use super::{Battle, PLAYER, orbital, ui};
+use super::{Battle, me, orbital, ui};
 use crate::render::colors;
 use crate::render::heat::Heat;
 use crate::sim::OWNERS;
@@ -288,7 +288,7 @@ fn draw_land(battle: &Battle, map: &mut Minimap, heat: Option<&[[u8; 4]]>) {
         map.row = (map.row + ROWS) % SIDE;
     }
     let state = &battle.snapshot;
-    let friends = state.relations.friends[PLAYER as usize];
+    let friends = state.relations.friends[me() as usize];
     let fit = Fit::new(battle.terrain.size(), SIDE);
     for (y, row) in map.paper.chunks_exact_mut(SIDE).enumerate() {
         let land = &map.land[y * SIDE..(y + 1) * SIDE];

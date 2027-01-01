@@ -7,6 +7,7 @@
 use super::places;
 use super::states::{self, State};
 use super::terrain::{layers, ridges, smooth};
+use crate::same::Same;
 use bevy::math::{Vec2, Vec3, vec2, vec3};
 use std::f32::consts::{PI, TAU};
 use std::sync::LazyLock;
@@ -26,14 +27,14 @@ const RANGE: f32 = 1.95;
 /// Place on a map that is `size` large.
 fn project((lon, lat): (f32, f32), size: Vec2) -> Vec2 {
     let lon = if lon < WEST { lon + 360.0 } else { lon };
-    let y = 1.25 * (PI * 0.25 + 0.4 * lat.to_radians()).tan().ln();
+    let y = 1.25 * (PI * 0.25 + 0.4 * lat.to_radians()).same_tan().same_ln();
     vec2((lon - WEST) / SPAN, (TOP - y.to_degrees()) / (SPAN * 0.5)) * size
 }
 
 /// Longitude and latitude at this share of the map.
 fn unproject(at: Vec2) -> Vec2 {
     let y = (TOP - at.y * SPAN * 0.5).to_radians();
-    let lat = 2.5 * ((0.8 * y).exp().atan() - PI * 0.25);
+    let lat = 2.5 * ((0.8 * y).same_exp().same_atan() - PI * 0.25);
     vec2(WEST + at.x * SPAN, lat.to_degrees())
 }
 
@@ -135,7 +136,7 @@ fn tables() -> Tables {
                 if *flat {
                     plateaus[i] = plateaus[i].max(height * smooth(1.25, 0.55, d));
                 } else {
-                    let crest = 0.9 * (-1.5 * d * d).exp() + 0.1 * smooth(2.2, 0.4, d);
+                    let crest = 0.9 * (-1.5 * d * d).same_exp() + 0.1 * smooth(2.2, 0.4, d);
                     peaks[i] = peaks[i].max(height * crest);
                 }
             });
@@ -338,9 +339,9 @@ impl Earth {
         let town = town.fold(f32::MAX, f32::min);
         inland = inland.max(420.0 - home).max(60.0 - town);
         if inland < 0.0 {
-            return (inland * 0.12).max(-30.0) - 2.0 * (1.0 - (inland / 20.0).exp());
+            return (inland * 0.12).max(-30.0) - 2.0 * (1.0 - (inland / 20.0).same_exp());
         }
-        let beach = 7.0 * (1.0 - (-inland / 45.0).exp());
+        let beach = 7.0 * (1.0 - (-inland / 45.0).same_exp());
         let within = smooth(20.0, 320.0, inland);
         let pass = self.passes.iter().map(|line| distance(p, line));
         let pass = pass.fold(f32::MAX, f32::min);
@@ -349,7 +350,7 @@ impl Earth {
             * smooth(0.0, 260.0, town);
         let hills = (self.noise(p, 900.0, 6, 6) + 0.3).max(0.0) * 34.0 * (0.35 + 0.65 * free);
         // The smaller the map, the lower the mountains, though not as low as they would really be.
-        let tall = (degree / METRE).powf(0.7);
+        let tall = (degree / METRE).same_powf(0.7);
         let peaks = self.table(&TABLES.peaks, p + bend * 0.7) * 0.74 * tall;
         let crests =
             0.55 + 0.85 * ridges(p / (degree * 11.0).clamp(500.0, 1500.0), 7, self.seed + 90);
@@ -366,7 +367,7 @@ impl Earth {
             let (away, along) = distance_along(p, line);
             let away = away + self.noise(p, 260.0, 2, 9) * 26.0;
             // Every few hundred metres one can walk through, but not where the ships come in.
-            let ford = smooth(0.90, 0.97, (along / apart * TAU).cos());
+            let ford = smooth(0.90, 0.97, (along / apart * TAU).same_cos());
             let ford = ford * smooth(self.degree * 5.0, self.degree * 6.0, along);
             let wide = 32.0 + 20.0 * smooth(self.degree * 14.0, 0.0, along);
             let bed = super::relief::mix(super::relief::BED, super::relief::SHALLOW, ford);

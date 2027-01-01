@@ -4,7 +4,7 @@
 use super::keys::Order;
 use super::select::{Pings, Pointer, Selection};
 use super::ui::{Press, Taps};
-use super::{Battle, PLAYER};
+use super::{Battle, me};
 use crate::sim::orders::Command;
 use crate::sim::runner::{Runner, Snapshot, UnitView};
 use crate::sim::transport::takes;
@@ -46,7 +46,7 @@ pub fn carrier_at(
     let carrier = state
         .units
         .iter()
-        .filter(|u| u.unit.owner == PLAYER && u.unit.kind.def().seats > 0)
+        .filter(|u| u.unit.owner == me() && u.unit.kind.def().seats > 0)
         .filter(|u| !selection.units.contains(&u.id))
         .filter(near)
         .min_by(|a, b| a.at.distance(p).total_cmp(&b.at.distance(p)))?;
@@ -111,7 +111,7 @@ pub fn command(
         let carrier = state
             .units
             .iter()
-            .filter(|u| u.unit.owner == PLAYER && !selection.units.contains(&u.id))
+            .filter(|u| u.unit.owner == me() && !selection.units.contains(&u.id))
             .filter(|u| u16::from(u.unit.kind.def().seats) > u.aboard)
             .filter(|u| guests.iter().any(|g| takes(u.unit.kind, g.unit.kind)))
             .map(|u| (u.at.distance(middle), u))

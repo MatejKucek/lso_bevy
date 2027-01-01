@@ -5,7 +5,7 @@ use super::keys::Order;
 use super::lines::drape;
 use super::select::{Pings, Pointer, Selection};
 use super::ui::{Press, Taps};
-use super::{Battle, PLAYER};
+use super::{Battle, me};
 use crate::sim::ferry::{Job, Leg, serves};
 use crate::sim::orders::Command;
 use crate::sim::runner::{Runner, UnitView};
@@ -36,22 +36,22 @@ pub fn command(
     pointer.armed = None;
     let state = &battle.snapshot;
     let units = state.units.iter();
-    let chosen = units.filter(|u| u.unit.owner == PLAYER && selection.units.contains(&u.id));
+    let chosen = units.filter(|u| u.unit.owner == me() && selection.units.contains(&u.id));
     let carries = |u: &&UnitView| serves(u.unit.kind) && !u.unit.kind.sails();
     let (carriers, others): (Vec<&UnitView>, Vec<&UnitView>) = chosen.partition(carries);
     let ids = |list: &[&UnitView]| list.iter().map(|u| u.id).collect::<Vec<_>>();
     let mut buildings = state.buildings.iter();
     let factory = buildings.find(|b| {
-        Some(b.0) == pointer.over && b.1.owner == PLAYER && b.1.kind.is_factory() && b.1.done
+        Some(b.0) == pointer.over && b.1.owner == me() && b.1.kind.is_factory() && b.1.done
     });
     let job = match factory {
         Some((factory, ..)) if !carriers.is_empty() => Job::Crew {
-            owner: PLAYER,
+            owner: me(),
             units: ids(&carriers),
             factory: *factory,
         },
         _ => Job::Go {
-            owner: PLAYER,
+            owner: me(),
             units: ids(&[others, carriers].concat()),
             goal,
         },
@@ -64,8 +64,8 @@ pub fn command(
 pub fn show(battle: Res<Battle>, mut gizmos: Gizmos) {
     let (state, terrain) = (&battle.snapshot, &battle.terrain);
     let ferries = &state.ferries;
-    let rides = ferries.rides.iter().filter(|r| r.owner == PLAYER);
-    let trips = ferries.trips.iter().filter(|t| t.owner == PLAYER);
+    let rides = ferries.rides.iter().filter(|r| r.owner == me());
+    let trips = ferries.trips.iter().filter(|t| t.owner == me());
     if ferries.rides.is_empty() && ferries.trips.is_empty() {
         return;
     }

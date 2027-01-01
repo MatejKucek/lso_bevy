@@ -18,6 +18,7 @@ use super::{
     terrain::Terrain, transport,
 };
 use crate::nav::{CHUNK, Nav, NavMap};
+use crate::same::{self, SameAngle};
 use bevy::math::{IVec2, Vec2, vec2};
 use bevy::prelude::*;
 use std::sync::Arc;
@@ -313,6 +314,10 @@ fn match_of(setup: Setup, settings: Settings) -> Sim {
                 rules.machine[owner] = true;
                 rules.level[owner] = level;
                 rules.character[owner] = setup.characters[owner];
+            } else if let Some(level) = setup.usual(owner) {
+                // For the machine that goes on with the state if its person leaves.
+                rules.level[owner] = level;
+                rules.character[owner] = setup.characters[owner];
             }
             world.resource_mut::<Convoys>().on[owner] = setup.convoys[owner];
             settle(
@@ -398,7 +403,7 @@ fn strait(settings: Settings) -> Sim {
 
 /// The direction in which this water is nearest, if it is not too far for a harbour.
 fn way_to(sea: &NavMap, home: Vec2, water: Option<u32>) -> Option<Vec2> {
-    let ways = (0..32).map(|i| Vec2::from_angle(i as f32 / 32.0 * std::f32::consts::TAU));
+    let ways = (0..32).map(|i| same::from_angle(i as f32 / 32.0 * std::f32::consts::TAU));
     let shores = ways.filter_map(|out| {
         let away = coast(sea, home, out, water)?.distance(home);
         (away < 2200.0).then_some((out, away))
@@ -487,7 +492,7 @@ fn anchorage(world: &World, ports: &[Port], before: &[Option<Fleet>]) -> Option<
     let ahead = coast(sea, port.home, port.out, port.water)?.distance(port.home);
     let places = (0..=2 * STEPS).filter_map(|i| {
         let aside = (i + 1) / 2 * if i % 2 == 0 { -1 } else { 1 };
-        let out = Vec2::from_angle((aside as f32 * STEP).to_radians()).rotate(port.out);
+        let out = same::from_angle((aside as f32 * STEP).to_radians()).rotate(port.out);
         let at = coast(sea, port.home, out, port.water)?;
         let middle = at + out * OFF;
         let far = foes
@@ -551,7 +556,7 @@ fn harbour(world: &mut World, port: &Port, fleet: Option<&Fleet>) {
     }
     if let Some(Fleet { ships, out, .. }) = fleet {
         let ships = ships.iter();
-        let ships = ships.map(|(kind, p)| base::unit(*kind, owner, *p, out.to_angle()));
+        let ships = ships.map(|(kind, p)| base::unit(*kind, owner, *p, out.same_to_angle()));
         world.spawn_batch(ships.collect::<Vec<_>>());
     }
 }
@@ -595,7 +600,7 @@ fn fleets(count: usize, settings: Settings) -> Sim {
                     let p = middle + front.perp() * across * 60.0 - front * back;
                     let p = sea.nearest_free(p, sea.region(middle), 300)?;
                     let kind = kinds[i % kinds.len()];
-                    Some(base::unit(kind, owner as u8, p, front.to_angle()))
+                    Some(base::unit(kind, owner as u8, p, front.same_to_angle()))
                 })
                 .collect();
             world.spawn_batch(list);
@@ -724,7 +729,7 @@ fn air(count: usize, settings: Settings) -> Sim {
                 let (row, column) = (i / columns, i % columns);
                 let p = vec2(column as f32 * 45.0 - 200.0, 130.0 - row as f32 * 45.0);
                 let p = place(home.map_or(p, |h| h.1));
-                let mut unit = base::unit(kind, owner as u8, p, (far - middle).to_angle());
+                let mut unit = base::unit(kind, owner as u8, p, (far - middle).same_to_angle());
                 if home.is_none() {
                     (unit.height.now, unit.height.last) = (super::air::USUAL, super::air::USUAL);
                 }
@@ -771,7 +776,7 @@ pub fn duel(a: (UnitKind, usize), b: (UnitKind, usize), settings: Settings) -> S
         let list = (0..count).map(|i| {
             let (x, y) = ((i / columns) as f32, (i % columns) as f32);
             let p = at + vec2(x, y - columns as f32 * 0.5) * pitch;
-            base::unit(kind, owner as u8, p, (goal - at).to_angle())
+            base::unit(kind, owner as u8, p, (goal - at).same_to_angle())
         });
         let list: Vec<_> = list.collect();
         let ids: Vec<Entity> = sim.world.spawn_batch(list).collect();
@@ -841,7 +846,7 @@ pub fn battle(
                     let p = middle - front * (back + row as f32 * pitch)
                         + front.perp() * across * WIDTH
                         + off;
-                    let mut unit = base::unit(kind, owner as u8, p, front.to_angle());
+                    let mut unit = base::unit(kind, owner as u8, p, front.same_to_angle());
                     if kind.flies() {
                         (unit.height.now, unit.height.last) =
                             (super::air::USUAL, super::air::USUAL);
@@ -887,7 +892,7 @@ fn army(world: &mut World, owner: u8, at: Vec2, front: Vec2, count: usize, goal:
             let p = at + front.perp() * across * pitch - front * back;
             let p = p.clamp(Vec2::splat(4.0), map.size() - 4.0);
             if let Some(p) = map.nearest_free(p, map.region(at), 200) {
-                list.push(base::unit(pick(i), owner, p, front.to_angle()));
+                list.push(base::unit(pick(i), owner, p, front.same_to_angle()));
             }
         }
         (amount.div_ceil(columns)) as f32 * pitch

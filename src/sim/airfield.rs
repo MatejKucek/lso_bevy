@@ -11,6 +11,7 @@ use super::terrain::{FLATTEN_REACH, Terrain};
 use super::units::{Class, UnitKind};
 use super::{Building, Land, Unit};
 use crate::nav::{Nav, NavMap, Shape};
+use crate::same::{self, SameAngle};
 use bevy::math::{Vec2, vec2};
 use bevy::prelude::*;
 use std::sync::Arc;
@@ -64,7 +65,7 @@ pub struct Strip {
 impl Strip {
     /// Direction in which everybody goes.
     pub fn ahead(&self) -> Vec2 {
-        Vec2::from_angle(self.frame.angle) * self.way
+        same::from_angle(self.frame.angle) * self.way
     }
 
     /// Where the line at this side meets the runway: at the end where starts begin, or at the other one.
@@ -134,8 +135,9 @@ pub struct Spot {
 impl Spot {
     /// The direction in which one leaves.
     pub fn exit(&self) -> f32 {
-        self.link
-            .map_or(self.frame.angle, |l| (l.gate - self.frame.at).to_angle())
+        self.link.map_or(self.frame.angle, |l| {
+            (l.gate - self.frame.at).same_to_angle()
+        })
     }
 }
 
@@ -211,7 +213,7 @@ impl Deck {
             row * 1.35 / 4.0
         };
         let p = vec2(along * self.half.x, side * self.half.y * 0.22);
-        self.at + Vec2::from_angle(self.angle).rotate(p)
+        self.at + same::from_angle(self.angle).rotate(p)
     }
 
     /// Decks only have room for one at a time.

@@ -4,6 +4,7 @@
 //!
 //! Every step only reads what the step before has left, so the same number gives the same land on every machine.
 
+use crate::same::{self, Same, SameAngle};
 use super::city::towns;
 use super::earth::{self, Earth};
 use super::states;
@@ -177,7 +178,7 @@ fn fine(choice: &Choice, seed: u32, [grid, calm]: &[Grid; 2]) -> Terrain {
         // Long waves of sand across the wind, in some places only.
         let sway = layers(p / 420.0, 3, seed.wrapping_add(940));
         let there = smooth(0.0, 0.3, layers(p / 1300.0, 2, seed.wrapping_add(950)));
-        let wave = (p.dot(vec2(0.8, 0.6)) / 58.0 + sway * 7.0).sin() * 0.5 + 0.5;
+        let wave = (p.dot(vec2(0.8, 0.6)) / 58.0 + sway * 7.0).same_sin() * 0.5 + 0.5;
         h + wave * wave * 7.0 * there * still * smooth(0.45, 0.2, slope) * smooth(4.0, 9.0, h)
     };
     Terrain::from_pieces(choice.chunks(), is_huge(choice), || {
@@ -194,7 +195,7 @@ fn open(form: &Form, bases: &[Vec2]) -> Vec<Vec2> {
     let mut open: Vec<Vec2> = bases.to_vec();
     for (middle, radius) in &form.towns {
         let ring =
-            (0..8).map(|i| Vec2::from_angle(i as f32 / 8.0 * TAU) * (radius - 200.0).max(0.0));
+            (0..8).map(|i| same::from_angle(i as f32 / 8.0 * TAU) * (radius - 200.0).max(0.0));
         open.extend(ring.map(|way| *middle + way));
         open.push(*middle);
     }
@@ -416,7 +417,7 @@ struct Form<'a> {
 
 /// Where the coast of the strait is in this row.
 pub fn strait_shore(side: f32, y: f32, west: bool) -> f32 {
-    let wave = |y: f32| (y / 310.0).sin() * 60.0 + (y / 797.0 + 1.0).sin() * 0.03 * side;
+    let wave = |y: f32| (y / 310.0).same_sin() * 60.0 + (y / 797.0 + 1.0).same_sin() * 0.03 * side;
     let share = if side < 3000.0 { 0.38 } else { 0.31 };
     if west {
         side * share + wave(y)
@@ -429,7 +430,7 @@ pub fn strait_shore(side: f32, y: f32, west: bool) -> f32 {
 pub fn valley_line(side: f32, seed: u32, x: f32) -> f32 {
     let turn = x / side * TAU;
     let start = (seed % 97) as f32;
-    side * (0.5 + 0.09 * (turn * 0.9 + start).sin() + 0.03 * (turn * 2.3 + start * 2.0).sin())
+    side * (0.5 + 0.09 * (turn * 0.9 + start).same_sin() + 0.03 * (turn * 2.3 + start * 2.0).same_sin())
 }
 
 fn distance_to_line(p: Vec2, line: &[Vec2]) -> f32 {
@@ -457,7 +458,7 @@ impl<'a> Form<'a> {
                 let across = way.perp() * 0.16;
                 let line = (0..=20).map(|i| {
                     let t = i as f32 / 20.0;
-                    let bow = (t * 7.0 + 0.6).sin() * (t * std::f32::consts::PI).sin();
+                    let bow = (t * 7.0 + 0.6).same_sin() * (t * std::f32::consts::PI).same_sin();
                     *base + way * t + across * bow
                 });
                 Lane::new(line.collect())
@@ -629,7 +630,7 @@ impl<'a> Form<'a> {
             level = level.max((rock * 0.4).min(0.02));
         }
         if level < 0.0 {
-            return (level * 90.0).max(-26.0) - 2.0 * (1.0 - (level * 60.0).exp());
+            return (level * 90.0).max(-26.0) - 2.0 * (1.0 - (level * 60.0).same_exp());
         }
         // Most shores are flat, and some fall into the sea as cliffs.
         let cliff = if quad {
@@ -637,7 +638,7 @@ impl<'a> Form<'a> {
         } else {
             smooth(0.10, 0.3, self.noise(p, 1300.0, 2, 13)) * (1.0 - open)
         };
-        let shore = 7.0 * (1.0 - (-level * 60.0).exp()) + cliff * 24.0 * smooth(0.0, 0.02, level);
+        let shore = 7.0 * (1.0 - (-level * 60.0).same_exp()) + cliff * 24.0 * smooth(0.0, 0.02, level);
         let inland = smooth(0.01, 0.2, level);
         let hills = self.noise(q, 1100.0, 6, 6);
         let hills = (hills + 0.32).max(hills * 0.15) * self.hills + 5.0;
@@ -649,7 +650,7 @@ impl<'a> Form<'a> {
             let mask =
                 smooth(self.peaks - 0.02, self.peaks + 0.3, self.belt(q)) * (1.0 - open) * inland;
             if mask > 0.0 {
-                h += self.crests(q, 1500.0, 7).powf(1.5) * 520.0 * mask;
+                h += self.crests(q, 1500.0, 7).same_powf(1.5) * 520.0 * mask;
             }
         }
         h
@@ -672,12 +673,12 @@ impl<'a> Form<'a> {
             .max(island(0.27, 0.055))
             .max(island(0.0, 0.035));
         if inland < 0.0 {
-            return (inland * 0.12).max(-26.0) - 2.0 * (1.0 - (inland / 20.0).exp());
+            return (inland * 0.12).max(-26.0) - 2.0 * (1.0 - (inland / 20.0).same_exp());
         }
-        let beach = 7.0 * (1.0 - (-inland / 45.0).exp());
+        let beach = 7.0 * (1.0 - (-inland / 45.0).same_exp());
         let hills = self.noise(q, 1000.0, 6, 6) * 80.0 + 30.0;
         let crests =
-            self.crests(q, 1500.0, 7).powf(1.6) * 300.0 * smooth(side * 0.12, side * 0.28, coast);
+            self.crests(q, 1500.0, 7).same_powf(1.6) * 300.0 * smooth(side * 0.12, side * 0.28, coast);
         let free = smooth(500.0, 900.0, self.away_from_bases(p));
         beach + (hills.max(0.0) * smooth(60.0, 500.0, inland) + crests) * free
     }
@@ -710,16 +711,16 @@ impl<'a> Form<'a> {
             inland = inland.max(high);
         }
         if inland < 0.0 {
-            return (inland * 0.1).max(-28.0) - 2.0 * (1.0 - (inland / 20.0).exp());
+            return (inland * 0.1).max(-28.0) - 2.0 * (1.0 - (inland / 20.0).same_exp());
         }
-        let beach = 7.0 * (1.0 - (-inland / 45.0).exp());
+        let beach = 7.0 * (1.0 - (-inland / 45.0).same_exp());
         let free = smooth(330.0, 700.0, self.away_from_bases(p));
         let hills =
             (self.noise(q, 600.0, 6, 6) * 70.0 + 22.0).max(0.0) * smooth(40.0, 350.0, inland);
         // A cone with a hole in its top.
         let far = 1.0 - (high / peak.max(1.0)).clamp(0.0, 1.0);
         let tall = (peak * 0.35).min(420.0);
-        let cone = (1.0 - far).powf(1.35) * tall;
+        let cone = (1.0 - far).same_powf(1.35) * tall;
         let crater = (1.0 - smooth(0.05, 0.17, far)) * tall * 0.3;
         let flanks = 1.0 + self.crests(q, 700.0, 7) * 0.5;
         beach + hills * free + cone * flanks - crater
@@ -732,7 +733,7 @@ impl<'a> Form<'a> {
         let step = level.max(0.0);
         let plateau = step.floor() + smooth(0.32, 0.62, step.fract());
         let hills = self.noise(q, 420.0, 5, 6) * 16.0;
-        let crests = self.crests(q, 1200.0, 7).powf(1.7) * 150.0 * smooth(1.6, 2.6, level);
+        let crests = self.crests(q, 1200.0, 7).same_powf(1.7) * 150.0 * smooth(1.6, 2.6, level);
         14.0 + plateau * 62.0 + (hills + 4.0).max(0.0) * (1.0 - open * 0.7) + crests
     }
 
@@ -746,12 +747,12 @@ impl<'a> Form<'a> {
             away + self.noise(p, 900.0, 3, 8) * 260.0,
         );
         let free = smooth(400.0, 900.0, self.away_from_bases(p));
-        let crests = self.crests(q, 1500.0, 7).powf(1.4);
+        let crests = self.crests(q, 1500.0, 7).same_powf(1.4);
         let hills = (self.noise(q, 700.0, 5, 6) * 26.0 + 8.0).max(0.0) * free;
         let h = 11.0 + hills + up * (90.0 + crests * 420.0);
         let bed = (p.y - self.river(p.x)).abs() + self.noise(p, 90.0, 2, 9) * 10.0;
         // At its fords the river is wide and shallow.
-        let ford = smooth(0.90, 0.97, (p.x / side * TAU * 2.5 + 0.8).cos());
+        let ford = smooth(0.90, 0.97, (p.x / side * TAU * 2.5 + 0.8).same_cos());
         let depth = mix(BED, SHALLOW, ford);
         let wide = mix(26.0, 40.0, ford);
         h.min(depth + (bed - wide).max(0.0) * 0.17)
@@ -761,8 +762,8 @@ impl<'a> Form<'a> {
     /// on one from each base to the next.
     fn free(&self, p: Vec2, wide: f32) -> f32 {
         let away = p - self.size * 0.5;
-        let turn = away.to_angle();
-        let sway = (turn * 5.0 + (self.seed % 31) as f32).sin() * 0.02 + (turn * 9.0).sin() * 0.012;
+        let turn = away.same_to_angle();
+        let sway = (turn * 5.0 + (self.seed % 31) as f32).same_sin() * 0.02 + (turn * 9.0).same_sin() * 0.012;
         let ring = (away.length() - self.side * (RING + sway)).abs();
         let lane = nearest_lane(&self.lanes, p, ring) + self.noise(p, 300.0, 3, 14) * 90.0;
         let base = 1.0 - smooth(COURT + 40.0, COURT + 330.0, self.away_from_bases(p));
@@ -792,32 +793,32 @@ impl<'a> Form<'a> {
         let crests = self.crests(q, (self.side * 0.3).clamp(900.0, 1700.0), 7);
         let tall = (self.side * 0.09).clamp(260.0, 560.0);
         let hills = (self.noise(q, 600.0, 5, 6) * 26.0 + 6.0).max(0.0);
-        10.0 + hills * (0.3 + 0.7 * up) + up * (tall * 0.12 + crests.powf(1.35) * tall)
+        10.0 + hills * (0.3 + 0.7 * up) + up * (tall * 0.12 + crests.same_powf(1.35) * tall)
     }
 
     /// High land into which the sea reaches from the edge, between each two bases.
     fn fjords(&self, p: Vec2, q: Vec2) -> f32 {
         let away = p - self.size * 0.5;
         let far = away.length();
-        let bent = away.to_angle() / TAU + self.noise(p, self.side * 0.16, 3, 8) * 0.022;
+        let bent = away.same_to_angle() / TAU + self.noise(p, self.side * 0.16, 3, 8) * 0.022;
         // Between the seats, which lie at a sixteenth of a turn and every eighth from there.
         let share = (bent * 8.0).fract().rem_euclid(1.0);
         let aside = share.min(1.0 - share) / 8.0 * TAU * far;
         let start = self.side * (0.17 + 0.03 * self.noise(p, self.side * 0.3, 2, 9));
-        let wide = self.side * 0.05 * smooth(start, self.side * 0.52, far).powf(0.7);
+        let wide = self.side * 0.05 * smooth(start, self.side * 0.52, far).same_powf(0.7);
         let rough = self.noise(p, 300.0, 4, 10) * 46.0;
         let inland = aside - wide + rough * smooth(0.0, 200.0, far - start);
         let inland = inland.max(start - far);
         let home = self.away_from_bases(p);
         let inland = inland.max(COURT + 20.0 - home);
         if inland < 0.0 {
-            return (inland * 0.35).max(-28.0) - 2.0 * (1.0 - (inland / 14.0).exp());
+            return (inland * 0.35).max(-28.0) - 2.0 * (1.0 - (inland / 14.0).same_exp());
         }
         let free = self.free(p, (self.side * 0.016).clamp(60.0, 170.0));
         let wall = smooth(0.0, 150.0, inland) * (1.0 - free);
         let tall = (self.side * 0.05).clamp(130.0, 330.0);
         let crests = self.crests(q, 1100.0, 7);
-        let beach = 7.0 * (1.0 - (-inland / 30.0).exp());
+        let beach = 7.0 * (1.0 - (-inland / 30.0).same_exp());
         let hills =
             (self.noise(q, 500.0, 5, 6) * 18.0 + 5.0).max(0.0) * smooth(20.0, 200.0, inland);
         beach + hills + wall * tall * (0.45 + crests * 0.9)
@@ -832,21 +833,21 @@ impl<'a> Form<'a> {
         let cone = 0.05 - far;
         if lake > 0.0 && cone < 0.0 {
             let out = lake.min(-cone * side);
-            return -(out * 0.14).min(24.0) - 2.0 * (1.0 - (-out / 16.0).exp());
+            return -(out * 0.14).min(24.0) - 2.0 * (1.0 - (-out / 16.0).same_exp());
         }
         if cone >= 0.0 {
             let up = cone / 0.05;
             let tall = side * 0.036;
-            return 1.0 + up.powf(1.3) * tall - smooth(0.80, 0.95, up) * tall * 0.3;
+            return 1.0 + up.same_powf(1.3) * tall - smooth(0.80, 0.95, up) * tall * 0.3;
         }
         let free = self.free(p, (side * 0.018).clamp(60.0, 170.0));
         let wall = (far - 0.215) / if far < 0.215 { 0.030 } else { 0.055 };
         let tall = (side * 0.055).clamp(140.0, 360.0);
         let crests = self.crests(q, 900.0, 7);
-        let rim = (-wall * wall).exp() * tall * (0.55 + crests * 0.7);
+        let rim = (-wall * wall).same_exp() * tall * (0.55 + crests * 0.7);
         // Old streams of lava lie as low ridges on the plain outside.
-        let lava = self.crests(q, 1400.0, 11).powf(3.0) * 60.0 * smooth(0.26, 0.34, far);
-        let beach = 7.0 * (1.0 - (lake / 30.0).exp());
+        let lava = self.crests(q, 1400.0, 11).same_powf(3.0) * 60.0 * smooth(0.26, 0.34, far);
+        let beach = 7.0 * (1.0 - (lake / 30.0).same_exp());
         let hills = (self.noise(q, 700.0, 5, 6) * 22.0 + 6.0).max(0.0);
         beach + hills * smooth(0.13, 0.17, far) * (1.0 - free * 0.6) + (rim + lava) * (1.0 - free)
     }
@@ -881,12 +882,12 @@ impl<'a> Form<'a> {
         let home = self.away_from_bases(p);
         let inland = coast.max(island).max(COURT + 60.0 - home);
         if inland < 0.0 {
-            let deep = (inland * 0.03).max(-30.0) - 2.0 * (1.0 - (inland / 20.0).exp());
+            let deep = (inland * 0.03).max(-30.0) - 2.0 * (1.0 - (inland / 20.0).same_exp());
             // Ships go around the shoals; people cannot stand on them for long.
             return deep.max((shoals * 0.05).clamp(-40.0, 2.5));
         }
         let free = smooth(COURT + 60.0, COURT + 700.0, home);
-        let beach = 9.0 * (1.0 - (-inland / 90.0).exp());
+        let beach = 9.0 * (1.0 - (-inland / 90.0).same_exp());
         let within = smooth(120.0, 1500.0, inland);
         let hills = (self.noise(q, 1300.0, 6, 6) * 46.0 + 12.0).max(0.0) * within * free;
         // The corners in the back lie higher.
@@ -905,11 +906,11 @@ impl<'a> Form<'a> {
             .max(rock(0.33, 1.0, 0.11, 0.05))
             .max(rock(0.0, 0.64, 0.05, 0.05))
             .max(rock(0.285, 0.575, 0.05, 0.022) * 0.5);
-        let mountains = front.max(far) * free * crests.powf(1.3) * 330.0;
+        let mountains = front.max(far) * free * crests.same_powf(1.3) * 330.0;
         let mut h = beach + (hills + back + mountains).max(table * within.max(0.6));
         // A lake in an old crater, with a wall around its south.
         let lake = round(vec2(0.20, 0.74), vec2(0.058, 0.032));
-        let wall = (-((lake - 1.45) / 0.28).powi(2)).exp() * smooth(0.735, 0.775, at.y) * 75.0;
+        let wall = (-((lake - 1.45) / 0.28).powi(2)).same_exp() * smooth(0.735, 0.775, at.y) * 75.0;
         h += wall * free;
         h.min(mix(
             -9.0,
@@ -921,7 +922,7 @@ impl<'a> Form<'a> {
     /// Where the river of the valley is.
     fn river(&self, x: f32) -> f32 {
         let start = (self.seed % 89) as f32;
-        let sway = (x / 330.0 + start).sin() * 70.0 + (x / 811.0 + start * 1.7).sin() * 90.0;
+        let sway = (x / 330.0 + start).same_sin() * 70.0 + (x / 811.0 + start * 1.7).same_sin() * 90.0;
         valley_line(self.side, self.seed, x) + sway
     }
 }
@@ -990,7 +991,7 @@ fn isles(choice: &Choice, seed: u32, bases: &[Vec2]) -> (Vec<(Vec2, f32)>, f32) 
     if choice.most_players() <= 8 {
         let home = (side * 0.105).clamp(LEAST_ISLE, 1500.0);
         let seat =
-            |i: u8| middle + Vec2::from_angle((f32::from(i) / 8.0 + 0.0625) * TAU) * side * RING;
+            |i: u8| middle + same::from_angle((f32::from(i) / 8.0 + 0.0625) * TAU) * side * RING;
         // On the smallest map there is only room for those of the players.
         let seats = (0..8).map(seat).filter(|s| near(*s) || side >= 3000.0);
         let isles = seats.map(|s| (s, home)).collect();
@@ -1102,7 +1103,7 @@ fn rain(land: &mut Grid, rounds: u32, strength: f32) -> Vec<(u32, f32)> {
             if to as usize == i || h <= low || first[i] - h > deepest {
                 continue;
             }
-            let force = 0.045 * strength * (amount * cell / 32.0).powf(0.45);
+            let force = 0.045 * strength * (amount * cell / 32.0).same_powf(0.45);
             land.heights[i] = (h + force * low) / (1.0 + force);
         }
         // Earth creeps down between the valleys.

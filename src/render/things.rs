@@ -3,7 +3,7 @@
 
 use super::colors;
 use super::mass::{Builder, Copy, Lists, Mass, Pictures, Tint, Way};
-use super::models::{self, FOLDER, Model};
+use super::models::{self, Model, folder};
 use super::units::Eye;
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
@@ -209,7 +209,7 @@ pub fn pictures<'a>(
 /// other kind, so this need not be a whole reader of DDS files.
 fn picture(name: &str, shown: bool) -> Image {
     const HEAD: usize = 128;
-    let path = format!("{FOLDER}/textures/models/{name}.dds");
+    let path = format!("{}/textures/models/{name}.dds", folder());
     let mut data = std::fs::read(&path)
         .unwrap_or_else(|e| panic!("{path}: {e}; tools/import_assets.sh copies the textures"));
     assert!(

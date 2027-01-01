@@ -2,7 +2,7 @@
 
 use super::presets;
 use super::ui::Picture;
-use super::{Battle, PLAYER};
+use super::{Battle, me};
 use crate::render::portrait::{Size, Studio, Wish};
 use crate::sim::designs::{self, Design};
 use crate::sim::units::Category;
@@ -62,7 +62,7 @@ pub fn fetch(
         }
     }
     if battle.is_changed() {
-        let own = &battle.snapshot.designs.own[PLAYER as usize];
+        let own = &battle.snapshot.designs.own[me() as usize];
         own.iter()
             .for_each(|kind| gallery.want(&studio, presets::parts(*kind)));
     }

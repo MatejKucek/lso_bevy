@@ -2,6 +2,7 @@
 //! hand (`maps`); beyond that they are spread over the ground that the style of the map leaves for them.
 
 use super::relief;
+use crate::same::{self, SameAngle};
 use bevy::math::{Vec2, vec2};
 use std::f32::consts::TAU;
 
@@ -40,7 +41,7 @@ pub fn dealt<T: Copy>(round: &[T]) -> Vec<T> {
 
 /// The same for places anywhere on a map of this size.
 fn dealt_around(mut places: Vec<Vec2>, size: Vec2) -> Vec<Vec2> {
-    let turn = |p: &Vec2| (*p - size * 0.5).to_angle().rem_euclid(TAU);
+    let turn = |p: &Vec2| (*p - size * 0.5).same_to_angle().rem_euclid(TAU);
     places.sort_by(|a, b| turn(a).total_cmp(&turn(b)));
     dealt(&places)
 }
@@ -92,7 +93,7 @@ pub fn sectors(side: f32, count: usize) -> Vec<Vec2> {
                 // They keep away from the edge of the sector, where the fjords are.
                 let aside = ((i as f32 + 0.5) / *beside as f32 - 0.5) * 0.74;
                 let turn = (sector as f32 + 0.5 + aside) / 8.0;
-                round.push(side * 0.5 + Vec2::from_angle(turn * TAU) * side * *far);
+                round.push(side * 0.5 + same::from_angle(turn * TAU) * side * *far);
             }
         }
     }
@@ -189,7 +190,7 @@ pub fn isthmus(side: f32, count: usize) -> Vec<Vec2> {
         .collect();
     if half.len() >= 8 {
         // From the north-west to the south-east, in four parts.
-        let turn = |p: &Vec2| (*p - 0.5).to_angle().rem_euclid(TAU);
+        let turn = |p: &Vec2| (*p - 0.5).same_to_angle().rem_euclid(TAU);
         half.sort_by(|a, b| turn(a).total_cmp(&turn(b)));
         let share = half.len() / 4;
         let parts = (0..half.len()).map(|i| half[[0, 2, 1, 3][i % 4] * share + i / 4]);

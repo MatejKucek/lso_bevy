@@ -18,7 +18,7 @@ use super::upload::Uploads;
 use super::veil::Veil;
 use crate::game::camera::Rig;
 use crate::game::select::Selection;
-use crate::game::{Battle, PLAYER};
+use crate::game::{Battle, me};
 use crate::sim::OWNERS;
 use crate::sim::rounds::RoundView;
 use crate::sim::runner::{ORE, Runner, UnitView};
@@ -620,7 +620,7 @@ pub fn draw(
     let map = battle.snapshot.map.as_deref();
     let share = battle.share;
     let units = &battle.snapshot.units;
-    let friends = battle.snapshot.relations.friends[PLAYER as usize];
+    let friends = battle.snapshot.relations.friends[me() as usize];
 
     let (shapes, eye_ref, empty) = (&*shapes, &eye, mass.lists());
     let (empty, chosen, engineers) = (&empty, &selection.units, &*engineers);
@@ -802,7 +802,7 @@ pub fn draw(
                         lists.moving(shapes.ring, ring.leaning(terrain.normal(flat)), step);
                     }
                     let above = at + Vec3::Y * (look.size * 1.1 + 0.6);
-                    if unit.unit.owner == PLAYER
+                    if unit.unit.owner == me()
                         && pixels > signs::FROM_PIXELS
                         && let Some(spot) = eye_ref.spot(above)
                     {
@@ -899,7 +899,7 @@ fn building_signs(
     under: &mut Vec<Icon>,
     over: &mut Vec<Icon>,
 ) {
-    let friends = battle.snapshot.relations.friends[PLAYER as usize];
+    let friends = battle.snapshot.relations.friends[me() as usize];
     for (id, b, health) in &battle.snapshot.buildings {
         if b.noticed & friends == 0 || b.kind.is_wall() {
             continue;
@@ -960,7 +960,7 @@ fn remember(battle: &mut Battle, traces: &mut Traces, shapes: &Shapes, eye: &Eye
     let effects = &mut traces.effects;
     effects.remember(&mut battle.happened, &battle.snapshot, terrain, eye);
     let ground = |p: Vec2| vec3(p.x, terrain.height(p), p.y);
-    let friends = battle.snapshot.relations.friends[PLAYER as usize];
+    let friends = battle.snapshot.relations.friends[me() as usize];
     for shot in battle.happened.shots.drain(..) {
         if let (Some(id), Some(_)) = (shot.by, shot.kind) {
             let now = traces.motion.clock;

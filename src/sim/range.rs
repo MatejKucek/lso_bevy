@@ -11,6 +11,7 @@ use super::travel::Mode;
 use super::units::{Chassis, Domain, UnitKind};
 use super::{Building, Height, Settings, Sim, base};
 use crate::nav::Nav;
+use crate::same::SameAngle;
 use bevy::math::Vec2;
 use bevy::prelude::*;
 
@@ -30,7 +31,7 @@ fn row(
 ) -> Vec<Entity> {
     let kind = UnitKind::find(chassis, role).unwrap_or_else(|| panic!("no {chassis:?} {role}"));
     let ahead = if owner == 0 { 1.0 } else { -1.0 };
-    let yaw = ((BASES[1] - BASES[0]) * ahead).to_angle();
+    let yaw = ((BASES[1] - BASES[0]) * ahead).same_to_angle();
     let map = sim.world.resource::<Nav>().map.clone();
     (0..count)
         .map(|i| {

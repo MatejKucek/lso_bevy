@@ -9,7 +9,7 @@ use super::ui::{
     Taps, Tile, Tip, bold, button, column, icon, one_line, picture, plate, put, row, slab, text,
     view,
 };
-use super::{Battle, PLAYER};
+use super::{Battle, me};
 use crate::sim::units::{Domain, UnitKind};
 use bevy::prelude::*;
 
@@ -262,9 +262,9 @@ pub fn write(
         group: super::groups::chosen(state, &selection).is_some(),
         ..default()
     };
-    makeup.arms.icbms = state.arms.icbms[PLAYER as usize];
+    makeup.arms.icbms = state.arms.icbms[me() as usize];
     if !selection.units.is_empty() {
-        for u in state.units.iter().filter(|u| u.unit.owner == PLAYER) {
+        for u in state.units.iter().filter(|u| u.unit.owner == me()) {
             if selection.units.contains(&u.id) {
                 makeup.any = true;
                 makeup.fighters |= u.unit.kind.fights();
@@ -282,7 +282,7 @@ pub fn write(
         }
     }
     let building = selection.building.and_then(|id| state.building(id));
-    makeup.factory = building.is_some_and(|b| b.owner == PLAYER && b.kind.is_factory());
+    makeup.factory = building.is_some_and(|b| b.owner == me() && b.kind.is_factory());
     // The most first, so that whoever finds no room matters least.
     kinds.sort_by_key(|k| (std::cmp::Reverse(k.1), k.0.index()));
 
@@ -293,7 +293,7 @@ pub fn write(
         };
         if button.press != Press::Kind(*kind) || tip.0.is_empty() {
             button.press = Press::Kind(*kind);
-            let name = state.designs.name(PLAYER, *kind);
+            let name = state.designs.name(me(), *kind);
             tip.0 = format!("{name}: only these; right click: all but these").into();
         }
     }

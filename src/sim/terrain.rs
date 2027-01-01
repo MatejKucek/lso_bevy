@@ -5,6 +5,7 @@ use super::pit::Pit;
 use super::relief::{Lane, nearest_lane, toward};
 use super::riches::Riches;
 use crate::nav::grid::{self, Bits, CHUNK, Shape};
+use crate::same::{self, Same, SameAngle};
 use bevy::math::{IVec2, Vec2, Vec3, ivec2, vec2};
 use rayon::prelude::*;
 use std::sync::Arc;
@@ -126,7 +127,7 @@ impl Corners {
     fn new(cell: IVec2, seed: u32) -> Self {
         let way = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(dx, dy)| {
             let turn = hash(cell.x + dx, cell.y + dy, seed) * std::f32::consts::TAU;
-            Vec2::from_angle(turn)
+            same::from_angle(turn)
         });
         Self { cell, way }
     }
@@ -151,7 +152,7 @@ fn noise(p: Vec2, seed: u32) -> f32 {
 
 pub(super) fn layers(p: Vec2, octaves: u32, seed: u32) -> f32 {
     let (mut sum, mut size, mut at) = (0.0, 0.5, p);
-    let turn = Vec2::from_angle(0.6);
+    let turn = same::from_angle(0.6);
     for i in 0..octaves {
         sum += noise(at, seed.wrapping_add(i)) * size;
         size *= 0.5;
@@ -170,7 +171,7 @@ pub(super) struct Layers<const N: usize> {
 impl<const N: usize> Layers<N> {
     pub fn new(seed: u32) -> Self {
         let last = std::array::from_fn(|i| Corners::new(IVec2::ZERO, seed.wrapping_add(i as u32)));
-        let turn = Vec2::from_angle(0.6);
+        let turn = same::from_angle(0.6);
         Self { seed, turn, last }
     }
 
@@ -192,7 +193,7 @@ impl<const N: usize> Layers<N> {
 /// Sharp crests, 0 to 1.
 pub(super) fn ridges(p: Vec2, octaves: u32, seed: u32) -> f32 {
     let (mut sum, mut size, mut at, mut carry) = (0.0, 0.5, p, 1.0);
-    let turn = Vec2::from_angle(0.9);
+    let turn = same::from_angle(0.9);
     for i in 0..octaves {
         let crest = 1.0 - noise(at, seed.wrapping_add(i)).abs();
         let crest = crest * crest * carry;
@@ -246,8 +247,8 @@ impl Terrain {
                     (0..=16)
                         .map(|i| {
                             let t = i as f32 / 16.0;
-                            let out = (t * std::f32::consts::PI).sin();
-                            let wave = (t * 15.0 + bow * 9.0).sin() * 70.0 * out;
+                            let out = (t * std::f32::consts::PI).same_sin();
+                            let wave = (t * 15.0 + bow * 9.0).same_sin() * 70.0 * out;
                             a.lerp(*b, t) + side * bow * out + side.normalize() * wave
                         })
                         .collect(),
@@ -257,7 +258,9 @@ impl Terrain {
         // Everybody else reaches them through the middle.
         for base in bases.iter().skip(2) {
             let way = toward(&bases, *base, Vec2::splat(size * 0.5)) - *base;
-            let bow = |t: f32| (t * std::f32::consts::PI).sin() * (t * 9.0 + base.x).sin() * 60.0;
+            let bow = |t: f32| {
+                (t * std::f32::consts::PI).same_sin() * (t * 9.0 + base.x).same_sin() * 60.0
+            };
             let place = |i: i32| {
                 let t = i as f32 / 16.0;
                 *base + way * t + way.perp().normalize() * bow(t)
@@ -280,7 +283,7 @@ impl Terrain {
             };
             let chain = (1.0 - smooth(0.35, 1.25, along))
                 * smooth(-0.35, 0.35, layers(p / 1500.0, 2, seed + 9) + 0.2);
-            let mountains = ridges(q / 780.0, 7, seed + 20).powf(1.6) * 420.0 * chain;
+            let mountains = ridges(q / 780.0, 7, seed + 20).same_powf(1.6) * 420.0 * chain;
             let mut h = hills + mountains;
             // Lakes are wide and shallow at the shore.
             if h < 6.0 {
@@ -314,13 +317,13 @@ impl Terrain {
         Self::from_heights(chunks, |p| {
             let wave = |phase: f32| {
                 let y = p.y + phase * 900.0;
-                (y / 310.0).sin() * 90.0 + (y / 127.0).sin() * 40.0
+                (y / 310.0).same_sin() * 90.0 + (y / 127.0).same_sin() * 40.0
             };
             let west = size * 0.29 + wave(0.0) - p.x;
             let east = p.x - size * 0.71 - wave(1.0);
             let island = |y: f32| {
                 let way = p - vec2(size * 0.5, size * y);
-                let bays = (way.to_angle() * 3.0 + y * 9.0).sin() * 40.0;
+                let bays = (way.same_to_angle() * 3.0 + y * 9.0).same_sin() * 40.0;
                 size * 0.055 + bays - way.length()
             };
             // Metres from the shore, below 0 out at sea.
@@ -328,7 +331,7 @@ impl Terrain {
             if inland < 0.0 {
                 return (inland * 0.25).max(-24.0);
             }
-            let beach = 8.0 * (1.0 - (-inland / 40.0).exp());
+            let beach = 8.0 * (1.0 - (-inland / 40.0).same_exp());
             let rough = layers(p / 900.0, 6, seed) * 90.0 + 30.0;
             let h = beach + rough.max(0.0) * smooth(200.0, 900.0, inland);
             bases.iter().fold(h, |h, base| {

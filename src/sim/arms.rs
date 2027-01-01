@@ -18,6 +18,7 @@ use super::units::{Class, DT, Domain, UnitKind};
 use super::weapons::{Flight, Pass, SLOTS, Warhead, Weapon, WeaponDef, layer};
 use super::{Building, Events, Health, Height, Land, Pos, Relations, Sea, Seen, Shot, Unit, Vel};
 use crate::nav::Nav;
+use crate::same;
 use bevy::ecs::system::SystemParam;
 use bevy::math::{Vec2, Vec3Swizzles, vec3};
 use bevy::prelude::*;
@@ -65,7 +66,7 @@ impl Strike {
     /// Where shot number `n` goes; one after the other they cover the whole circle evenly.
     pub fn spot(&self, n: u32) -> Vec2 {
         let far = (n as f32 * 0.618_034).fract().sqrt() * self.radius;
-        self.at + Vec2::from_angle((n % 4096) as f32 * 2.399_963) * far
+        self.at + same::from_angle((n % 4096) as f32 * 2.399_963) * far
     }
 }
 

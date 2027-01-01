@@ -5,6 +5,7 @@
 //! bodies of a bucket are in the order of their rows, whoever has put them there.
 
 use crate::nav::NavMap;
+use crate::same;
 use bevy::math::{IVec2, Vec2};
 use rayon::prelude::*;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
@@ -588,7 +589,7 @@ impl Bodies<'_> {
 fn same_place(own: u32, other: u32) -> Vec2 {
     let (lo, hi) = (own.min(other), own.max(other));
     let mix = lo.wrapping_mul(73856093) ^ hi.wrapping_mul(19349663);
-    let way = Vec2::from_angle((mix & 0xffff) as f32 * std::f32::consts::TAU / 65536.0);
+    let way = same::from_angle((mix & 0xffff) as f32 * std::f32::consts::TAU / 65536.0);
     if own < other { way } else { -way }
 }
 

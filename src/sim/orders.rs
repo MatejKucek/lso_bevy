@@ -28,7 +28,7 @@ use super::units::{Domain, UnitKind};
 use super::weapons::SLOTS;
 use super::work::Work;
 use super::works::{self, Job, territory::Territory};
-use super::{Building, Events, Land, Pos, Relations, Sea, Unit};
+use super::{Building, Events, Land, Pos, Relations, Sea, Unit, claims};
 use crate::nav::{Nav, NavMap};
 use bevy::ecs::entity::Entities;
 use bevy::ecs::system::SystemParam;
@@ -199,6 +199,10 @@ pub enum Command {
     Nation(nation::Job),
     /// Launch pads and satellites.
     Orbital(orbital::Job),
+    /// Whoever played this side has left, and a machine goes on with it.
+    TakeOver {
+        owner: u8,
+    },
 }
 
 impl Command {
@@ -692,6 +696,9 @@ pub fn obey(
             }
             Command::Nation(job) => affairs.0.push(job),
             Command::Orbital(job) => orbit.jobs.push(job),
+            Command::TakeOver { owner } => {
+                commands.queue(move |world: &mut World| claims::take_over(world, owner));
+            }
         }
     }
 }

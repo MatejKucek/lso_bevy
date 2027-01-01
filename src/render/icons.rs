@@ -3,7 +3,7 @@
 //! with a number. They are drawn by a second camera over the finished picture, so that light and haze do not
 //! change them.
 
-use super::models::FOLDER;
+use super::models::folder;
 use super::signs;
 use super::upload::Uploads;
 use crate::sim::buildings::BuildingKind;
@@ -442,7 +442,7 @@ fn glyphs() -> Image {
     let mut data = Vec::new();
     // The pictures are white on a black disc; only what is inside the disc counts.
     for (name, columns, rows, half) in [("units", 4, 5, 0.43), ("buildings", 6, 3, 0.36)] {
-        let path = format!("{FOLDER}/icons/{name}.png");
+        let path = format!("{}/icons/{name}.png", folder());
         let bytes = std::fs::read(&path)
             .unwrap_or_else(|e| panic!("{path}: {e}; tools/import_assets.sh copies the pictures"));
         let image = Image::from_buffer(

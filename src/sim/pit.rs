@@ -9,6 +9,7 @@ use super::buildings::BuildingKind;
 use super::frame::Frame;
 use super::terrain::{STEP, Terrain};
 use crate::nav::{Nav, NavMap};
+use crate::same;
 use bevy::math::Vec2;
 use bevy::prelude::*;
 use std::f32::consts::PI;
@@ -109,7 +110,7 @@ impl Pit {
     /// A place on the floor, another one for each number.
     pub fn spot(&self, number: u32) -> Vec2 {
         let far = (number as f32 * 0.618_034).fract().sqrt() * self.floor() * 0.9;
-        self.at + Vec2::from_angle((number % 4096) as f32 * 2.399_963) * far
+        self.at + same::from_angle((number % 4096) as f32 * 2.399_963) * far
     }
 
     /// How far below the natural ground it goes here by now.

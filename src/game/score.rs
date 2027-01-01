@@ -1,7 +1,7 @@
 //! Statistics of the match, while it runs and at its end (`MatchStatsController.cs`): a table, and a curve for each
 //! side of what its army is worth, what its economy brings and what it has lost.
 
-use super::PLAYER;
+use super::me;
 use super::ui::{self, FAINT, card, text};
 use crate::render::colors;
 use crate::sim::OWNERS;
@@ -142,7 +142,7 @@ fn strongest(sides: &[usize], worth: impl Fn(usize) -> (f32, f32)) -> Vec<usize>
     if list.len() > LINES {
         list.sort_by(|a, b| {
             let ((a1, a2), (b1, b2)) = (worth(*a), worth(*b));
-            let you = |o: usize| o != PLAYER as usize;
+            let you = |o: usize| o != me() as usize;
             let same = b1.total_cmp(&a1).then(b2.total_cmp(&a2));
             you(*a).cmp(&you(*b)).then(same)
         });

@@ -4,6 +4,7 @@
 
 use super::{Mind, Orders, View};
 use crate::nav::NavMap;
+use crate::same;
 use crate::sim::arms::Act;
 use crate::sim::buildings::BuildingKind;
 use crate::sim::mines::SPACING;
@@ -166,7 +167,7 @@ impl Mind {
             (0..count)
                 .map(|i| {
                     let aside = (i as f32 - (count - 1) as f32 * 0.5) * (PIECE + GAP);
-                    let way = Vec2::from_angle(aside / far).rotate(front);
+                    let way = same::from_angle(aside / far).rotate(front);
                     Strip::new(home + way * far, way.perp(), length)
                 })
                 .collect()

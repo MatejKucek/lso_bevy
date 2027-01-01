@@ -1,6 +1,7 @@
 //! Flow field of one chunk: for every cell the direction to the opening, or to the goal. Ports `PortalFlow.cs`.
 
 use super::grid::{CELLS, CHUNK, Chunk, get, index};
+use crate::same::{self, SameAngle};
 use bevy::math::Vec2;
 use std::f32::consts::TAU;
 use std::sync::LazyLock;
@@ -70,7 +71,7 @@ static DIRECTION: LazyLock<[Vec2; 256]> = LazyLock::new(|| {
         if i == NONE as usize {
             Vec2::ZERO
         } else {
-            Vec2::from_angle(i as f32 * TAU / 256.0)
+            same::from_angle(i as f32 * TAU / 256.0)
         }
     })
 });
@@ -80,7 +81,7 @@ pub fn decode(dir: u8) -> Vec2 {
 }
 
 pub fn encode(way: Vec2) -> u8 {
-    let turn = way.to_angle().rem_euclid(TAU) * (256.0 / TAU);
+    let turn = way.same_to_angle().rem_euclid(TAU) * (256.0 / TAU);
     match turn.round() as u32 & 255 {
         255 => 0,
         dir => dir as u8,

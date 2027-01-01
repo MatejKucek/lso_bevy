@@ -5,7 +5,7 @@ use super::select::{Pointer, Selection};
 use super::ui::{
     self, Button, FAINT, Skin, TEXT, Taps, WARM, button, card, plate, put, text, view,
 };
-use super::{Battle, PLAYER};
+use super::{Battle, me};
 use crate::sim::buildings::BuildingKind;
 use crate::sim::convoy::{PATIENCE, Rides, Why};
 use crate::sim::nation::perks::Stat;
@@ -87,7 +87,7 @@ fn check(
         return (Err(""), Vec::new());
     };
     let standing = || state.buildings.iter().map(|b| &b.1);
-    let side = &state.economy.side[PLAYER as usize];
+    let side = &state.economy.side[me() as usize];
     let length = from.distance(to);
     let paid = |words: String, money: i32, people: i32| {
         if side.can_pay(money, people) {
@@ -110,7 +110,7 @@ fn check(
         }
         Tool::Wall(kind) => {
             let roads = &state.works.roads;
-            match walls::plan(map, terrain, roads, standing, (kind, PLAYER), from, to) {
+            match walls::plan(map, terrain, roads, standing, (kind, me()), from, to) {
                 Ok(plan) => {
                     let frame = |t: &walls::Tile| {
                         let half = t.kind.def().half;
@@ -124,7 +124,7 @@ fn check(
                     }
                     let (money, people) = walls::price(&plan);
                     let powers = &state.nation.powers;
-                    let (money, people) = powers.price(PLAYER, money, people);
+                    let (money, people) = powers.price(me(), money, people);
                     let steel: i32 = plan.iter().map(|t| t.kind.def().cost.goods[0]).sum();
                     let steel = match steel {
                         0 => String::new(),
@@ -139,13 +139,13 @@ fn check(
             }
         }
         Tool::Trench => {
-            let line = Trench::new(PLAYER, from, to);
+            let line = Trench::new(me(), from, to);
             let fits = trench::fits(map, &state.works.trenches, &line);
             let words = fits.map(|()| format!("{length:.0} m"));
             (words, vec![band(from, to, 2.0)])
         }
         Tool::Level => {
-            let area = level::area(PLAYER, from, to);
+            let area = level::area(me(), from, to);
             let others = state.works.levels.iter().copied();
             let fits = level::fits(terrain, &state.pits, others, standing(), &area);
             let (lo, hi) = (area.min, area.max);
@@ -166,7 +166,7 @@ fn check(
 pub fn is_foreign(state: &Snapshot, at: Vec2) -> bool {
     let works = &state.works;
     let owner = works.claims.get(territory::cell(works.claimed, at));
-    owner.is_some_and(|o| territory::is_hostile(*o, &state.relations, PLAYER))
+    owner.is_some_and(|o| territory::is_hostile(*o, &state.relations, me()))
 }
 
 /// Drag from one end to the other, or click both. Roads and walls go on from there until a right click.
@@ -223,7 +223,7 @@ pub fn draw(
     if !ends || !draft.fits {
         return;
     }
-    let owner = PLAYER;
+    let owner = me();
     runner.send(Command::Works(match tool {
         Tool::Road => Job::Road {
             owner,
@@ -267,13 +267,13 @@ pub fn show(battle: Res<Battle>, draft: Res<Draft>, mut gizmos: Gizmos) {
     };
     let color = if draft.fits { FITS } else { REFUSED };
     draft.frames.iter().for_each(|f| frame(f, color));
-    for area in state.works.levels.iter().filter(|a| a.owner == PLAYER) {
+    for area in state.works.levels.iter().filter(|a| a.owner == me()) {
         let (lo, hi) = (area.min, area.max);
         let corners = [lo, Vec2::new(hi.x, lo.y), hi, Vec2::new(lo.x, hi.y)];
         frame(&corners, WORK);
     }
     let trenches = state.works.trenches.iter();
-    for t in trenches.filter(|t| t.owner == PLAYER && !t.is_done()) {
+    for t in trenches.filter(|t| t.owner == me() && !t.is_done()) {
         frame(&band(t.a, t.b, 2.0), WORK);
     }
 }
@@ -287,7 +287,7 @@ pub fn send_in(
     units: &[Entity],
 ) -> bool {
     if let Some((building, b)) = over {
-        if b.owner == PLAYER && b.done && b.kind.is_post() {
+        if b.owner == me() && b.done && b.kind.is_post() {
             runner.send(Command::Works(Job::Enter {
                 units: units.to_vec(),
                 building,
@@ -297,7 +297,7 @@ pub fn send_in(
         return false;
     }
     let mut trenches = state.works.trenches.iter();
-    let there = trenches.any(|t| t.owner == PLAYER && t.distance(goal) < trench::WIDE);
+    let there = trenches.any(|t| t.owner == me() && t.distance(goal) < trench::WIDE);
     if there {
         runner.send(Command::Works(Job::Man {
             units: units.to_vec(),
@@ -484,7 +484,7 @@ pub fn setup(mut commands: Commands) {
 fn chosen(state: &Snapshot, selection: &Selection) -> Option<(Entity, Building, f32)> {
     let id = selection.building?;
     let mut all = state.buildings.iter();
-    all.find(|b| b.0 == id && b.1.owner == PLAYER).copied()
+    all.find(|b| b.0 == id && b.1.owner == me()).copied()
 }
 
 /// Mouse and keys on the sheets.
@@ -532,7 +532,7 @@ pub fn press(
             Press::Demolish
         });
     }
-    let owner = PLAYER;
+    let owner = me();
     let job = match (pressed, building) {
         (Some(Press::Trade(PEOPLE, buy)), _) => Job::People {
             owner,
@@ -631,7 +631,7 @@ fn say(
     building: Option<&(Entity, Building, f32)>,
 ) -> (String, bool) {
     let market = &state.works.market;
-    let side = &state.economy.side[PLAYER as usize];
+    let side = &state.economy.side[me() as usize];
     let plain = |words: String| (words, false);
     // At a trade depot it is cheaper.
     let depot = match building {
@@ -639,7 +639,7 @@ fn say(
         _ => state
             .buildings
             .iter()
-            .any(|(_, b, _)| b.owner == PLAYER && b.done && b.kind == BuildingKind::TradeDepot),
+            .any(|(_, b, _)| b.owner == me() && b.done && b.kind == BuildingKind::TradeDepot),
     };
     match words {
         Words::Price(g) => plain(format!("${}", market.price[g])),
@@ -656,7 +656,7 @@ fn say(
                 .works
                 .barter
                 .as_ref()
-                .map_or(0, |b| b.wishes[PLAYER as usize][g].amount);
+                .map_or(0, |b| b.wishes[me() as usize][g].amount);
             let words = match wish {
                 0 => format!("have {}", side.stock[g]),
                 w if w > 0 => format!("{} want {w}", side.stock[g]),
@@ -684,10 +684,10 @@ fn say(
                     let good = NAMES[h.good as usize].to_lowercase();
                     let (load, by) = (h.load, h.means.name());
                     match () {
-                        () if h.buyer == PLAYER => {
+                        () if h.buyer == me() => {
                             Some(format!("{load} {good} from {} by {by}", name(h.seller)))
                         }
-                        () if h.seller == PLAYER => {
+                        () if h.seller == me() => {
                             Some(format!("{load} {good} to {} by {by}", name(h.buyer)))
                         }
                         () => None,
@@ -720,7 +720,7 @@ fn say(
             }
         }
         Words::Runs => {
-            let own = market.runs.iter().filter(|r| r.owner == PLAYER);
+            let own = market.runs.iter().filter(|r| r.owner == me());
             let (buy, sell): (Vec<&Run>, Vec<&Run>) = own.partition(|r| r.buy);
             let mut line = format!(
                 "On the way: {} trucks bring goods, {} fetch some (most {MOST_RUNS})",
@@ -728,9 +728,9 @@ fn say(
                 sell.len()
             );
             let convoys = &state.works.convoys;
-            if convoys.on[PLAYER as usize] {
-                let own = convoys.runs.iter().filter(|r| r.owner == PLAYER);
-                let tally = &convoys.tally[PLAYER as usize];
+            if convoys.on[me() as usize] {
+                let own = convoys.runs.iter().filter(|r| r.owner == me());
+                let tally = &convoys.tally[me() as usize];
                 line = format!(
                     "Trade: {} trucks. Convoys: {}, ${:.0} for {} trips so far, {} shot",
                     buy.len() + sell.len(),
@@ -799,7 +799,7 @@ pub fn write(
             When::Wall => b.is_some_and(|b| b.kind.is_wall()),
             When::Post => b.is_some_and(|b| b.done && b.kind.is_post()),
             When::Convoys => {
-                let has = state.works.convoys.on[PLAYER as usize];
+                let has = state.works.convoys.on[me() as usize];
                 has && b.is_some_and(|b| !b.kind.is_wall())
             }
         };

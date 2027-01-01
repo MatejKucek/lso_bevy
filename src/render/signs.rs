@@ -3,7 +3,7 @@
 
 use super::icons::{Heap, Icon};
 use crate::game::camera::Rig;
-use crate::game::{Battle, PLAYER};
+use crate::game::{Battle, me};
 use crate::sim::air::share_left;
 use crate::sim::arms::Stance;
 use crate::sim::runner::UnitView;
@@ -78,7 +78,7 @@ pub fn find_engineers(battle: Res<Battle>, rig: Single<&Rig>, mut engineers: Res
         return;
     }
     engineers.tick = state.tick;
-    let friends = state.relations.friends[PLAYER as usize];
+    let friends = state.relations.friends[me() as usize];
     let units = state.units.iter();
     engineers.at.clear();
     let repairs = |u: &&UnitView| friends >> u.unit.owner & 1 != 0 && u.unit.kind.def().repairs;

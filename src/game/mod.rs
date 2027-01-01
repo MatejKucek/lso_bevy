@@ -20,9 +20,11 @@ pub mod nation;
 pub mod naval;
 pub mod operations;
 pub mod orbital;
+pub mod others;
 pub mod overlays;
 pub mod paint;
 pub mod panel;
+pub mod party;
 pub mod presets;
 pub mod score;
 pub mod select;
@@ -37,7 +39,7 @@ use bevy::prelude::*;
 use std::sync::Arc;
 
 /// Owner the player commands.
-pub use crate::sim::runner::PLAYER;
+pub use crate::sim::runner::me;
 
 /// Newest state of the simulation.
 #[derive(Resource)]
@@ -88,7 +90,7 @@ impl Plugin for GamePlugin {
             overlays::setup,
             arms::setup,
             (nation::setup, world::setup),
-            orbital::setup,
+            (orbital::setup, others::setup),
         );
         // Nothing gets through to the battle while a menu lies over it.
         let free = |over: Res<menu::Over>| *over == menu::Over::Nothing;
@@ -101,6 +103,7 @@ impl Plugin for GamePlugin {
             .init_resource::<paint::Paint>()
             .init_resource::<menu::Shown>()
             .init_resource::<menu::Coming>()
+            .init_resource::<party::Party>()
             .init_resource::<menu::Over>()
             .init_resource::<menu::Options>()
             .init_resource::<alerts::Alerts>()
@@ -132,7 +135,14 @@ impl Plugin for GamePlugin {
                     ui::touch,
                     menu::light,
                     (menu::apply, menu::fit),
-                    (menu::set_up, menu::arrive, paint::dye, menu::setup_screen)
+                    (
+                        party::keys,
+                        menu::set_up,
+                        party::listen,
+                        menu::arrive,
+                        paint::dye,
+                        menu::setup_screen,
+                    )
                         .chain()
                         .run_if(in_state(Stage::Menu)),
                     ui::ink.run_if(in_state(Stage::Menu)),
@@ -200,7 +210,7 @@ impl Plugin for GamePlugin {
                             ferries::show,
                             operations::show,
                         ),
-                        alerts::show,
+                        (alerts::show, others::write),
                         menu::show,
                     ),
                     ui::ink,

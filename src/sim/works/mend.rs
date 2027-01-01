@@ -8,6 +8,7 @@ use super::super::units::{Good, UnitKind};
 use super::super::weapons::layer;
 use super::super::{Building, Events, HEALTH_UNIT, Health, Land, Pos, Relations, Unit};
 use crate::nav::Nav;
+use crate::same;
 use bevy::prelude::*;
 
 /// Ticks without a hit after which a building begins to repair itself, by one health per tick.
@@ -128,9 +129,9 @@ pub fn to_tear_down(buildings: &Standing, owner: u8, first: Entity, line: bool) 
     let mut next = 0;
     while next < found.len() {
         let me = found[next].1;
-        let out = Vec2::from_angle(me.angle) * me.kind.def().half.x;
+        let out = same::from_angle(me.angle) * me.kind.def().half.x;
         walls.retain(|(id, b)| {
-            let other = Vec2::from_angle(b.angle) * b.kind.def().half.x;
+            let other = same::from_angle(b.angle) * b.kind.def().half.x;
             let touches = [me.at - out, me.at + out]
                 .iter()
                 .any(|p| b.nearest(*p).distance(*p) < 1.5)

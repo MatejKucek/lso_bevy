@@ -7,7 +7,7 @@ use super::rays;
 use super::things::{Catalog, Group, Place, Placed, Scenery, Thing};
 use super::veil::{Veil, VeilExtension, VeiledMaterial};
 use crate::game::camera::ON_LAND;
-use crate::game::{Battle, PLAYER};
+use crate::game::{Battle, me};
 use crate::sim::buildings::BuildingKind;
 use crate::sim::terrain::Terrain;
 use crate::sim::works::roads::{DECK, HALF, Road};
@@ -443,7 +443,7 @@ pub fn borders(
         return;
     }
     shown.since = 0.0;
-    let friends = state.relations.friends[PLAYER as usize];
+    let friends = state.relations.friends[me() as usize];
     let known = state.fog.known;
     if shown.drawn == (works.changes, known, colors::changes()) {
         return;

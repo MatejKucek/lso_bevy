@@ -12,6 +12,7 @@ use super::units::{DT, Domain, SUBMERGED};
 use super::{Facing, Height, Pos, Present, Sea, Unit, Vel};
 use crate::nav::NavMap;
 use crate::nav::service::NONE;
+use crate::same::{self, SameAngle};
 use bevy::math::Vec2;
 use bevy::prelude::*;
 use rayon::prelude::*;
@@ -177,7 +178,7 @@ pub fn sail(
                 at: at[row].0,
                 from: at[row].0,
                 yaw,
-                ahead: Vec2::from_angle(yaw),
+                ahead: same::from_angle(yaw),
                 velocity: velocity[row].0,
                 keel: (def.radius - def.beam).max(0.1),
                 beam: def.beam,
@@ -424,7 +425,7 @@ fn dodge(
     let travel = |t: f32| (speed + (speed + me.gain * t).min(me.top)) * 0.5 * t;
     let mut best = (f32::MIN, free);
     for angle in FAN {
-        let way = Vec2::from_angle(angle.to_radians()).rotate(me.way);
+        let way = same::from_angle(angle.to_radians()).rotate(me.way);
         let side = if angle == 0.0 {
             0
         } else {
@@ -497,8 +498,8 @@ fn go(map: &NavMap, ship: &mut Ship) {
         let along = (ship.top * ship.ahead.dot(way)).min(speed.max(CREEP));
         ship.velocity = way * along.max(CREEP).min(brake).min(far / DT);
     } else {
-        ship.yaw = turn(ship.yaw, ship.way.to_angle(), ship.turn * DT);
-        ship.ahead = Vec2::from_angle(ship.yaw);
+        ship.yaw = turn(ship.yaw, ship.way.same_to_angle(), ship.turn * DT);
+        ship.ahead = same::from_angle(ship.yaw);
         // The farther it is off its course, the slower; so it can turn on the spot.
         let straight = ship.ahead.dot(ship.way).max(0.0);
         let want = (ship.top * straight * ship.pace).min(brake);
@@ -560,7 +561,7 @@ fn part(map: &NavMap, ships: &mut [Ship], i: usize, j: usize) -> bool {
         ship.at = slide(map, ship.at, push * deep * share);
         let swing = 0.05 * lever.perp_dot(push) * deep / ship.keel;
         ship.yaw = turn(ship.yaw, ship.yaw + swing.clamp(-0.06, 0.06), 1.0);
-        ship.ahead = Vec2::from_angle(ship.yaw);
+        ship.ahead = same::from_angle(ship.yaw);
         ship.blocked |= still;
     }
     true

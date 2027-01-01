@@ -290,6 +290,47 @@ impl Regards {
         self.people >> owner & 1 != 0
     }
 
+    /// The person who played it is gone, and a machine goes on. If he has been called to help an ally, it does so, as
+    /// every machine does at once.
+    pub(in crate::sim) fn is_left(
+        &mut self,
+        relations: &mut Relations,
+        nations: &mut Nations,
+        tick: u32,
+        owner: u8,
+    ) {
+        self.people &= !(1 << owner);
+        let (own, rest) = std::mem::take(&mut self.calls)
+            .into_iter()
+            .partition(|c| c.who == owner);
+        self.calls = rest;
+        for call in own {
+            let Call { ally, against, .. } = call;
+            let helps = relations.stance(owner, ally) == Stance::Allied
+                && relations.stance(ally, against) == Stance::War
+                && relations.stance(owner, against) == Stance::Peace;
+            if helps {
+                self.join(relations, nations, tick, owner, ally, against);
+            }
+        }
+    }
+
+    /// Goes to war beside an ally who has been attacked.
+    fn join(
+        &mut self,
+        relations: &mut Relations,
+        nations: &mut Nations,
+        tick: u32,
+        by: u8,
+        ally: u8,
+        on: u8,
+    ) {
+        self.start(relations, nations, tick, by, on);
+        nations.tell(on, News::War { by });
+        self.happened(tick, Event::Joined { by, on, ally });
+        self.move_by(by, ally, 15.0);
+    }
+
     pub fn value(&self, a: u8, b: u8) -> f32 {
         self.value.at(a, b)
     }
@@ -535,19 +576,7 @@ impl Regards {
                     });
                     nations.tell(o, News::Called { by: on, on: by });
                 }
-                Stance::Peace => {
-                    self.start(relations, nations, tick, o, by);
-                    nations.tell(by, News::War { by: o });
-                    self.happened(
-                        tick,
-                        Event::Joined {
-                            by: o,
-                            on: by,
-                            ally: on,
-                        },
-                    );
-                    self.move_by(o, on, 15.0);
-                }
+                Stance::Peace => self.join(relations, nations, tick, o, on, by),
             }
         }
     }

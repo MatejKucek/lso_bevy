@@ -14,6 +14,7 @@ use super::super::{Building, Each, OWNERS, Pos, Unit};
 use super::barter::Barter;
 use super::mend::Standing;
 use crate::nav::{Nav, NavMap};
+use crate::same::SameAngle;
 use bevy::math::Vec2;
 use bevy::prelude::*;
 
@@ -164,7 +165,7 @@ impl Market {
             }
             self.volume[g] -= LOAD;
         }
-        let yaw = (goal - gate).to_angle();
+        let yaw = (goal - gate).same_to_angle();
         let truck = commands
             .spawn(NewUnit {
                 order: Order {

@@ -16,6 +16,7 @@ use super::weapons::SLOTS;
 use super::work::Work;
 use super::{Facing, Health, Height, OWNERS, Pos, Stats, Unit};
 use crate::nav::{Nav, NavMap};
+use crate::same::{self, SameAngle};
 use bevy::ecs::entity::{Entities, EntityHashSet};
 use bevy::math::Vec2;
 use bevy::platform::collections::HashMap;
@@ -249,7 +250,7 @@ pub fn unload(lift: &mut Lift, who: &[Entity], at: Vec2) -> Vec<Entity> {
 
 /// Places around a point, each farther out than the one before.
 fn spread(i: usize, pitch: f32) -> Vec2 {
-    Vec2::from_angle(i as f32 * 2.399963) * (i as f32).sqrt() * pitch * 0.62
+    same::from_angle(i as f32 * 2.399963) * (i as f32).sqrt() * pitch * 0.62
 }
 
 /// Puts a passenger down at `at`; he goes on to `goal`.
@@ -264,7 +265,7 @@ pub fn set_down(
     let kind = guest.unit.kind;
     let mut work = Work::default();
     work.hold();
-    let yaw = (goal - at).to_angle();
+    let yaw = (goal - at).same_to_angle();
     // In two steps, so that all units stay in one table.
     commands.entity(id).remove::<Passenger>().insert(NewUnit {
         health: guest.health,

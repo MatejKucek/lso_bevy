@@ -12,16 +12,19 @@ use bevy::render::view::window::screenshot::{Screenshot, ScreenshotCaptured, sav
 use bevy::window::{ExitCondition, PresentMode, WindowResolution};
 use bevy::winit::WinitPlugin;
 use lso_bevy::game::camera::{Above, Rig, Start};
-use lso_bevy::game::menu::{self, Options, Over, Page, Plan, Shown};
+use lso_bevy::game::menu::{self, Choice, Options, Over, Page, Plan, Shown};
 use lso_bevy::game::nation;
 use lso_bevy::game::overlays::{Layer, Layers};
 use lso_bevy::game::panel::Grid;
 use lso_bevy::game::presets;
 use lso_bevy::game::select::{Pointer, Selection};
-use lso_bevy::game::{Battle, GamePlugin, PLAYER, Stage};
+use lso_bevy::game::{Battle, GamePlugin, me, Stage};
+use lso_bevy::game::party::{Party, Role};
+use lso_bevy::game::ui::{self, Press, Tap, Taps};
+use lso_bevy::net::{self, lobby::Lobby, search::addresses};
 use lso_bevy::render::dlss::{self, Dlss};
 use lso_bevy::render::{
-    PicturePlugin, film::Look, mass::Mass, models::FOLDER, plugin, rays::Rays, weather::Weather,
+    PicturePlugin, film::Look, mass::Mass, models::folder, plugin, rays::Rays, weather::Weather,
 };
 use lso_bevy::sim::base::Rules;
 use lso_bevy::sim::buildings::BuildingKind;
@@ -37,6 +40,7 @@ use lso_bevy::sim::scenario::{BASES, SHORES};
 use lso_bevy::sim::units::{Category, Chassis, TICKS, UnitKind};
 use lso_bevy::sim::weapons::Weapon;
 use lso_bevy::sim::{Command, Scenario, Settings, Sim, groups, operations, range, showcase};
+use std::net::Ipv4Addr;
 use std::path::Path;
 use std::time::Duration;
 
@@ -54,6 +58,10 @@ lso_bevy map <name> [km] [number] [players] [convoys]   play on another land; wi
     players: up to 64
 lso_bevy world [state] [km]                     the 64 greatest states of the world, with diplomacy and trade;
     without a state a map on which to choose one; km: 64 or 128
+lso_bevy host [map] [km] [number] [players] [people:2] [port:24024] [here]
+    waits for people at other machines and plays with them; machines have the other seats; `here`: only for this machine
+lso_bevy host states [state] [km] [people:2] [port:24024] [here]   the same with the 64 states of the world
+lso_bevy join <address[:port]>                  play with whoever is the host there
 lso_bevy clash [units]                          watch two armies
 lso_bevy air [aircraft]                         two airfields fight each other
 lso_bevy arms                                   a small battle with all special weapons
@@ -71,6 +79,9 @@ lso_bevy bench record <file> [map|states] [km] [players] [minutes] [seed:7] [thr
     a match of machines and one player who gives orders at random, written down in the same way
 lso_bevy bench replay <file> [threads:14] [nav:4] [until:tick] [nudge:tick]
     plays it again, here or on another machine, and tells whether and where it goes another way
+lso_bevy bench host [map|states] [km] [players] [minutes] [people:2] [port:24024] [seed:7] [threads:14] [nav:4] [nudge:tick] [lag:ms]
+lso_bevy bench join <address[:port]> [threads:14] [nav:4] [nudge:tick] [lag:ms] [leave:tick]
+    a match over the network without a window, on one machine and with orders at random; tells whether all play the same
 lso_bevy controls [sea]                         tries keys and mouse, without a window
 lso_bevy shot <view> <file.png> [seconds] [units] [minutes before]
     views: showcase, base, pit, build, units, army, front, clash, map, works, gate, bridge, borders, sheets,
@@ -86,7 +97,8 @@ lso_bevy shot <view> <file.png> [seconds] [units] [minutes before]
         and without DLSS, compare:2:live to let it go on, pan:0.5 to swing the camera meanwhile (metres per frame)
     with +overcast, +rain, +snow or +fog behind it for other weather
 lso_bevy shot <far|near|low>:<name>[:km[:number]] <file.png> [seconds] [units]   a map from above
-lso_bevy shot menu:<map|slots|players>:<name>[:km[:number[:players]]] <file.png>       a page of the first screen";
+lso_bevy shot menu:<map|slots|players|people|host>:<name>[:km[:number[:players]]] <file.png>       a page of the first screen
+    meet:127.0.0.1 behind it: with host it starts as soon as a guest is ready, and with people it is that guest";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -119,6 +131,8 @@ fn main() {
             Some((setup, false)) => choose(setup),
             None => println!("{USAGE}"),
         },
+        ["host", rest @ ..] => host(rest),
+        ["join", address] => join(address),
         ["clash", rest @ ..] => {
             let units = rest.first().and_then(|n| n.parse().ok()).unwrap_or(20_000);
             play(Some(Scenario::Clash(units / 2)));
@@ -131,6 +145,74 @@ fn main() {
         ["showcase"] => play(Some(Scenario::Showcase)),
         _ => println!("{USAGE}"),
     }
+}
+
+/// Ends the program because no match can come of it.
+fn fail(why: impl std::fmt::Display) -> ! {
+    eprintln!("{why}");
+    std::process::exit(2);
+}
+
+/// Waits for the others, and then plays with them.
+fn host(args: &[&str]) {
+    let number = |name: &str, or: u16| match args.iter().find_map(|a| a.strip_prefix(name)) {
+        Some(number) => number.parse().unwrap_or_else(|_| fail(USAGE)),
+        None => or,
+    };
+    let (people, port) = (number("people:", 2), number("port:", net::PORT));
+    let here = args.contains(&"here");
+    let map = args.iter().copied();
+    let map: Vec<&str> = map.filter(|a| !a.contains(':') && *a != "here").collect();
+    let (name, rest) = map.split_first().unwrap_or((&"plains", &[]));
+    let mut setup = named(name, rest).unwrap_or_else(|| fail(USAGE));
+    net::seat_people(&mut setup, people.into()).unwrap_or_else(|why| fail(why));
+    let at = if here {
+        Ipv4Addr::LOCALHOST
+    } else {
+        Ipv4Addr::UNSPECIFIED
+    };
+    let limit = Settings::default().unit_limit;
+    let lobby = Lobby::open(at, port, setup, limit, "Host");
+    let lobby = lobby.unwrap_or_else(|error| fail(format!("cannot be the host: {error}")));
+    let address = addresses().into_iter().next().filter(|_| !here);
+    let address = address.unwrap_or(Ipv4Addr::LOCALHOST);
+    println!("waiting for {} more. They type: lso_bevy join {address}:{port}", people - 1);
+    let (link, setup) = net::gather(lobby, people.into());
+    play_with(link, setup, limit);
+}
+
+fn join(address: &str) {
+    let address = net::with_port(address);
+    match net::join(&address, "Guest") {
+        Ok(invited) => play_with(invited.link, invited.setup, invited.unit_limit),
+        Err(why) => fail(format!("cannot play at {address}: {why}")),
+    }
+}
+
+/// Opens the window for a match with people at other machines.
+fn play_with(link: net::Link, setup: Setup, unit_limit: u32) {
+    runner::sit(link.seat());
+    let mut app = window();
+    app.insert_resource(menu::Plan(setup));
+    let settings = Settings {
+        repeatable: true,
+        unit_limit,
+        ..Settings::default()
+    };
+    let sim = record::start(Scenario::Match(setup), settings);
+    app.insert_resource(Battle::new(runner::terrain(&sim)))
+        .insert_resource(Runner::start_linked(sim, link))
+        .insert_resource(Start(over_home(&setup)))
+        .add_systems(Startup, |mut stage: ResMut<NextState<Stage>>| {
+            stage.set(Stage::Match);
+        });
+    app.run();
+}
+
+/// Where the camera of the player begins.
+fn over_home(setup: &Setup) -> Rig {
+    let home = setup.home(me() as usize);
+    Rig::new(home + Vec2::new(60.0, -40.0), 420.0, -20.0, 48.0)
 }
 
 /// The match of the world, and whether a state has been chosen already: its name can be of several words, and its
@@ -153,6 +235,9 @@ fn world(rest: &[&str]) -> Option<(Setup, bool)> {
 
 /// A match on the map with this name; `rest` is its size, its number and how many play.
 fn named(name: &str, rest: &[&str]) -> Option<Setup> {
+    if name == "states" {
+        return world(rest).map(|w| w.0);
+    }
     let number = |i: usize| rest.get(i).and_then(|n| n.parse::<u32>().ok());
     let mut setup = Setup::default();
     setup.convoys.fill(rest.contains(&"convoys"));
@@ -184,7 +269,7 @@ fn named(name: &str, rest: &[&str]) -> Option<Setup> {
 
 fn assets() -> AssetPlugin {
     AssetPlugin {
-        file_path: FOLDER.into(),
+        file_path: folder().into(),
         ..default()
     }
 }
@@ -208,7 +293,7 @@ fn stage(
         let world = &mut sim.world;
         // Who watches the airfields wants to see only those.
         let alone = !matches!(scenario, Scenario::Air(_));
-        world.resource_mut::<Rules>().machine[PLAYER as usize] = alone;
+        world.resource_mut::<Rules>().machine[me() as usize] = alone;
         (0..(minutes * 60.0 * TICKS) as u32).for_each(|_| sim.step());
     }
     app.insert_resource(Battle::new(runner::terrain(&sim)))
@@ -235,12 +320,7 @@ fn play(scenario: Option<Scenario>) {
     }
     if let Some(scenario) = scenario {
         let start = match scenario {
-            Scenario::Match(setup) => Rig::new(
-                setup.home(PLAYER as usize) + Vec2::new(60.0, -40.0),
-                420.0,
-                -20.0,
-                48.0,
-            ),
+            Scenario::Match(setup) => over_home(&setup),
             Scenario::Strait => Rig::new(SHORES[0] + Vec2::new(200.0, 0.0), 520.0, 0.0, 48.0),
             Scenario::Air(_) => Rig::new(BASES[0] + Vec2::new(40.0, 280.0), 420.0, -20.0, 48.0),
             Scenario::Arms => Rig::new((BASES[0] + BASES[1]) * 0.5, 560.0, -45.0, 45.0),
@@ -319,10 +399,12 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
     let (view, sky) = view.split_once('+').unwrap_or((view, "clear"));
     let weather = Weather::ALL.into_iter().find(|w| w.name() == sky);
     // Which page of the first screen is to be seen, and which map on it.
+    let hosts = view.starts_with("menu:host");
     let plan = view.strip_prefix("menu:").and_then(|rest| {
         let parts: Vec<&str> = rest.split(':').collect();
         let page = match parts[0] {
             "players" => Page::Players,
+            "people" | "host" => Page::People,
             _ => Page::Map,
         };
         let setup = named(parts.get(1)?, &parts[2..])?;
@@ -345,14 +427,14 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
     };
     let home = other
         .as_ref()
-        .map_or(BASES[0], |setup| setup.home(PLAYER as usize));
+        .map_or(BASES[0], |setup| setup.home(me() as usize));
     let middle = (BASES[0] + BASES[1]) * 0.5;
     let front = (BASES[1] - BASES[0]).normalize();
     let land = view.split_once(':').and_then(|(from, land)| {
         let parts: Vec<&str> = land.split(':').collect();
         let mut setup = named(parts[0], &parts[1..])?;
         setup.fit();
-        let (home, side) = (setup.home(PLAYER as usize), setup.map.side());
+        let (home, side) = (setup.home(me() as usize), setup.map.side());
         let middle = setup.map.extent() * 0.5;
         let start = match from {
             "far" => Rig::new(middle, side * 1.22, 0.0, 70.0),
@@ -396,7 +478,7 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
         ),
         "world" | "trade" => {
             let setup = Setup::of_the_world(&states::ALL[0], outcome::WORLD);
-            let home = setup.home(PLAYER as usize);
+            let home = setup.home(me() as usize);
             (
                 Scenario::Match(setup),
                 Rig::new(home + Vec2::new(60.0, -40.0), 420.0, -20.0, 48.0),
@@ -430,7 +512,7 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
         "convoys" => {
             let mut setup = Setup::default();
             setup.convoys.fill(true);
-            let home = setup.home(PLAYER as usize);
+            let home = setup.home(me() as usize);
             (
                 Scenario::Match(setup),
                 Rig::new(home + Vec2::new(-20.0, 0.0), 420.0, -25.0, 50.0),
@@ -439,7 +521,7 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
         "oil" | "ore" | "drill" | "dig" => {
             let mut setup = Setup::default();
             setup.convoys.fill(true);
-            let home = setup.home(PLAYER as usize);
+            let home = setup.home(me() as usize);
             let near = matches!(view, "drill" | "dig");
             let (middle, far) = if near { (home, 900.0) } else { (middle, 4300.0) };
             (Scenario::Match(setup), Rig::new(middle, far, 0.0, 62.0))
@@ -601,12 +683,28 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
     options.scale = larger.unwrap_or(options.scale);
     options.look = look.unwrap_or_default();
     options.smooth = flag("edges:") != Some("rough");
-    if let Some((setup, page, slots)) = plan {
+    if let Some((mut setup, page, slots)) = plan {
+        if hosts {
+            // Only for programs on this machine.
+            let mut party = Party::default();
+            party.open(Ipv4Addr::LOCALHOST, &mut setup);
+            app.insert_resource(party);
+        }
         app.insert_resource(Plan(setup)).insert_resource(Shown {
             page,
             slots,
             ..default()
         });
+    }
+    if let Some(whom) = flag("meet:") {
+        let meet = Meet(whom.into());
+        app.insert_resource(meet).add_systems(
+            Update,
+            meets
+                .after(ui::touch)
+                .before(menu::set_up)
+                .run_if(in_state(Stage::Menu)),
+        );
     }
     if view != "menu" {
         let known: &[Perk] = match view {
@@ -623,7 +721,7 @@ fn shot(view: &str, file: &str, rest: &[&str]) {
             if view == "showcase" {
                 line_up(sim);
             }
-            advance(sim, PLAYER, known);
+            advance(sim, me(), known);
             space::prepare(sim, view);
             drill::prepare(sim, view, home);
             if view == "controls" {
@@ -721,7 +819,7 @@ fn select_some(battle: Res<Battle>, mut selection: ResMut<Selection>) {
             .snapshot
             .units
             .iter()
-            .filter(|u| u.unit.owner == PLAYER);
+            .filter(|u| u.unit.owner == me());
         selection.units.extend(own.step_by(3).map(|u| u.id));
     }
 }
@@ -771,7 +869,7 @@ fn give_orders(
         return;
     }
     *given = true;
-    let owner = PLAYER;
+    let owner = me();
     let army: Vec<_> = state
         .units
         .iter()
@@ -865,7 +963,7 @@ fn open_sheets(
     };
     let mut all = battle.snapshot.buildings.iter();
     selection.building = all
-        .find(|(_, b, _)| b.owner == PLAYER && b.kind == kind)
+        .find(|(_, b, _)| b.owner == me() && b.kind == kind)
         .map(|b| b.0);
 }
 
@@ -885,7 +983,7 @@ fn open_nation(
     mut open: ResMut<nation::Open>,
     mut sent: Local<bool>,
 ) {
-    let owner = PLAYER;
+    let owner = me();
     let jobs = if view.0 == "research" {
         open.0 = nation::Page::Research;
         [Perk::AIR_SUPREMACY, Perk::QUALITY].map(|perk| Job::Research { owner, perk })
@@ -921,6 +1019,29 @@ fn open_nation(
             runner.send(Command::Nation(job));
         }
     }
+}
+
+/// The address of the host to go to, for a picture of a match that begins on the first screen.
+#[derive(Resource)]
+struct Meet(String);
+
+/// Presses what people press until the match begins: a guest joins and is ready, and the host starts.
+fn meets(meet: Res<Meet>, mut party: ResMut<Party>, mut taps: ResMut<Taps>) {
+    let press = match party.role {
+        Role::Alone if party.before.is_none() => {
+            party.bypass_change_detection().address = meet.0.clone();
+            Choice::Join
+        }
+        Role::Guest if !party.is_ready() => Choice::Ready,
+        Role::Host if party.room.as_ref().is_some_and(|r| r.people.len() > 1) && party.all_ready() => {
+            Choice::Begin
+        }
+        _ => return,
+    };
+    taps.list.push(Tap {
+        press: Press::Menu(press),
+        right: false,
+    });
 }
 
 fn take(

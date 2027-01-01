@@ -1,6 +1,7 @@
 //! A rectangle on the ground that may be turned: footprints of buildings, runways, taxiways.
 
 use crate::nav::Shape;
+use crate::same::{self, SameAngle};
 use bevy::math::Vec2;
 
 #[derive(Clone, Copy, Debug, serde::Serialize)]
@@ -21,7 +22,7 @@ impl Frame {
             angle: if way == Vec2::ZERO {
                 0.0
             } else {
-                way.to_angle()
+                way.same_to_angle()
             },
         }
     }
@@ -31,7 +32,7 @@ impl Frame {
         if self.angle == 0.0 {
             return p - self.at;
         }
-        Vec2::from_angle(-self.angle).rotate(p - self.at)
+        same::from_angle(-self.angle).rotate(p - self.at)
     }
 
     /// The opposite of `inner`.
@@ -39,7 +40,7 @@ impl Frame {
         if self.angle == 0.0 {
             return p + self.at;
         }
-        Vec2::from_angle(self.angle).rotate(p) + self.at
+        same::from_angle(self.angle).rotate(p) + self.at
     }
 
     /// The nearest place that belongs to it.

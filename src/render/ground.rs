@@ -1,12 +1,12 @@
 //! The land, the water, the buildings and the light on them.
 
 use super::land::Pieces;
-use super::models::FOLDER;
+use super::models::folder;
 use super::things::{Catalog, Thing};
 use super::veil::Veil;
 use super::{doors, grain, paving, rays, ruins};
 use crate::game::Stage;
-use crate::game::{Battle, PLAYER};
+use crate::game::{Battle, me};
 use crate::sim::Building;
 use crate::sim::base::water_beside;
 use crate::sim::buildings::{BuildingKind, Site};
@@ -139,7 +139,7 @@ fn textures(names: &[&str]) -> Image {
     let mut data = Vec::new();
     let mut side = 0;
     for name in names {
-        let path = format!("{FOLDER}/textures/{name}.jpg");
+        let path = format!("{}/textures/{name}.jpg", folder());
         let bytes = std::fs::read(&path)
             .unwrap_or_else(|e| panic!("{path}: {e}; tools/import_assets.sh copies the textures"));
         let image = Image::from_buffer(
@@ -327,7 +327,7 @@ pub fn buildings(
     catalog: Res<Catalog>,
 ) {
     let shown = &mut *shown;
-    let friends = battle.snapshot.relations.friends[PLAYER as usize];
+    let friends = battle.snapshot.relations.friends[me() as usize];
     let list: Vec<_> = battle
         .snapshot
         .buildings

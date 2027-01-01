@@ -17,6 +17,7 @@ use super::travel::{Mode, Route};
 use super::units::{Category, Chassis, Good, TICKS, UnitKind};
 use super::weapons::Weapon;
 use super::*;
+use crate::same;
 use bevy::math::vec2;
 
 const CHUNKS: IVec2 = IVec2::splat(8);
@@ -304,7 +305,7 @@ fn a_layout_is_built_as_money_comes() {
     run(&mut sim, 1.0);
     let built = standing(&mut sim);
     assert_eq!(built.len(), 2);
-    let ahead = Vec2::from_angle(angle);
+    let ahead = same::from_angle(angle);
     let second = at + ahead * 10.0 + ahead.perp() * 36.0;
     assert!(built.iter().all(|b| b.angle == angle && !b.done));
     assert!(built.iter().any(|b| b.at.distance(second) < 1.0));

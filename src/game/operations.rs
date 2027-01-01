@@ -6,7 +6,7 @@ use super::select::{Pointer, Selection};
 use super::ui::{
     Button, FAINT, LIVELY, Press, Skin, TEXT, Taps, Tip, button, card, sheet, text, view,
 };
-use super::{Battle, PLAYER};
+use super::{Battle, me};
 use crate::sim::groups;
 use crate::sim::operations::{Arrow, Job, Operation, Phase, Step};
 use crate::sim::orders::Command;
@@ -43,7 +43,7 @@ const FAR: Color = Color::linear_rgb(1.2, 0.35, 0.08);
 
 fn own(battle: &Battle) -> impl Iterator<Item = &Operation> {
     let all = battle.snapshot.operations.all.iter();
-    all.filter(|o| o.owner == PLAYER)
+    all.filter(|o| o.owner == me())
 }
 
 /// The operation to which the next arrow belongs.
@@ -126,11 +126,11 @@ pub fn act(
         _ => None,
     });
     for (operation, deed) in deeds {
-        let (owner, number) = (PLAYER, operation.number);
+        let (owner, number) = (me(), operation.number);
         let job = match deed {
             Deed::Pick => {
                 let groups = operation.arrows.iter();
-                let groups = groups.filter_map(|a| battle.snapshot.groups.find(PLAYER, a.group));
+                let groups = groups.filter_map(|a| battle.snapshot.groups.find(me(), a.group));
                 selection.units = groups.flat_map(|g| g.units.iter().copied()).collect();
                 selection.building = None;
                 continue;
@@ -283,7 +283,7 @@ pub fn show(
     let size = (rig.distance * 0.012).clamp(3.0, 60.0);
     for operation in own(&battle) {
         for a in operation.arrows.iter().filter(|a| a.step != Step::There) {
-            let group = battle.snapshot.groups.find(PLAYER, a.group);
+            let group = battle.snapshot.groups.find(me(), a.group);
             let chosen = !selection.units.is_empty()
                 && group.is_some_and(|g| g.units.iter().any(|id| selection.units.contains(id)));
             let color = if chosen { ARROW } else { FAR };

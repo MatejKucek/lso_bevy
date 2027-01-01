@@ -7,6 +7,7 @@ use super::senses::{Man, Mark};
 use super::sites::{beside, home_region};
 use super::{Mind, Orders, View};
 use crate::nav::NavMap;
+use crate::same::{self, Same};
 use crate::sim::buildings::BuildingKind;
 use crate::sim::groups;
 use crate::sim::nation::regard::each;
@@ -166,7 +167,7 @@ impl Mind {
         let mut fear = Mix::default();
         fear.join(
             &self.war.fear,
-            0.5f32.powf(self.traits.every as f32 / FORGETS),
+            0.5f32.same_powf(self.traits.every as f32 / FORGETS),
         );
         self.war.fear = fear;
         if self.is_at_peace(view) {
@@ -257,7 +258,7 @@ impl Mind {
     fn sheltered(&self, map: &NavMap, front: Vec2) -> Option<Vec2> {
         let home = self.senses.home;
         let region = home_region(map, home);
-        let turns = [0.0, 0.7, -0.7].map(Vec2::from_angle);
+        let turns = [0.0, 0.7, -0.7].map(same::from_angle);
         let places = (1..=5).flat_map(|i| turns.map(|t| home - front.rotate(t) * BACK * i as f32));
         let places = places.filter(|p| p.cmpgt(Vec2::ZERO).all() && p.cmplt(map.size()).all());
         let places = places.filter_map(|p| map.nearest_free(p, region, 60));
@@ -304,7 +305,7 @@ impl Mind {
         let size = view.nav.map.size();
         let middle = size * 0.5;
         let out = self.home - middle;
-        let turn = |degrees: f32| middle + Vec2::from_angle(degrees.to_radians()).rotate(out);
+        let turn = |degrees: f32| middle + same::from_angle(degrees.to_radians()).rotate(out);
         let mut all = vec![
             turn(180.0),
             middle + Vec2::new(-out.x, out.y),

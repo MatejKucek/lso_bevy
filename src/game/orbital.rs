@@ -7,7 +7,7 @@ use super::select::{ATTACK, MOVE, Pings, Pointer, Selection, WORK};
 use super::ui::{
     self, Button, DIM, FAINT, LIVELY, Press, TEXT, Taps, Tip, WARM, button, card, text,
 };
-use super::{Battle, PLAYER};
+use super::{Battle, me};
 use crate::render::colors;
 use crate::render::launch::Launches;
 use crate::render::orbital::sign_place;
@@ -86,7 +86,7 @@ impl<'a> Board<'a> {
     fn new(state: &'a Snapshot) -> Self {
         let linked = is_linked(state);
         let (own, others): (Vec<_>, Vec<_>) =
-            state.orbit.sats.iter().partition(|s| s.owner == PLAYER);
+            state.orbit.sats.iter().partition(|s| s.owner == me());
         Self {
             linked,
             pads: pads(state).collect(),
@@ -108,13 +108,13 @@ impl<'a> Board<'a> {
 fn pads(state: &Snapshot) -> impl Iterator<Item = Entity> {
     let all = state.buildings.iter();
     let own =
-        all.filter(|(_, b, _)| b.owner == PLAYER && b.kind == BuildingKind::LaunchPad && b.done);
+        all.filter(|(_, b, _)| b.owner == me() && b.kind == BuildingKind::LaunchPad && b.done);
     own.map(|b| b.0)
 }
 
 /// Whether the player can see and command satellites.
 pub fn is_linked(state: &Snapshot) -> bool {
-    uplinks(state.buildings.iter().map(|b| (b.0, &b.1)))[PLAYER as usize].is_some()
+    uplinks(state.buildings.iter().map(|b| (b.0, &b.1)))[me() as usize].is_some()
 }
 
 fn map_size(terrain: &Terrain) -> Vec2 {
@@ -123,19 +123,19 @@ fn map_size(terrain: &Terrain) -> Vec2 {
 
 /// Whether this satellite can be what is aimed at.
 fn fits(state: &Snapshot, aim: Aim, sat: &Sat) -> bool {
-    let enemies = state.relations.enemies(PLAYER);
+    let enemies = state.relations.enemies(me());
     match aim {
         Aim::Attack(_) => enemies >> sat.owner & 1 != 0,
         Aim::LaunchAt(pad) => {
             let ready = state.orbit.pad(pad).filter(|p| p.is_ready());
-            ready.is_some_and(|p| suits(p.payload, sat, PLAYER, enemies))
+            ready.is_some_and(|p| suits(p.payload, sat, me(), enemies))
         }
         _ => false,
     }
 }
 
 fn send_to(runner: &Runner, aim: Aim, target: u32) {
-    let owner = PLAYER;
+    let owner = me();
     match aim {
         Aim::Attack(sat) => runner.send(Command::Orbital(Job::Attack { owner, sat, target })),
         Aim::LaunchAt(pad) => runner.send(Command::Orbital(Job::LaunchAt { owner, pad, target })),
@@ -163,7 +163,7 @@ pub fn press(
         space.open = false;
     }
     let board = Board::new(state);
-    let owner = PLAYER;
+    let owner = me();
     let order = |job: Job| runner.send(Command::Orbital(job));
     for tap in &taps.list {
         let Press::Orbital(act) = tap.press else {
@@ -306,7 +306,7 @@ pub fn aim(
     };
     let pressed = buttons.just_pressed(MouseButton::Left) && free;
     let released = buttons.just_released(MouseButton::Left);
-    let owner = PLAYER;
+    let owner = me();
     let order = |job: Job| runner.send(Command::Orbital(job));
     match aim {
         Aim::Strike(sat) if pressed => {
@@ -473,7 +473,7 @@ pub fn show(
     if is_linked(state) {
         let eye = camera.translation();
         for sat in &state.orbit.sats {
-            let own = sat.owner == PLAYER;
+            let own = sat.owner == me();
             let color = paint(sat.owner);
             if let Some(p) = sat.at(battle.share) {
                 ring(&mut gizmos, p, sat.kind.view(), color);
@@ -573,7 +573,7 @@ pub fn on_map(
     }
     for sat in &state.orbit.sats {
         let color = shine(sat.owner);
-        if sat.owner == PLAYER && (space.open || space.chosen == Some(sat.id)) {
+        if sat.owner == me() && (space.open || space.chosen == Some(sat.id)) {
             let [from, to] = sat.next.unwrap_or(sat.line);
             let count = (from.distance(to) * scale) as usize;
             for i in (0..=count).filter(|i| i % 4 < 2) {
@@ -629,7 +629,7 @@ fn progress(state: &Snapshot, pad: &Pad) -> String {
 
 /// Where a satellite is and what it is about to do.
 fn doing(sat: &Sat, linked: bool) -> String {
-    let own = sat.owner == PLAYER;
+    let own = sat.owner == me();
     if own && !linked {
         return "no uplink".into();
     }
@@ -658,7 +658,7 @@ fn doing(sat: &Sat, linked: bool) -> String {
 
 fn title(sat: &Sat) -> String {
     let ammo = match sat.kind.ammo() {
-        most if most > 0 && sat.owner == PLAYER => format!("  {}/{most}", sat.ammo),
+        most if most > 0 && sat.owner == me() => format!("  {}/{most}", sat.ammo),
         _ => String::new(),
     };
     format!("{} {}{ammo}", sat.kind.name(), sat.id)
@@ -875,7 +875,7 @@ pub fn write(
     }
     for (words, mut text, mut color) in &mut texts.p0() {
         let (line, shade) = match *words {
-            Words::Uplink if !state.nation.nations.may_launch(PLAYER) && !board.linked => {
+            Words::Uplink if !state.nation.nations.may_launch(me()) && !board.linked => {
                 ("Research the orbital programme first".into(), WARM)
             }
             Words::Uplink if !board.linked => ("No uplink: build a launch pad".into(), WARM),
@@ -914,7 +914,7 @@ pub fn write(
         }
         color.set_if_neq(TextColor(shade));
     }
-    let side = &state.economy.side[PLAYER as usize];
+    let side = &state.economy.side[me() as usize];
     let free = board.pads.iter().any(|id| state.orbit.pad(*id).is_none());
     // Whether a button is on, and whether it cannot be pressed.
     let now = |act: Act| {
@@ -925,7 +925,7 @@ pub fn write(
         match act {
             Act::Open => (true, false),
             Act::Build(payload) => {
-                let (money, _) = state.nation.powers.price(PLAYER, payload.price().money, 0);
+                let (money, _) = state.nation.powers.price(me(), payload.price().money, 0);
                 (false, !free || !side.can_pay(money, 0))
             }
             Act::Launch(i) => {
@@ -1019,17 +1019,17 @@ pub fn tell(battle: Res<Battle>, mut alerts: ResMut<Alerts>, mut told: Local<(u3
     *tick = state.tick;
     let news = &state.orbit.news;
     let fresh = news.iter().filter(|n| n.0 > *last);
-    let mut own = state.buildings.iter().filter(|b| b.1.owner == PLAYER);
+    let mut own = state.buildings.iter().filter(|b| b.1.owner == me());
     let home = own.clone().find(|b| b.1.kind == BuildingKind::LaunchPad);
     let home = home.or_else(|| own.next()).map_or(Vec2::ZERO, |b| b.1.at);
-    let friends = state.relations.friends[PLAYER as usize];
-    for (_, _, news, at) in fresh.filter(|n| n.1 == PLAYER || n.1 == EVERYBODY) {
+    let friends = state.relations.friends[me() as usize];
+    for (_, _, news, at) in fresh.filter(|n| n.1 == me() || n.1 == EVERYBODY) {
         let (words, bad) = match *news {
             News::Refused(no) => (no.words().into(), true),
             News::Uplink(true) => ("Satellite uplink restored".into(), false),
             News::Uplink(false) => ("Satellite uplink lost".into(), true),
             News::Ready(what) => (format!("{} ready for launch", what.price().name), false),
-            News::Launch(PLAYER) => continue,
+            News::Launch(by) if by == me() => continue,
             News::Launch(by) if friends >> by & 1 != 0 => ("Allied rocket launched".into(), false),
             News::Launch(_) => ("Enemy rocket launch detected".into(), true),
             News::InOrbit(kind) => (format!("{} satellite in orbit", kind.name()), false),

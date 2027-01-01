@@ -23,7 +23,7 @@ use lso_bevy::game::panel::{Act, Grid};
 use lso_bevy::game::select::{Pointer, Selection};
 use lso_bevy::game::ui::{Button, Press as Named};
 use lso_bevy::game::works::{self, Open, Tool};
-use lso_bevy::game::{Battle, PLAYER};
+use lso_bevy::game::{Battle, me};
 use lso_bevy::sim::ammo::Ammo;
 use lso_bevy::sim::arms::Stance;
 use lso_bevy::sim::buildings::BuildingKind;
@@ -126,16 +126,16 @@ pub fn prepare(sim: &mut Sim) {
     for (i, (chassis, role)) in kinds.into_iter().enumerate() {
         let kind = UnitKind::find(chassis, role).unwrap();
         let at = BASES[0] + SPECIAL + vec2(i as f32 * 12.0, 0.0);
-        sim.world.spawn(base::unit(kind, PLAYER, at, 0.0));
+        sim.world.spawn(base::unit(kind, me(), at, 0.0));
     }
     // A launch pad with a satellite, one with the goods for it, and a laser that is away for a while.
     let payload = Payload::Sat(SatKind::Recon);
-    let pads = crate::space::PADS.map(|p| crate::space::pad(sim, PLAYER, BASES[0] + p, payload));
+    let pads = crate::space::PADS.map(|p| crate::space::pad(sim, me(), BASES[0] + p, payload));
     let mut orbit = sim.world.resource_mut::<Orbit>();
-    orbit.load(pads[0], PLAYER, payload);
+    orbit.load(pads[0], me(), payload);
     orbit.deploy(
         SatKind::Laser,
-        PLAYER,
+        me(),
         [vec2(0.0, 1000.0), vec2(4096.0, 1000.0)],
     );
     orbit.sats[0].phase = Orbiting::Away(0);
@@ -158,7 +158,7 @@ fn space(s: &mut Vec<Do>) {
         w.resource::<Space>().open
     }));
     s.push(Await("there is money for one", |w, _| {
-        battle(w).snapshot.economy.side[PLAYER as usize].money >= 310.0
+        battle(w).snapshot.economy.side[me() as usize].money >= 310.0
     }));
     s.push(on(Orbital::Build(Payload::Sat(SatKind::Recon))));
     s.extend(click(Left));
@@ -256,7 +256,7 @@ fn script() -> Vec<Do> {
     s.extend(click(Left));
     s.push(See("a click on the ground builds it", |w, _| {
         let mut all = battle(w).snapshot.buildings.iter();
-        all.any(|b| b.1.owner == PLAYER && b.1.at.distance(BASES[0] + STORE) < 2.0)
+        all.any(|b| b.1.owner == me() && b.1.at.distance(BASES[0] + STORE) < 2.0)
     }));
     s.push(See("nothing is placed any more", |w, _| {
         pointer(w).building.is_none()
@@ -319,7 +319,7 @@ fn script() -> Vec<Do> {
     let with_shift = |key| [Down(KeyCode::ShiftLeft), Tap(key), Up(KeyCode::ShiftLeft)];
     s.extend(with_shift(KeyCode::KeyZ));
     s.push(See("Shift+Z switches repeating on", |w, _| {
-        battle(w).snapshot.economy.side[PLAYER as usize].repeat
+        battle(w).snapshot.economy.side[me() as usize].repeat
     }));
     s.push(Tap(KeyCode::Tab));
     // A factory and its rally point.
@@ -346,7 +346,7 @@ fn script() -> Vec<Do> {
     s.push(Point(home + MEETING));
     s.extend(click(Right));
     s.push(See("they stop working when they are sent away", |w, m| {
-        battle(w).snapshot.economy.side[PLAYER as usize].crew.held as usize == m.count
+        battle(w).snapshot.economy.side[me() as usize].crew.held as usize == m.count
     }));
     s.push(Await("and get there", |w, _| {
         let all = chosen(w);
@@ -354,7 +354,7 @@ fn script() -> Vec<Do> {
     }));
     s.push(Tap(KeyCode::KeyG));
     s.push(See("G sends them back to work", |w, _| {
-        battle(w).snapshot.economy.side[PLAYER as usize].crew.held == 0
+        battle(w).snapshot.economy.side[me() as usize].crew.held == 0
     }));
     // The army.
     s.push(Wheel(-2.0));
@@ -459,7 +459,7 @@ fn script() -> Vec<Do> {
     s.push(Tap(KeyCode::F2));
     s.push(See("F2 selects the whole army", |w, _| {
         let units = battle(w).snapshot.units.iter();
-        let army = units.filter(|u| u.unit.owner == PLAYER && u.unit.kind.is_soldier());
+        let army = units.filter(|u| u.unit.owner == me() && u.unit.kind.is_soldier());
         chosen(w).len() == army.count()
     }));
     s.push(Tap(KeyCode::Escape));
@@ -532,7 +532,7 @@ fn script() -> Vec<Do> {
     s.extend(click(Left));
     s.push(See("a click there orders a truck of steel", |w, _| {
         let runs = &battle(w).snapshot.works.market.runs;
-        runs.iter().any(|r| r.owner == PLAYER && r.buy)
+        runs.iter().any(|r| r.owner == me() && r.buy)
     }));
     s.push(Tap(KeyCode::KeyM));
     s.extend([
@@ -583,19 +583,19 @@ fn script() -> Vec<Do> {
     s.push(PointOn(perk));
     s.extend(click(Left));
     s.push(See("a click plans something and what it needs", |w, _| {
-        let n = &battle(w).snapshot.nation.nations.side[PLAYER as usize];
+        let n = &battle(w).snapshot.nation.nations.side[me() as usize];
         n.active == Some(Perk::UNDERGROUND) && n.queue == [Perk::GUERRILLA_CELLS]
     }));
     s.extend(click(Right));
     s.push(See("a right click takes it back", |w, _| {
-        let n = &battle(w).snapshot.nation.nations.side[PLAYER as usize];
+        let n = &battle(w).snapshot.nation.nations.side[me() as usize];
         n.active == Some(Perk::UNDERGROUND) && n.queue.is_empty()
     }));
     s.push(Await(
         "and after a while something is researched",
         |w, _| {
             let nations = &battle(w).snapshot.nation.nations;
-            nations.side[PLAYER as usize].has(Perk::UNDERGROUND)
+            nations.side[me() as usize].has(Perk::UNDERGROUND)
         },
     ));
     s.push(Tap(KeyCode::KeyU));
@@ -609,10 +609,10 @@ fn script() -> Vec<Do> {
         let offers = &state.nation.nations;
         let answered = |n: &(u32, u8, News)| {
             let pact = Pact::Peace;
-            n.1 == PLAYER && matches!(n.2, News::Refused { .. } | News::Agreed { .. })
-                || n.2 == News::Offered { by: PLAYER, pact }
+            n.1 == me() && matches!(n.2, News::Refused { .. } | News::Agreed { .. })
+                || n.2 == News::Offered { by: me(), pact }
         };
-        offers.offered(PLAYER, 1).is_some() || offers.news.iter().any(answered)
+        offers.offered(me(), 1).is_some() || offers.news.iter().any(answered)
     }));
     s.push(Tap(KeyCode::Escape));
     s.push(See("Escape closes the sheet and no more", |w, _| {
@@ -674,7 +674,7 @@ fn commanding(home: Vec2) -> Vec<Do> {
     }
     let mut s = vec![Tap(KeyCode::Digit1), Tap(KeyCode::KeyT)];
     s.push(See("T keeps the group together", |w, _| {
-        let group = battle(w).snapshot.groups.find(PLAYER, 1);
+        let group = battle(w).snapshot.groups.find(me(), 1);
         group.is_some_and(|g| g.together)
     }));
     s.extend(with_control(KeyCode::KeyZ));
@@ -685,7 +685,7 @@ fn commanding(home: Vec2) -> Vec<Do> {
     s.push(See("Ctrl+Z and a drag make a front", |w, _| {
         let state = &battle(w).snapshot;
         // Some of them may have fallen since the group was made.
-        let men = state.groups.find(PLAYER, 1).map(|g| g.units.len());
+        let men = state.groups.find(me(), 1).map(|g| g.units.len());
         let fronts = &state.fronts.all;
         fronts.len() == 1 && Some(fronts[0].posts.len()) == men && fronts[0].group == Some(1)
     }));
@@ -759,11 +759,11 @@ fn commanding(home: Vec2) -> Vec<Do> {
     s.push(Tap(KeyCode::Enter));
     s.push(Tap(KeyCode::Space));
     fn own(w: &World) -> Option<UnitKind> {
-        let all = &battle(w).snapshot.designs.own[PLAYER as usize];
+        let all = &battle(w).snapshot.designs.own[me() as usize];
         all.first().copied()
     }
     s.push(See("some clicks and a name make a unit", |w, _| {
-        let name = |k| battle(w).snapshot.designs.name(PLAYER, k);
+        let name = |k| battle(w).snapshot.designs.name(me(), k);
         own(w).is_some_and(|k| {
             let def = k.def();
             let weapons = [Weapon::AntiAir, Weapon::MachineGun];
@@ -780,7 +780,7 @@ fn commanding(home: Vec2) -> Vec<Do> {
     s.push(Tap(KeyCode::Space));
     s.push(See("A, B and some keys change it", |w, _| {
         let first = designs::weapons(Chassis::Ifv)[0];
-        let count = battle(w).snapshot.designs.own[PLAYER as usize].len();
+        let count = battle(w).snapshot.designs.own[me() as usize].len();
         count == 1 && own(w).is_some_and(|k| k.def().weapons[0] == first)
     }));
     s.push(Tap(KeyCode::Tab));
@@ -803,7 +803,7 @@ fn commanding(home: Vec2) -> Vec<Do> {
 
 fn walls(world: &World) -> usize {
     let all = battle(world).snapshot.buildings.iter();
-    all.filter(|b| b.1.owner == PLAYER && b.1.kind.is_wall())
+    all.filter(|b| b.1.owner == me() && b.1.kind.is_wall())
         .count()
 }
 
@@ -820,7 +820,7 @@ fn naval() -> Vec<Do> {
     }
     fn freight(w: &World) -> Option<&UnitView> {
         let mut units = battle(w).snapshot.units.iter();
-        units.find(|u| u.unit.owner == PLAYER && u.aboard > 0)
+        units.find(|u| u.unit.owner == me() && u.aboard > 0)
     }
     /// Of the one that is selected.
     fn depth(w: &World) -> f32 {
@@ -878,11 +878,11 @@ fn ours(world: &World) -> impl Iterator<Item = &UnitView> {
 
 fn ordered(world: &World, kind: UnitKind) -> usize {
     let state = &battle(world).snapshot;
-    let queue = &state.economy.side[PLAYER as usize].queue;
+    let queue = &state.economy.side[me() as usize].queue;
     let making = state.buildings.iter();
     queue.iter().filter(|k| **k == kind).count()
         + making
-            .filter(|b| b.1.owner == PLAYER && b.1.making == Some(kind))
+            .filter(|b| b.1.owner == me() && b.1.making == Some(kind))
             .count()
 }
 
@@ -958,7 +958,7 @@ fn play(world: &mut World) {
             Do::PointUnit(like) => {
                 let battle = battle(world);
                 let mut units = battle.snapshot.units.iter();
-                let unit = units.find(|u| u.unit.owner == PLAYER && like(u));
+                let unit = units.find(|u| u.unit.owner == me() && like(u));
                 let at = unit.expect("such a unit").at;
                 let at = vec3(at.x, battle.terrain.top(at), at.y);
                 let mut cameras = world.query_filtered::<(&Camera, &GlobalTransform), With<Rig>>();

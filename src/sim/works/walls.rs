@@ -9,6 +9,7 @@ use super::super::terrain::Terrain;
 use super::super::travel::Route;
 use super::roads::{HALF, Road, gap};
 use crate::nav::NavMap;
+use crate::same::{self, SameAngle};
 use bevy::math::Vec2;
 use bevy::prelude::*;
 
@@ -41,7 +42,7 @@ fn snap<'a>(standing: impl Iterator<Item = &'a Building>, owner: u8, p: Vec2) ->
     standing
         .filter(|b| b.owner == owner && b.kind.is_wall())
         .flat_map(|b| {
-            let out = Vec2::from_angle(b.angle) * b.kind.def().half.x;
+            let out = same::from_angle(b.angle) * b.kind.def().half.x;
             [b.at - out, b.at + out]
         })
         .filter(|end| end.distance(p) <= SNAP)
@@ -65,7 +66,7 @@ pub fn plan<'a, I: Iterator<Item = &'a Building>>(
         to = from + Vec2::X * PIECE;
     }
     let along = (to - from).normalize();
-    let yaw = along.to_angle();
+    let yaw = along.same_to_angle();
     let length = from.distance(to);
     if length > MOST as f32 * PIECE {
         return Err("too long");
@@ -151,7 +152,7 @@ fn check<'a, I: Iterator<Item = &'a Building>>(
     standing: &impl Fn() -> I,
     tile: &Tile,
 ) -> Result<(), &'static str> {
-    let along = Vec2::from_angle(tile.yaw);
+    let along = same::from_angle(tile.yaw);
     let half = tile.kind.def().half.x as i32;
     let edge = (map.size() - tile.at).min(tile.at).min_element();
     if edge < half as f32 + 2.0 {

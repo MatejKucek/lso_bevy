@@ -4,6 +4,7 @@
 //! A map never changes. An edit makes a new one that shares every untouched chunk, so searches that are still
 //! running on other threads keep reading the old map and nothing has to wait for them.
 
+use crate::same::Same;
 use bevy::math::{IVec2, Vec2, ivec2};
 use rayon::prelude::*;
 use std::sync::Arc;
@@ -969,7 +970,7 @@ impl Shape {
                 half,
                 angle,
             } => {
-                let (s, c) = angle.sin_cos();
+                let (s, c) = angle.same_sin_cos();
                 let reach = Vec2::new(
                     (c * half.x).abs() + (s * half.y).abs(),
                     (s * half.x).abs() + (c * half.y).abs(),
@@ -1001,7 +1002,7 @@ impl Shape {
                 angle,
             } => {
                 let d = middle_of_cell - *middle;
-                let (s, c) = angle.sin_cos();
+                let (s, c) = angle.same_sin_cos();
                 let turned = Vec2::new(c * d.x + s * d.y, c * d.y - s * d.x);
                 let reach = half_cell * (s.abs() + c.abs());
                 let spread = Vec2::new(

@@ -14,7 +14,7 @@ use super::ui::{
     cell, column, icon, one_line, plate, put, row, slab, text, view,
 };
 use super::works::Draft;
-use super::{Battle, PLAYER, nation};
+use super::{Battle, me, nation};
 use crate::render::mass::Mass;
 use crate::sim::buildings::BuildingKind;
 use crate::sim::nation::{perks::Stat, relations::Stance};
@@ -286,7 +286,7 @@ pub fn count(
     }
     *last = (0.0, pace.0, pace.1);
     let state = &battle.snapshot;
-    let side = &state.economy.side[PLAYER as usize];
+    let side = &state.economy.side[me() as usize];
     let stock = panel::have(side);
     let second = (state.tick as f32 * DT) as u32;
     if state.tick < *noted {
@@ -300,7 +300,7 @@ pub fn count(
             past.list.pop_front();
         }
         past.room = [0; 3];
-        let mine = |b: &&(Entity, Building, f32)| b.1.owner == PLAYER && b.1.done;
+        let mine = |b: &&(Entity, Building, f32)| b.1.owner == me() && b.1.done;
         for (_, b, _) in state.buildings.iter().filter(mine) {
             for (sum, room) in past.room.iter_mut().zip(b.kind.def().room) {
                 *sum += room;
@@ -497,7 +497,7 @@ pub fn write(
     if node.display != Display::None
         && let Ok(mut text) = texts.get_mut(children[0])
     {
-        let foes = s.relations.enemies(PLAYER);
+        let foes = s.relations.enemies(me());
         let all = |count: &[u32; OWNERS]| -> u32 {
             let list = count.iter().enumerate();
             list.filter(|(o, _)| foes >> o & 1 != 0).map(|n| n.1).sum()
@@ -506,8 +506,8 @@ pub fn write(
             "{:.0} FPS   tick {:.1} ms\nown {}  lost {}\nenemy {}  lost {}\nmoving {}  awake {}  routes waiting {}  drawn {}",
             1.0 / average.max(1e-4),
             s.timing.total(),
-            s.stats.units[PLAYER as usize],
-            s.stats.lost[PLAYER as usize],
+            s.stats.units[me() as usize],
+            s.stats.lost[me() as usize],
             all(&s.stats.units),
             all(&s.stats.lost),
             s.stats.moving,
@@ -548,9 +548,9 @@ fn about(battle: &Battle, id: Entity) -> String {
     };
     let def = b.kind.def();
     let mut line = format!("{}   {:.0} % intact", def.name, health.min(1.0) * 100.0);
-    if b.owner != PLAYER {
+    if b.owner != me() {
         return line
-            + match battle.snapshot.relations.stance(PLAYER, b.owner) {
+            + match battle.snapshot.relations.stance(me(), b.owner) {
                 Stance::War => "   enemy",
                 Stance::Peace => "   at peace",
                 Stance::Allied => "   ally",
@@ -574,7 +574,7 @@ fn about(battle: &Battle, id: Entity) -> String {
         line += &format!("   ore {:.0} m³", b.ore);
     }
     if let Some(kind) = b.making {
-        let time = battle.snapshot.nation.powers.of(PLAYER, Stat::Time);
+        let time = battle.snapshot.nation.powers.of(me(), Stat::Time);
         let share = b.progress / (kind.def().build * time) * 100.0;
         line += &format!("   makes {} {:.0} %", kind.def().name, share.min(100.0));
     }

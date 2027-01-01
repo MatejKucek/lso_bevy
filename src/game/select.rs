@@ -7,7 +7,7 @@ use super::naval;
 use super::panel::Grid;
 use super::ui::{Press, Taps};
 use super::works::{self, Tool};
-use super::{Battle, PLAYER};
+use super::{Battle, me};
 use crate::sim::buildings::BuildingKind;
 use crate::sim::frame::Frame as Shape;
 use crate::sim::groups::{GROUPS, Job as Form};
@@ -237,7 +237,7 @@ pub fn pick(
         return;
     };
     let (camera, place) = *camera;
-    let own = |u: &&UnitView| u.unit.owner == PLAYER;
+    let own = |u: &&UnitView| u.unit.owner == me();
     let seen = |u: &UnitView| {
         let p = u.place(&battle.terrain);
         camera.world_to_viewport(place, p).ok()
@@ -340,12 +340,12 @@ pub fn command(
     let factory = selection
         .building
         .and_then(building)
-        .filter(|b| b.owner == PLAYER && b.kind.is_factory());
+        .filter(|b| b.owner == me() && b.kind.is_factory());
     if let Some(at) = pointer.ground
         && (rally || (right && factory.is_some() && selection.units.is_empty()))
     {
         runner.send(Command::Rally {
-            owner: PLAYER,
+            owner: me(),
             building: selection.building.filter(|_| factory.is_some()),
             at,
         });
@@ -362,7 +362,7 @@ pub fn command(
         {
             runner.send(Command::Build {
                 kind,
-                owner: PLAYER,
+                owner: me(),
                 at,
                 angle,
             });
@@ -384,7 +384,7 @@ pub fn command(
             && let Some((at, radius)) = pointer.pit()
         {
             runner.send(Command::Pit {
-                owner: PLAYER,
+                owner: me(),
                 at,
                 radius,
             });
@@ -419,9 +419,9 @@ pub fn command(
     if pressed(Order::Together)
         && let Some(number) = groups::chosen(state, &selection)
     {
-        let group = state.groups.find(PLAYER, number);
+        let group = state.groups.find(me(), number);
         runner.send(Command::Group(Form::Together {
-            owner: PLAYER,
+            owner: me(),
             number,
             on: !group.is_some_and(|g| g.together),
         }));
@@ -480,7 +480,7 @@ pub fn command(
             return;
         }
         Some(Order::Follow) => {
-            let own = state.units.iter().filter(|u| u.unit.owner == PLAYER);
+            let own = state.units.iter().filter(|u| u.unit.owner == me());
             let near = own.map(|u| (u.at.distance(goal) - u.unit.kind.def().radius, u.id));
             let near = near.filter(|(far, _)| *far < 5.0);
             if let Some((_, whom)) = near.min_by(|a, b| a.0.total_cmp(&b.0)) {
@@ -494,7 +494,7 @@ pub fn command(
         }
         _ => {}
     }
-    let enemies = state.relations.enemies(PLAYER);
+    let enemies = state.relations.enemies(me());
     let (camera, place) = *camera;
     // What flies is where the mouse is, whatever ground is behind it.
     let off = |u: &UnitView| {
@@ -555,7 +555,7 @@ pub fn command(
             || state
                 .pits
                 .iter()
-                .any(|p| p.owner == PLAYER && p.at.distance(goal) < p.radius));
+                .any(|p| p.owner == me() && p.at.distance(goal) < p.radius));
     let (workers, others): (Vec<&UnitView>, Vec<&UnitView>) = others
         .into_iter()
         .partition(|u| site && !u.unit.kind.is_soldier());
@@ -566,7 +566,7 @@ pub fn command(
         _ => MOVE,
     };
     let over = pointer.over.and_then(|id| Some((id, building(id)?)));
-    let over = over.filter(|(_, b)| right && b.owner == PLAYER);
+    let over = over.filter(|(_, b)| right && b.owner == me());
     if !workers.is_empty() {
         // A damaged building is what they are to repair.
         if let Some((id, b)) = over
@@ -574,7 +574,7 @@ pub fn command(
             && state.buildings.iter().any(|s| s.0 == id && s.2 < 1.0)
         {
             runner.send(Command::Works(Job::Mend {
-                owner: PLAYER,
+                owner: me(),
                 building: id,
                 on: true,
             }));
@@ -636,7 +636,7 @@ pub fn seek(
     const VIEWS: [KeyCode; 4] = [KeyCode::F5, KeyCode::F6, KeyCode::F7, KeyCode::F8];
     let control = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
     let state = &battle.snapshot;
-    let own = || state.units.iter().filter(|u| u.unit.owner == PLAYER);
+    let own = || state.units.iter().filter(|u| u.unit.owner == me());
     let army = || own().filter(|u| u.unit.kind.is_soldier());
     let idle = |u: &&UnitView| !u.moving && !u.aims;
     if keys.just_pressed(KeyCode::F2) {
@@ -672,7 +672,7 @@ pub fn seek(
         selection.building = None;
         rig.focus = at;
     }
-    let mine = || state.buildings.iter().filter(|b| b.1.owner == PLAYER);
+    let mine = || state.buildings.iter().filter(|b| b.1.owner == me());
     if keys.just_pressed(KeyCode::F3) {
         let factories = mine().filter(|b| b.1.kind.is_factory() && b.1.done);
         if let Some((id, at)) = after(&mut factories.map(|b| (b.0, b.1.at))) {
@@ -772,7 +772,7 @@ pub fn show_places(
         && let Some((_, b, _)) = state.buildings.iter().find(|b| b.0 == id)
     {
         frame(&mut gizmos, b.frame().grown(1.0), MOVE, [0.0, 0.4]);
-        if b.owner == PLAYER && b.kind.is_factory() {
+        if b.owner == me() && b.kind.is_factory() {
             let line = (0..=32).map(|i| flat(b.at.lerp(b.rally, i as f32 / 32.0)));
             gizmos.linestrip(line, Color::linear_rgb(0.4, 0.8, 4.0));
         }
@@ -815,7 +815,7 @@ pub fn show_places(
             .iter()
             .any(|u| !u.unit.kind.is_soldier() && selection.units.contains(&u.id));
     if working || pointer.grid == Some(Grid::Buildings) || pointer.staking {
-        for pit in state.pits.iter().filter(|p| p.owner == PLAYER) {
+        for pit in state.pits.iter().filter(|p| p.owner == me()) {
             ring(&mut gizmos, pit.at, pit.radius, WORK);
         }
     }

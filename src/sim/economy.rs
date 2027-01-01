@@ -12,6 +12,7 @@ use super::travel::{Mode, Order, Route};
 use super::units::{Category, DT, Goods, UnitKind};
 use super::{Building, Land, OWNERS, Sea, Stats};
 use crate::nav::{Nav, NavMap};
+use crate::same::{self, SameAngle};
 use bevy::math::Vec2;
 use bevy::prelude::*;
 
@@ -236,7 +237,7 @@ pub fn produce(
             };
             let errand = b.frame().near(b.rally).distance(b.rally) > 60.0;
             let link = fields.way_out(id);
-            let yaw = link.map_or(0.0, |l| (l.gate - b.at).to_angle());
+            let yaw = link.map_or(0.0, |l| (l.gate - b.at).same_to_angle());
             let plane = commands.spawn(NewUnit {
                 order: Order {
                     mode: Mode::Move,
@@ -270,7 +271,7 @@ pub fn produce(
         } else {
             b.at + down * 1.6
         };
-        let spot = middle + Vec2::from_angle(i * 2.399963) * ring;
+        let spot = middle + same::from_angle(i * 2.399963) * ring;
         let region = nav.map.region(door);
         let goal = nav.map.nearest_free(spot, region, 30).unwrap_or(door);
         let new = commands.spawn(NewUnit {
@@ -311,7 +312,7 @@ fn slip(sea: &NavMap, b: &Building, kind: UnitKind) -> Option<(Vec2, Vec2, f32)>
         open
     };
     let fan = FAN.iter().map(|angle| {
-        let way = Vec2::from_angle(angle.to_radians()).rotate(first);
+        let way = same::from_angle(angle.to_radians()).rotate(first);
         // From the middle to the wall, and then the length of the ship.
         let wall = (half / way.abs().max(Vec2::splat(1e-6))).min_element();
         (b.at + way * (wall + radius + 1.0), way)
@@ -335,9 +336,9 @@ fn slip(sea: &NavMap, b: &Building, kind: UnitKind) -> Option<(Vec2, Vec2, f32)>
         b.at + open * (half.max_element() + 90.0)
     };
     let i = (b.made % 60) as f32;
-    let spot = middle + Vec2::from_angle(i * 2.399963) * (i * 0.32).sqrt() * (2.0 * radius + 10.0);
+    let spot = middle + same::from_angle(i * 2.399963) * (i * 0.32).sqrt() * (2.0 * radius + 10.0);
     let goal = sea.nearest_free(spot, region, 60).unwrap_or(door);
-    Some((door, goal, way.to_angle()))
+    Some((door, goal, way.same_to_angle()))
 }
 
 /// The oldest order this building can carry out. One that lacks goods lets others pass, one that lacks money

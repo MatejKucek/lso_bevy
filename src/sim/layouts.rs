@@ -11,6 +11,7 @@ use super::units::{Cost, TICKS, cost};
 use super::works::{self, territory::Territory};
 use super::{Land, Relations, Sea};
 use crate::nav::Nav;
+use crate::same;
 use bevy::math::Vec2;
 use bevy::prelude::*;
 use std::sync::LazyLock;
@@ -120,7 +121,7 @@ impl Layout {
 
     /// Where its buildings stand when it is placed here and turned this way.
     pub fn places(&self, at: Vec2, angle: f32) -> impl Iterator<Item = (BuildingKind, Vec2)> {
-        let ahead = Vec2::from_angle(angle);
+        let ahead = same::from_angle(angle);
         let parts = self.parts.iter();
         parts.map(move |(kind, x, y)| (*kind, at + ahead * *x + ahead.perp() * -*y))
     }
@@ -220,7 +221,7 @@ pub fn put_up(
             continue;
         }
         let near = (0..=NUDGES).map(|k| {
-            let way = Vec2::from_angle((137.5 * k as f32).to_radians());
+            let way = same::from_angle((137.5 * k as f32).to_radians());
             part.at + way * (k as f32 * NUDGE)
         });
         let Some(at) = near

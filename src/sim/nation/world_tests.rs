@@ -1,5 +1,6 @@
 //! The match of the world: who plays whom, what the states say to each other, and trade between them.
 
+use super::super::base::Rules;
 use super::super::orders::Command;
 use super::super::outcome::{self, Seat, Setup};
 use super::super::scenario;
@@ -378,4 +379,139 @@ fn war_turns_the_goods_back_and_a_shot_truck_is_paid_back() {
         assert_eq!(steel(&mut sim, 1), if shot { 60 } else { 100 });
         assert_eq!(sim.world.resource::<Barter>().lost, if shot { 40 } else { 0 });
     }
+}
+
+/// The world on a small plain with a second person, who has Japan. Returns which player that is.
+fn two_people() -> (Sim, u8) {
+    let mut setup = setup();
+    let japan = earth::starts(OWNERS).iter().position(|s| s.name == "Japan");
+    assert!(setup.play_at(5, japan.expect("a state")));
+    let mut sim = world();
+    sim.world.insert_resource(Regards::new(&setup));
+    // Machines have all others, and would answer.
+    let mut rules = sim.world.resource_mut::<Rules>();
+    (0..OWNERS).for_each(|o| rules.machine[o] = setup.seats[o] != Seat::Player);
+    (sim, 5)
+}
+
+fn news(sim: &Sim, owner: u8) -> Vec<News> {
+    let all = sim.world.resource::<Nations>().news.iter();
+    all.filter(|n| n.1 == owner).map(|n| n.2).collect()
+}
+
+#[test]
+fn several_people_choose_states_and_nobody_takes_that_of_another() {
+    let mut setup = setup();
+    let place = |name: &str| {
+        let states = earth::starts(OWNERS);
+        states.iter().position(|s| s.name == name).expect("a state")
+    };
+    assert!(setup.play_at(5, place("Japan")));
+    assert!(setup.play_at(9, place("France")));
+    assert!(!setup.play_at(9, place("Japan")) && !setup.play_at(5, place("Poland")));
+    assert!(setup.play_at(5, place("Egypt")));
+    let names = [0, 5, 9].map(|o| setup.state(o).unwrap().name);
+    assert_eq!(names, ["Poland", "Egypt", "France"]);
+    let people = setup.seats.iter().filter(|s| **s == Seat::Player);
+    assert_eq!(people.count(), 3);
+    setup.hand_back(9);
+    let mut places = setup.places;
+    places.sort_unstable();
+    assert!(places.iter().enumerate().all(|(i, p)| i == usize::from(*p)));
+    for owner in (0..OWNERS).filter(|o| ![0, 5].contains(o)) {
+        // Great powers are played well, whoever has had them before.
+        let level = setup.usual(owner).unwrap();
+        assert_eq!(setup.seats[owner], Seat::Machine(level));
+    }
+}
+
+#[test]
+fn two_people_deal_with_each_other_like_with_anybody() {
+    let (mut sim, other) = two_people();
+    // No person gives way by himself to a threat.
+    regards(&mut sim).power[0] = 100_000.0;
+    order(&mut sim, Job::Threaten { owner: 0, to: other });
+    let tick = sim.tick;
+    assert!(!regards(&mut sim).is_cowed(other, 0, tick));
+    assert!(news(&sim, other).contains(&News::Threatened { by: 0 }));
+    assert!(news(&sim, 0).is_empty(), "nobody has answered for him");
+
+    // He alone answers what he is asked.
+    let ask = Ask::Pay { money: 200 };
+    order(&mut sim, Job::Ask { owner: other, to: 0, ask });
+    order(&mut sim, Job::Ask { owner: other, to: 9, ask });
+    run(&mut sim, 10.0);
+    assert!(regards(&mut sim).asked(other, 9).is_none(), "a machine answers");
+    assert!(regards(&mut sim).asked(other, 0).is_some());
+    let before = [money(&sim, 0), money(&sim, 5)];
+    order(&mut sim, Job::Reply { owner: 0, by: other, yes: true });
+    assert!((before[0] - money(&sim, 0) - 200).abs() <= 2);
+    assert!((money(&sim, 5) - before[1] - 200).abs() <= 2);
+
+    let give = Job::Give { owner: 0, to: other, money: 100, people: 0 };
+    order(&mut sim, give);
+    assert!(news(&sim, other).iter().any(|n| matches!(n, News::Money { by: 0, .. })));
+    let pact = Pact::Alliance;
+    order(&mut sim, Job::Offer { owner: 0, to: other, pact });
+    assert_eq!(stance(&sim, 0, other), Stance::Peace);
+    order(&mut sim, Job::Answer { owner: other, by: 0, yes: true });
+    assert_eq!(stance(&sim, 0, other), Stance::Allied);
+
+    // An ally who is a person is called, and does not join by himself.
+    order(&mut sim, Job::War { owner: 7, on: 0 });
+    assert_eq!(stance(&sim, 7, other), Stance::Peace);
+    assert!(regards(&mut sim).called(other, 7).is_some());
+    order(&mut sim, Job::War { owner: other, on: 7 });
+    assert_eq!(stance(&sim, 7, other), Stance::War);
+
+    order(&mut sim, Job::Leave { owner: other, ally: 0 });
+    order(&mut sim, Job::War { owner: other, on: 0 });
+    assert_eq!(stance(&sim, 0, other), Stance::War);
+    let pact = Pact::Peace;
+    order(&mut sim, Job::Offer { owner: 0, to: other, pact });
+    order(&mut sim, Job::Answer { owner: other, by: 0, yes: true });
+    assert_eq!(stance(&sim, 0, other), Stance::Peace);
+}
+
+#[test]
+fn a_machine_answers_the_call_to_which_a_person_did_not_come() {
+    let (mut sim, other) = two_people();
+    let (owner, pact) = (0, Pact::Alliance);
+    order(&mut sim, Job::Offer { owner, to: other, pact });
+    order(&mut sim, Job::Answer { owner: other, by: 0, yes: true });
+    order(&mut sim, Job::War { owner: 7, on: 0 });
+    assert_eq!(stance(&sim, 7, other), Stance::Peace);
+    sim.send(Command::TakeOver { owner: other });
+    sim.step();
+    assert_eq!(stance(&sim, 7, other), Stance::War);
+    assert_eq!(stance(&sim, 0, other), Stance::Allied);
+    let joined = Event::Joined { by: other, on: 7, ally: 0 };
+    assert!(regards(&mut sim).events.iter().any(|e| e.1 == joined));
+}
+
+#[test]
+fn a_state_whose_person_leaves_is_one_of_the_machines() {
+    let (mut sim, other) = two_people();
+    sim.send(Command::TakeOver { owner: other });
+    sim.step();
+    assert!(!regards(&mut sim).is_person(other) && regards(&mut sim).is_person(0));
+    // Nobody reads news there any more, and it gives way to somebody far stronger.
+    let (at, far) = {
+        let r = regards(&mut sim);
+        (r.home(0), r.home(other))
+    };
+    assert_ne!(at, far);
+    let by = {
+        let mut r = regards(&mut sim);
+        let near = (1..OWNERS as u8).filter(|o| *o != other);
+        let by = near
+            .min_by(|a, b| r.distance(other, *a).total_cmp(&r.distance(other, *b)))
+            .unwrap();
+        r.power[by as usize] = 1_000_000.0;
+        by
+    };
+    order(&mut sim, Job::Threaten { owner: by, to: other });
+    let tick = sim.tick;
+    assert!(regards(&mut sim).is_cowed(other, by, tick));
+    assert!(news(&sim, other).is_empty());
 }

@@ -24,6 +24,7 @@ use super::{
     Radius, Relations, Sea, Seen, Unit, Vel,
 };
 use crate::nav::{Nav, NavMap};
+use crate::same;
 use bevy::math::{IVec2, Vec2};
 use bevy::prelude::*;
 
@@ -190,7 +191,7 @@ pub fn water_beside(sea: &NavMap, kind: BuildingKind, at: Vec2) -> Option<Vec2> 
     // Outside its walls on every side: what is under its corners is no water any more once it stands there.
     let wall = |way: Vec2| (half / way.abs().max(Vec2::splat(1e-6))).min_element();
     let wet = (0..24)
-        .map(|i| Vec2::from_angle(i as f32 * std::f32::consts::TAU / 24.0))
+        .map(|i| same::from_angle(i as f32 * std::f32::consts::TAU / 24.0))
         .filter(|way| !sea.blocked(at + way * (wall(*way) + 3.0)));
     let (sum, any) = wet.fold((Vec2::ZERO, None), |(sum, any), way| {
         (sum + way, any.or(Some(way)))
@@ -464,7 +465,7 @@ fn door(map: &NavMap, at: Vec2) -> Vec2 {
 
 /// Places in a growing spiral, about 9 metres apart, up to half a kilometre away.
 fn around(middle: Vec2) -> impl Iterator<Item = Vec2> {
-    (0..8000).map(move |i| middle + Vec2::from_angle(i as f32 * 2.399963) * (i as f32).sqrt() * 5.6)
+    (0..8000).map(move |i| middle + same::from_angle(i as f32 * 2.399963) * (i as f32).sqrt() * 5.6)
 }
 
 /// From time to time everybody of the opponent's who can fight and stands around goes for the nearest enemy building, or for

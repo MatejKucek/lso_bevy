@@ -3,6 +3,7 @@
 
 use super::{Mind, View};
 use crate::nav::NavMap;
+use crate::same::{self, Same};
 use crate::sim::airfield;
 use crate::sim::base;
 use crate::sim::buildings::{BuildingKind, Site};
@@ -169,7 +170,7 @@ impl Mind {
                 _ => {
                     // Mostly it is nowhere near, which is seen at once.
                     let wet = |i: i32| {
-                        let way = Vec2::from_angle(i as f32 * std::f32::consts::TAU / 8.0);
+                        let way = same::from_angle(i as f32 * std::f32::consts::TAU / 8.0);
                         !sea.blocked(*p + way * 33.0)
                     };
                     sea.blocked(*p)
@@ -326,7 +327,7 @@ impl Mind {
         })?;
         let mut places: Vec<(f32, Vec2)> = (0..36)
             .flat_map(|i| {
-                let way = Vec2::from_angle(i as f32 * std::f32::consts::TAU / 36.0);
+                let way = same::from_angle(i as f32 * std::f32::consts::TAU / 36.0);
                 // As close as the corners of the mill allow.
                 let wall = half / way.abs().max_element();
                 [0.0, 8.0].map(|more| base::snap(pit.at + way * (pit.radius + 6.0 + wall + more)))
@@ -368,7 +369,7 @@ impl Mind {
                 let mill = mills.iter().map(|m| m.distance(p)).fold(500.0, f32::min);
                 let beside = (mill - radius - 26.0).max(0.0);
                 // Four times the ore is worth a way of more than a kilometre and a mill of its own.
-                let rich = GOOD * terrain.ore(p).max(0.1).ln();
+                let rich = GOOD * terrain.ore(p).max(0.1).same_ln();
                 (
                     beside * 0.6 + d.length() * 0.4 + d.dot(front) * 0.3 - rich,
                     p,
@@ -382,7 +383,7 @@ impl Mind {
         let pits = &view.pits.0;
         // On an island most places are at sea.
         let dry = |p: Vec2| {
-            let rim = (0..8).map(|i| Vec2::from_angle(i as f32 * std::f32::consts::TAU / 8.0));
+            let rim = (0..8).map(|i| same::from_angle(i as f32 * std::f32::consts::TAU / 8.0));
             rim.map(|way| p + way * radius)
                 .chain([p])
                 .all(|p| map.region(p) == region)
@@ -443,7 +444,7 @@ fn first(
 pub fn beside(map: &NavMap, p: Vec2, region: Option<u32>) -> Option<Vec2> {
     let is_there = |p: &Vec2| map.region(*p) == region;
     let around = (0..24).map(|i| {
-        let way = Vec2::from_angle(i as f32 * std::f32::consts::TAU / 8.0);
+        let way = same::from_angle(i as f32 * std::f32::consts::TAU / 8.0);
         p + way * [12.0, 28.0, 50.0][i / 8]
     });
     std::iter::once(p).chain(around).find(is_there)

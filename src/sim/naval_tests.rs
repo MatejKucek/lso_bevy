@@ -14,6 +14,7 @@ use super::travel::{Mode, Route};
 use super::units::{Chassis, TICKS, UnitKind};
 use super::weapons::layer;
 use super::*;
+use crate::same;
 use bevy::math::vec2;
 
 const CHUNKS: IVec2 = IVec2::splat(8);
@@ -97,7 +98,7 @@ fn a_ship_goes_bow_first_and_stops_where_it_was_told() {
     for _ in 0..(20.0 * TICKS) as u32 {
         sim.step();
         let step = at(&sim, ship) - sim.world.get::<Prev>(ship).unwrap().0;
-        let bow = Vec2::from_angle(sim.world.get::<Facing>(ship).unwrap().body);
+        let bow = same::from_angle(sim.world.get::<Facing>(ship).unwrap().body);
         sideways = sideways.max(step.perp_dot(bow).abs());
     }
     assert!(sideways < 0.01, "slides {sideways} m a tick");
@@ -135,7 +136,7 @@ fn a_ship_sent_ashore_goes_to_the_nearest_water() {
 fn overlap(sim: &Sim, a: Entity, b: Entity) -> f32 {
     let line = |id: Entity| {
         let def = sim.world.get::<Unit>(id).unwrap().kind.def();
-        let bow = Vec2::from_angle(sim.world.get::<Facing>(id).unwrap().body);
+        let bow = same::from_angle(sim.world.get::<Facing>(id).unwrap().body);
         let keel = def.radius - def.beam;
         let points = (-20..=20).map(move |i| i as f32 / 20.0 * keel);
         let middle = at(sim, id);
@@ -367,7 +368,7 @@ fn wherever_a_yard_fits_it_can_launch_ships() {
     }
     // One of them has no water as near as its walls are.
     let near = |p: &Vec2| {
-        let ways = (0..24).map(|i| Vec2::from_angle(i as f32 * std::f32::consts::TAU / 24.0));
+        let ways = (0..24).map(|i| same::from_angle(i as f32 * std::f32::consts::TAU / 24.0));
         ways.into_iter().any(|way| !sea.blocked(*p + way * 33.0))
     };
     assert!(!places.iter().all(near));

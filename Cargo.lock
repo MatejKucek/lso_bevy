@@ -3742,6 +3742,7 @@ dependencies = [
  "bevy",
  "bytemuck",
  "gltf",
+ "libm",
  "rayon",
  "ron",
  "serde",

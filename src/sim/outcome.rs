@@ -9,6 +9,7 @@ use super::scenario::Dice;
 use super::states::{State, Tier};
 use super::{Building, Health, OWNERS, Relations, Unit};
 use crate::nav::Nav;
+use crate::same::SameAngle;
 use bevy::math::Vec2;
 use bevy::prelude::*;
 
@@ -239,12 +240,7 @@ impl Setup {
         };
         let mut dice = Dice(u64::from(setup.seed) * 31 + 5);
         for owner in 0..OWNERS {
-            let state = setup.state(owner).expect("a state for everybody");
-            let level = match state.tier {
-                Tier::Great => Level::Hard,
-                Tier::Middle | Tier::Small => Level::Medium,
-            };
-            setup.seats[owner] = Seat::Machine(level);
+            setup.hand_back(owner);
             setup.characters[owner] = match (dice.roll() * 10.0) as usize {
                 0..5 => Character::General,
                 5..8 => Character::Warden,
@@ -256,25 +252,45 @@ impl Setup {
         setup
     }
 
-    /// The player takes this state, and whoever had it takes his. Everything else of a state stays with it.
+    /// The first player takes this state.
     pub fn play(&mut self, who: &State) {
         let states = earth::starts(OWNERS);
-        let Some(place) = states.iter().position(|s| s.name == who.name) else {
-            return;
-        };
-        let had = self.seats.iter().position(|s| *s == Seat::Player);
-        let new = self.owner_at(place).unwrap_or(0);
-        self.places.swap(0, new);
-        self.seats.swap(0, new);
-        self.characters.swap(0, new);
-        if let Some(had) = had {
-            // His old state is played by the machine again.
-            let old = if had == 0 { new } else { had };
-            if old != 0 {
-                self.seats[old] = self.seats[0];
-            }
+        if let Some(place) = states.iter().position(|s| s.name == who.name) {
+            self.play_at(0, place);
         }
-        self.seats[0] = Seat::Player;
+    }
+
+    /// A person plays the state at this place of the world, and whoever had it takes his. Everything else of a state
+    /// stays with it. Nothing happens if another person has it.
+    pub fn play_at(&mut self, owner: usize, place: usize) -> bool {
+        let Some(had) = self.owner_at(place) else {
+            return false;
+        };
+        if had != owner {
+            if self.seats[had] == Seat::Player {
+                return false;
+            }
+            self.places.swap(owner, had);
+            self.characters.swap(owner, had);
+            self.hand_back(had);
+        }
+        self.seats[owner] = Seat::Player;
+        true
+    }
+
+    /// A machine plays the state of this owner, as well as it should be played.
+    pub fn hand_back(&mut self, owner: usize) {
+        if let Some(level) = self.usual(owner) {
+            self.seats[owner] = Seat::Machine(level);
+        }
+    }
+
+    /// How well a machine plays the state of this owner, in the world.
+    pub fn usual(&self, owner: usize) -> Option<Level> {
+        self.state(owner).map(|state| match state.tier {
+            Tier::Great => Level::Hard,
+            Tier::Middle | Tier::Small => Level::Medium,
+        })
     }
 
     /// The state an owner plays, in the world.
@@ -353,7 +369,7 @@ impl Setup {
         }
         if together {
             let middle = self.map.extent() * 0.5;
-            let turn = |p: &u8| (seats[usize::from(*p)] - middle).to_angle();
+            let turn = |p: &u8| (seats[usize::from(*p)] - middle).same_to_angle();
             places.sort_by(|a, b| turn(a).total_cmp(&turn(b)));
             // Who is alone comes last.
             owners.sort_by_key(|o| match self.teams[*o] {

@@ -62,6 +62,7 @@ applies to them. Many other models and textures are made from purchased packs. T
 | Planes, helicopters, airfields, carriers, paratroopers | `src/sim/air.rs`, `airfield.rs`, `para.rs` | [air](docs/parts/air.md) |
 | Computer players that use nearly all of this: five characters, four levels | `src/sim/machine` | [machine](docs/parts/machine.md) |
 | Sky, weather, water, wakes, wrecks, ranges and danger over the picture, statistics | `src/render/weather.rs`, `water.rs`, `overlays.rs`, `src/game/score.rs` | [look](docs/parts/look.md) |
+| Matches with people at other machines | `src/net/`, `src/sim/claims.rs` | [net](docs/parts/net.md) |
 | Recordings of matches, and whether they go the same way again, here or elsewhere | `src/sim/record.rs`, `sums.rs`, `src/replay.rs` | [record](docs/parts/record.md) |
 | Menu, order buttons, groups, news, speed, end of a match | `src/game` | [interface](docs/parts/interface.md) |
 | Simulation on its own thread; instanced units with baked animation, four levels of detail | `src/sim/runner.rs`, `src/render` | |
